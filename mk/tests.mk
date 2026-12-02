@@ -66,6 +66,7 @@ $(eval $(call def_test_cxx,flex,ui/tui/test_flex,$(LIBDIR)/ui/tui/layout/flex.o)
 $(eval $(call def_test_cxx,element,ui/tui/test_element,$(LIBDIR)/ui/tui/core/element.o))
 $(eval $(call def_test_cxx,reconciler,ui/tui/test_reconciler,$(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,paint,ui/tui/test_paint,$(VT_SCREEN) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,decoder,ui/tui/test_decoder,$(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/text/utf8.o))
 
 # C callers of the text module (C test, C++ objects, so linked with cosmoc++)
 $(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))

@@ -1316,7 +1316,8 @@ lib/
 │   │   ├── term/           # Terminal backends
 │   │   ├── render/         # Cell buffer, escape writer, differ, renderers
 │   │   ├── layout/         # Flexbox layout engine
-│   │   └── core/           # Elements, reconciler, hooks, Root
+│   │   ├── core/           # Elements, reconciler, hooks, Root
+│   │   └── input/          # Key decoder, focus, keymap
 │   ├── ui.h                # Public UI API header
 │   ├── output.h            # Output formatting header
 │   ├── terminal.c/h        # Terminal abstraction
