@@ -1317,7 +1317,8 @@ lib/
 │   │   ├── render/         # Cell buffer, escape writer, differ, renderers
 │   │   ├── layout/         # Flexbox layout engine
 │   │   ├── core/           # Elements, reconciler, hooks, Root
-│   │   └── input/          # Key decoder, focus, keymap
+│   │   ├── input/          # Key decoder, focus, keymap
+│   │   └── components/     # Built-in components
 │   ├── ui.h                # Public UI API header
 │   ├── output.h            # Output formatting header
 │   ├── terminal.c/h        # Terminal abstraction

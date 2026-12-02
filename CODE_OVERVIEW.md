@@ -179,6 +179,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`term/raw_mode.cpp/hpp`** - `RawMode`: RAII termios raw input (ISIG kept so Ctrl-C still raises SIGINT)
 - **`input/focus.cpp/hpp`** - `FocusManager`: focus order is tree order; Tab/Shift-Tab cycle within the innermost scope; popping a scope restores the focus it saved; removing the focused entry moves to the next
 - **`input/keymap.cpp/hpp`** - `Keymap`: chords (`ctrl+j`, `shift+tab`, `f5`, `space`, one character) bound to named actions per context; defaults `tab` → `focus.next`, `shift+tab` → `focus.prev` in `global`
+- **`components/basic.cpp/hpp`** - `Spacer()`, `Newline(n)`, `Spinner` (frames on `use_interval`; odd ticks dim, matching the old 300 ms pulsing dot) and `ProgressBar` (eighth-cell blocks, or `#`/`-` with `ascii`; fills its row when no width is set)
 - Input hooks (`core/hooks.hpp`): `use_input`, `use_focus`, `use_focus_manager`, `use_action`, `use_focus_scope`; `Root::feed_input()` decodes bytes and dispatches to the focused component, its ancestors, then the global keymap
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
@@ -282,6 +283,7 @@ The test directory mirrors the source structure:
 - **`test_paint.cpp`** - Borders, wrap and truncation, span styles and tokens, clipping and scroll, backgrounds, Static commits through Root, state updates on screen, cursor placement
 - **`test_decoder.cpp`** - Every key class, paste across feeds, mouse, focus, dropped sequences, ESC timeout, split sequences
 - **`test_focus.cpp`** - Focus manager, keymap, and replayed Tab cycling, modal scopes, handler propagation and unmounting on screen
+- **`test_basic_components.cpp`** - Spacer, Newline, spinner pulse on a fake clock, progress bar rounding and clamping
 - **`replay.hpp`** - Test-only `tui::test::Replay`: scripted input and a fake clock through `Root`, read back via `VtScreen`
 
 #### `test/ralph/` - Core Functionality Tests

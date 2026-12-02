@@ -205,7 +205,8 @@ LIB_TUI_SOURCES := $(LIBDIR)/ui/tui/text/utf8.cpp $(LIBDIR)/ui/tui/text/width.cp
     $(LIBDIR)/ui/tui/core/element.cpp $(LIBDIR)/ui/tui/core/scheduler.cpp $(LIBDIR)/ui/tui/core/reconciler.cpp \
     $(LIBDIR)/ui/tui/core/root.cpp $(LIBDIR)/ui/tui/render/painter.cpp $(LIBDIR)/ui/tui/testing.cpp \
     $(LIBDIR)/ui/tui/input/decoder.cpp $(LIBDIR)/ui/tui/term/raw_mode.cpp \
-    $(LIBDIR)/ui/tui/input/focus.cpp $(LIBDIR)/ui/tui/input/keymap.cpp
+    $(LIBDIR)/ui/tui/input/focus.cpp $(LIBDIR)/ui/tui/input/keymap.cpp \
+    $(LIBDIR)/ui/tui/components/basic.cpp
 
 LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES) $(LIB_TUI_SOURCES)
 
