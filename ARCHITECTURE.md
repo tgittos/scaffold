@@ -1315,7 +1315,8 @@ lib/
 │   │   ├── style/          # Colours, styles, themes, SGR encoding
 │   │   ├── term/           # Terminal backends
 │   │   ├── render/         # Cell buffer, escape writer, differ, renderers
-│   │   └── layout/         # Flexbox layout engine
+│   │   ├── layout/         # Flexbox layout engine
+│   │   └── core/           # Elements, reconciler, hooks, Root
 │   ├── ui.h                # Public UI API header
 │   ├── output.h            # Output formatting header
 │   ├── terminal.c/h        # Terminal abstraction
