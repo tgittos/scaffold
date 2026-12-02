@@ -169,6 +169,8 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`render/fullscreen_renderer.cpp/hpp`** - `FullscreenRenderer`: alternate screen, absolute addressing, row diffs
 - **`layout/layout.hpp`, `layout/flex.cpp`** - In-house flexbox over integer cells: direction (incl. reverse), wrap, grow/shrink/basis with the CSS §9.7 freeze loop for min/max, justify, align items/self/content, gaps, padding/margin/border, percent sizes (floored), absolute positioning against the padding box, `display_none`; leftover cells from a division go one each to items in order so children sum exactly to the container. Leaves size through a `MeasureFn`
 - **`core/element.cpp/hpp`** - Immutable element tree: `Box` (`BoxProps`, flattened layout props with side/axis/all shorthands; `to_layout()`), `Text` (`TextProps`: theme token, attribute overrides, wrap or truncate mode; nested `Text` spans), `Fragment`, `Static` (items rendered once and committed above the live region), and `create()` for function components with equality-comparable props; `Callback<Sig>` props always compare equal
+- **`core/scheduler.cpp/hpp`** - UI-thread work queue (`post()` from any thread wakes the owner), timers on an injected clock
+- **`core/hooks.hpp`, `core/reconciler.cpp`** - `Tree` (instance tree; children matched by type and key, else by position; dirty components re-render top-down; effects flush child-first after commit), `Hooks` (`use_state`, `use_state_fn`, `use_reducer`, `use_ref`, `use_memo`, `use_effect`, `use_interval`, `use_context` with `Provider<T>`, `use_store`, `use_theme`, `use_terminal_size`, `use_layout_rect`, `use_cursor`), `Deps`, and `Store<S>` (shared state; `dispatch()` from any thread). Setters post to the scheduler, so any thread may call them. A changed hook order aborts
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries
@@ -267,6 +269,7 @@ The test directory mirrors the source structure:
 - **`test_renderers.cpp`** - Inline and fullscreen renderers checked on `VtScreen`: diffs, commits, shrink, height clipping, resize, cursor, teardown
 - **`test_flex.cpp`** - Layout fixtures for each property plus invariants over 200 seeded random trees (no negative sizes, no main-axis overlap, deterministic)
 - **`test_element.cpp`** - Prop shorthands, component prop erasure, callbacks, nested spans
+- **`test_reconciler.cpp`** - Mounting, state, keyed and positional matching, effect order, memo, intervals, context, store selection, cross-thread setters, callbacks
 
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests

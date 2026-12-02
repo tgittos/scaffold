@@ -202,7 +202,7 @@ LIB_TUI_SOURCES := $(LIBDIR)/ui/tui/text/utf8.cpp $(LIBDIR)/ui/tui/text/width.cp
     $(LIBDIR)/ui/tui/render/cell_buffer.cpp $(LIBDIR)/ui/tui/render/writer.cpp $(LIBDIR)/ui/tui/render/differ.cpp \
     $(LIBDIR)/ui/tui/render/inline_renderer.cpp $(LIBDIR)/ui/tui/render/fullscreen_renderer.cpp \
     $(LIBDIR)/ui/tui/layout/flex.cpp \
-    $(LIBDIR)/ui/tui/core/element.cpp
+    $(LIBDIR)/ui/tui/core/element.cpp $(LIBDIR)/ui/tui/core/scheduler.cpp $(LIBDIR)/ui/tui/core/reconciler.cpp
 
 LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES) $(LIB_TUI_SOURCES)
 
