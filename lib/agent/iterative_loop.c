@@ -1,6 +1,7 @@
 #define LOG_MODULE     LOG_MOD_AGENT
 #define LOG_MODULE_STR "agent"
 #include "../util/log.h"
+#include "../util/interrupt.h"
 
 #include "iterative_loop.h"
 #include "api_round_trip.h"
@@ -88,6 +89,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             rt_rc = api_round_trip_execute(session, "", iteration_max_tokens, &rt);
         }
         if (rt_rc != 0) {
+            if (interrupt_pending()) {
+                LOG_INFO("iterative_loop: round cancelled, not retrying");
+                return -2;
+            }
             stream_retries++;
             if (stream_retries <= STREAM_RETRY_MAX) {
                 int delay_ms = 1000 * (1 << (stream_retries - 1));

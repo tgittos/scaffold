@@ -47,6 +47,11 @@ the chat history output instead of one. Possibly one per retry attempt.
 
 **Expected:** One cancellation notice per cancelled turn.
 
+**Fixed in `cancel-no-retry`:** `iterative_loop_run()` returned a cancelled
+follow-up round's failure as transient and retried it `STREAM_RETRY_MAX`
+times; each retry aborted at once and printed the notice again. A round that
+fails with an interrupt pending now returns `-2` without retry.
+
 ## 5. `/recap` output has no footer
 
 **Priority: low** — cosmetic.

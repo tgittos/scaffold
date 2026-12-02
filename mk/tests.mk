@@ -321,6 +321,7 @@ $(eval $(call def_test_lib,document_store,db/test_document_store,))
 $(eval $(call def_test_lib,http,network/test_http_client,))
 $(eval $(call def_test_lib,ralph,ralph/test_ralph,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,iterative_loop_empty,ralph/test_iterative_loop_empty,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_cancel,ralph/test_iterative_loop_cancel,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,message_dispatcher,ralph/test_message_dispatcher,))
 $(eval $(call def_test_lib,message_processor,ralph/test_message_processor,))
 $(eval $(call def_test_lib,recap,ralph/test_recap,$(TESTDIR)/mock_api_server.c))
@@ -360,7 +361,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client subagent_tool \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands \
-    iterative_loop_empty \
+    iterative_loop_empty iterative_loop_cancel \
     slash_commands task_commands agent_commands goal_commands mode_tool mode_commands status_line \
     context_mode_injection repo_context image_attachment goap_tools orchestrator_tool goap_lifecycle \
     goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait

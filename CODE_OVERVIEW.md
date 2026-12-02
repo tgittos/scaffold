@@ -55,7 +55,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`oneshot_wait.c/h`** - Makes a one-shot turn (`AGENT_MODE_SINGLE_SHOT`) block until the goal(s) it created finish, instead of returning while a supervisor is still working in the background. `oneshot_wait_for_goals(session, project, started_after, poll_ms)` tracks only goals created at/after `started_after` (never a pre-existing one), polls to a terminal status, respawns a dead supervisor via `orchestrator_respawn_dead()`, and renders `goals:<project>` progress the same way the REPL does. Returns 0 (all completed), 1 (any failed — prints `Goal <name> failed: <reason>` and the supervisor log path), or 130 (interrupted — prints `goal_progress_quit_warning()`'s resume hint). `main.c` propagates 130 through to the process exit code instead of collapsing it to `EXIT_FAILURE`.
 - **`streaming_handler.c/h`** - Application-layer streaming orchestration and provider registry management; `-2` (user interrupt) prints a distinct cancellation notice (`json_output_system("cancelled", ...)` in `--json` mode, a plain stderr line otherwise) without touching the api_error path
 - **`tool_executor.c/h`** - Thin entry point for tool execution workflow (init, initial batch, clear_history support, hand-off)
-- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning
+- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning; a round failed by Ctrl+C returns `-2` without retry
 - **`prompt_mode.c/h`** - Behavioral prompt mode definitions and parsing (plan, explore, debug, review)
 
 #### `lib/session/` - Session Data Management
@@ -233,6 +233,7 @@ The test directory mirrors the source structure:
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests
 - **`test_iterative_loop_empty.c`** - Empty-round retry and give-up behavior of the tool loop (mock SSE server)
+- **`test_iterative_loop_cancel.c`** - A follow-up round cancelled by Ctrl+C returns without retry or backoff (mock SSE server)
 - **`test_cli_flags.c`** - CLI flag parsing tests
 - **`test_recap.c`** - Recap (including its request omitting the session system prompt), greeting banner, and thinking-callback idle-state tests (mock API server)
 - **`test_async_executor.c`** - Async executor background thread tests
