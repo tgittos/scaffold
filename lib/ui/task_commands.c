@@ -1,5 +1,6 @@
 #include "task_commands.h"
 #include "terminal.h"
+#include "tui/text/text_c.h"
 #include "../agent/session.h"
 #include "../services/services.h"
 #include "../db/task_store.h"
@@ -23,19 +24,6 @@ static const char *priority_label(TaskPriority p) {
         case TASK_PRIORITY_MEDIUM: return TERM_YELLOW "med" TERM_RESET;
         case TASK_PRIORITY_LOW:    return TERM_DIM "low" TERM_RESET;
         default:                   return "";
-    }
-}
-
-static void truncate_display(const char *text, char *buf, size_t buf_size, size_t max_chars) {
-    if (text == NULL) {
-        buf[0] = '\0';
-        return;
-    }
-    size_t len = strlen(text);
-    if (len <= max_chars) {
-        snprintf(buf, buf_size, "%s", text);
-    } else {
-        snprintf(buf, buf_size, "%.*s...", (int)(max_chars - 3), text);
     }
 }
 
@@ -63,8 +51,8 @@ static int cmd_tasks_list(AgentSession *session) {
         for (size_t i = 0; i < count; i++) {
             if (tasks[i]->status != order[g]) continue;
 
-            char trunc[60];
-            truncate_display(tasks[i]->content, trunc, sizeof(trunc), 50);
+            char trunc[50 * 4 + 1];
+            ui_text_truncate(trunc, sizeof(trunc), tasks[i]->content, 50, "...");
 
             printf("  %s%.8s" TERM_RESET "  %s%-12s" TERM_RESET "  [%s]  %s\n",
                    status_color(tasks[i]->status), tasks[i]->id,
@@ -98,8 +86,8 @@ static int cmd_tasks_ready(AgentSession *session) {
     printf(TERM_SEP_LIGHT_40 "\n");
 
     for (size_t i = 0; i < count; i++) {
-        char trunc[60];
-        truncate_display(tasks[i]->content, trunc, sizeof(trunc), 50);
+        char trunc[50 * 4 + 1];
+        ui_text_truncate(trunc, sizeof(trunc), tasks[i]->content, 50, "...");
         printf("  %.8s  [%s]  %s\n",
                tasks[i]->id, priority_label(tasks[i]->priority), trunc);
     }

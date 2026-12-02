@@ -1,6 +1,7 @@
 #include "status_line.h"
 #include "output_formatter.h"
 #include "terminal_width.h"
+#include "tui/text/text_c.h"
 #include "../agent/prompt_mode.h"
 #include "../util/ansi_codes.h"
 #include <stdio.h>
@@ -270,12 +271,8 @@ void status_line_render_info(void) {
             if (i > 0) {
                 pos += snprintf(line + pos, sizeof(line) - pos, ", ");
             }
-            char short_task[21];
-            if (strlen(agents[i].task) > 20) {
-                snprintf(short_task, sizeof(short_task), "%.17s...", agents[i].task);
-            } else {
-                snprintf(short_task, sizeof(short_task), "%s", agents[i].task);
-            }
+            char short_task[20 * 4 + 1];
+            ui_text_truncate(short_task, sizeof(short_task), agents[i].task, 20, "...");
             pos += snprintf(line + pos, sizeof(line) - pos,
                             "%s (%ds)", short_task, elapsed);
         }
@@ -313,11 +310,11 @@ void status_line_render_info(void) {
     int cols = terminal_columns();
     if (cols > 0) {
         int budget = cols - 1;
-        int left_width = (int)visible_width(left) + (left[0] ? 3 : 2);
-        if (left_width + (int)visible_width(segment) > budget) {
+        int left_width = (int)ui_text_width(left) + (left[0] ? 3 : 2);
+        if (left_width + (int)ui_text_width(segment) > budget) {
             format_context(segment, sizeof(segment), false);
         }
-        if (left_width + (int)visible_width(segment) > budget) {
+        if (left_width + (int)ui_text_width(segment) > budget) {
             segment[0] = '\0';
         }
     }

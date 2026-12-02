@@ -24,12 +24,6 @@ int terminal_columns(void);
 void terminal_set_columns_for_test(int cols);
 
 /**
- * Return the visible display width of a string, excluding ANSI CSI escape
- * sequences and counting UTF-8 code-points (not bytes).
- */
-size_t visible_width(const char *s);
-
-/**
  * Return the number of columns available for a tool's argument summary.
  *
  * The budget = terminal_columns() − prefix_width − 4, floored at 20.

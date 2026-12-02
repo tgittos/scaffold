@@ -2,6 +2,7 @@
 #include "terminal.h"
 #include "terminal_width.h"
 #include "output_formatter.h"
+#include "tui/text/text_c.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,13 +63,9 @@ static void build_spinner_frame(char *buf, size_t buf_size, int bright) {
     char detail[256];
     memset(detail, 0, sizeof(detail));
     if (g_spinner_detail != NULL && g_spinner_detail[0]) {
-        size_t budget = tool_summary_budget(g_spinner_tool_name);
-        if (strlen(g_spinner_detail) <= budget) {
-            snprintf(detail, sizeof(detail), " %s", g_spinner_detail);
-        } else {
-            int chars = (int)(budget > 3 ? budget - 3 : 1);
-            snprintf(detail, sizeof(detail), " %.*s...", chars, g_spinner_detail);
-        }
+        detail[0] = ' ';
+        ui_text_truncate(detail + 1, sizeof(detail) - 1, g_spinner_detail,
+                         tool_summary_budget(g_spinner_tool_name), "...");
     }
 
     if (bright) {

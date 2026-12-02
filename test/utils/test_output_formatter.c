@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include "ui/tui/text/text_c.h"
 
 // Test data - typical OpenAI response
 static const char *openai_response = 
@@ -603,7 +604,7 @@ void test_summary_truncates_40(void) {
     /* Line = \"✓ shell (summary)\" */
     char line[512];
     snprintf(line, sizeof(line), "\xe2\x9c\x93 shell (%s)", summary);
-    size_t vw = visible_width(line);
+    size_t vw = ui_text_width(line);
     TEST_ASSERT_TRUE_MESSAGE(vw <= 40,
         "Visible line width at 40 cols must not exceed 40");
     free(summary);

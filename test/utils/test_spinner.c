@@ -1,6 +1,8 @@
 #include "unity.h"
 #include "ui/spinner.h"
 #include "ui/output_formatter.h"
+#include "ui/terminal_width.h"
+#include "ui/tui/text/text_c.h"
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
@@ -147,6 +149,31 @@ void test_spinner_detail_shown(void) {
         "Spinner frame must contain the detail line set via spinner_set_detail");
 }
 
+void test_spinner_detail_truncates_wide_chars_by_cells(void) {
+    /* 30 CJK characters (60 cells) against the 20-cell floor budget: the
+     * detail is cut on a character boundary to at most 20 cells. */
+    char wide[30 * 3 + 1] = {0};
+    for (int i = 0; i < 30; i++) strcat(wide, "\xE4\xB8\xAD");
+    terminal_set_columns_for_test(20);
+    spinner_set_detail(wide);
+
+    char frame[512];
+    spinner_build_frame_for_test(frame, sizeof(frame), "shell", NULL, 0);
+    terminal_set_columns_for_test(-1);
+
+    const char *start = strstr(frame, "\xE4\xB8\xAD");
+    TEST_ASSERT_NOT_NULL(start);
+    const char *end = strstr(start, "\033[");
+    TEST_ASSERT_NOT_NULL(end);
+    char detail[256] = {0};
+    memcpy(detail, start, (size_t)(end - start));
+
+    size_t len = strlen(detail);
+    TEST_ASSERT_TRUE(len >= 3 && strcmp(detail + len - 3, "...") == 0);
+    TEST_ASSERT_EQUAL_UINT(0, (len - 3) % 3);
+    TEST_ASSERT_TRUE(ui_text_width(detail) <= 20);
+}
+
 void test_no_ansi_when_not_tty(void) {
     /* setUp already redirected stdout to /dev/null, which is not a TTY.
      * spinner_start() must be a complete no-op on non-TTY stdout. */
@@ -185,6 +212,7 @@ int main(void) {
     RUN_TEST(test_spinner_null_tool_name);
     RUN_TEST(test_spinner_elapsed);
     RUN_TEST(test_spinner_detail_shown);
+    RUN_TEST(test_spinner_detail_truncates_wide_chars_by_cells);
     RUN_TEST(test_no_ansi_when_not_tty);
     RUN_TEST(test_spinner_pause_sets_paused_state);
     RUN_TEST(test_spinner_pause_resume_without_start_is_safe);

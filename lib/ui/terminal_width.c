@@ -37,24 +37,6 @@ int terminal_columns(void) {
     return 80;
 }
 
-size_t visible_width(const char *s) {
-    if (!s) return 0;
-    size_t width = 0;
-    while (*s) {
-        /* Skip CSI escape sequences (\033[...final). */
-        if (s[0] == '\033' && s[1] == '[') {
-            s += 2;
-            while (*s && !(*s >= '@' && *s <= '~')) s++;
-            if (*s) s++;
-            continue;
-        }
-        /* Count only lead bytes of UTF-8 sequences (not continuation bytes). */
-        if (((unsigned char)*s & 0xC0) != 0x80) width++;
-        s++;
-    }
-    return width;
-}
-
 size_t tool_summary_budget(const char *tool_name) {
     int cols = terminal_columns();
     /* Visible prefix before the arg summary: "✓ tool_name (" = 1+1+name+2 */

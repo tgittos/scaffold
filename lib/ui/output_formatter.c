@@ -2,6 +2,7 @@
 #include "status_line.h"
 #include "terminal.h"
 #include "terminal_width.h"
+#include "tui/text/text_c.h"
 #include "json_output.h"
 #include "../llm/model_capabilities.h"
 #include "../util/interrupt.h"
@@ -515,17 +516,13 @@ char* extract_arg_summary(const char *tool_name, const char *arguments) {
         if (search_pattern && cJSON_IsString(search_pattern)) {
             const char *pattern_val = cJSON_GetStringValue(search_pattern);
             const char *path_val = path && cJSON_IsString(path) ? cJSON_GetStringValue(path) : ".";
-            size_t pattern_len = strlen(pattern_val);
             size_t budget = tool_summary_budget(tool_name);
-            size_t path_len = strlen(path_val);
-            /* overhead: " → /" (4) + "/" (1) = 5; "..." (3) adds 3 when truncating */
-            if (pattern_len + path_len + 5 <= budget) {
-                snprintf(summary, sizeof(summary), "%s → /%s/", path_val, pattern_val);
-            } else {
-                size_t overhead = path_len + 8; /* " → /" + "..." + "/" = 4+3+1=8 */
-                int pat_chars = (int)(budget > overhead ? budget - overhead : 1);
-                snprintf(summary, sizeof(summary), "%s → /%.*s.../", path_val, pat_chars, pattern_val);
-            }
+            /* " → /" and the closing "/" take 5 cells beside the path */
+            size_t overhead = ui_text_width(path_val) + 5;
+            size_t pattern_cells = budget > overhead + 4 ? budget - overhead : 4;
+            char pattern_shown[sizeof(summary) - 8];  /* room for " → /" and "/" */
+            ui_text_truncate(pattern_shown, sizeof(pattern_shown), pattern_val, pattern_cells, "...");
+            snprintf(summary, sizeof(summary), "%s → /%s/", path_val, pattern_shown);
             cJSON_Delete(json);
             return strdup(summary);
         }
@@ -621,15 +618,12 @@ char* extract_arg_summary(const char *tool_name, const char *arguments) {
     }
 
     if (value && strlen(value) > 0) {
-        size_t value_len = strlen(value);
         size_t budget = tool_summary_budget(tool_name);
-        size_t label_len = label ? strlen(label) : 0;
-        if (label_len + value_len <= budget) {
-            snprintf(summary, sizeof(summary), "%s%s", label, value);
-        } else {
-            int val_chars = (int)(budget > label_len + 3 ? budget - label_len - 3 : 1);
-            snprintf(summary, sizeof(summary), "%s%.*s...", label, val_chars, value);
-        }
+        size_t label_width = ui_text_width(label);
+        size_t value_cells = budget > label_width + 4 ? budget - label_width : 4;
+        char value_shown[sizeof(summary) - 16];  /* room for the longest label */
+        ui_text_truncate(value_shown, sizeof(value_shown), value, value_cells, "...");
+        snprintf(summary, sizeof(summary), "%s%s", label ? label : "", value_shown);
     }
 
     cJSON_Delete(json);
@@ -667,10 +661,10 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
     }
 
     if (strcmp(tool_name, "TodoWrite") == 0 && !was_interrupted) {
-        char summary[128];
+        char summary[256];
         memset(summary, 0, sizeof(summary));
         int task_count = 0;
-        char first_task[64];
+        char first_task[40 * 4 + 1];
         memset(first_task, 0, sizeof(first_task));
 
         if (arguments) {
@@ -688,12 +682,7 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
                             if (content && cJSON_IsString(content)) {
                                 const char *text = cJSON_GetStringValue(content);
                                 if (text) {
-                                    size_t len = strlen(text);
-                                    if (len <= 40) {
-                                        snprintf(first_task, sizeof(first_task), "%s", text);
-                                    } else {
-                                        snprintf(first_task, sizeof(first_task), "%.37s...", text);
-                                    }
+                                    ui_text_truncate(first_task, sizeof(first_task), text, 40, "...");
                                 }
                             }
                         }
@@ -742,11 +731,9 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
     } else {
         printf(TERM_RED "✗" TERM_RESET " %s" TERM_DIM "%s" TERM_RESET "\n", tool_name, context);
         if (result && strlen(result) > 0) {
-            if (strlen(result) > 70) {
-                printf(TERM_RED "  └─ Error: %.67s..." TERM_RESET "\n", result);
-            } else {
-                printf(TERM_RED "  └─ Error: %s" TERM_RESET "\n", result);
-            }
+            char error_shown[70 * 4 + 1];
+            ui_text_truncate(error_shown, sizeof(error_shown), result, 70, "...");
+            printf(TERM_RED "  └─ Error: %s" TERM_RESET "\n", error_shown);
         }
     }
 
@@ -940,11 +927,6 @@ void display_message_notification_clear(void) {
 }
 
 #define AGENT_TASK_DISPLAY_MAX 60
-#define AGENT_TASK_TRUNC_LEN  (AGENT_TASK_DISPLAY_MAX - 3)
-
-static void truncate_task(const char *src, char *buf, size_t buf_size) {
-    snprintf(buf, buf_size, "%.*s...", AGENT_TASK_TRUNC_LEN, src);
-}
 
 void display_agents_launched(int count, const char **tasks) {
     if (g_json_output_mode || count <= 0 || !tasks) return;
@@ -953,14 +935,9 @@ void display_agents_launched(int count, const char **tasks) {
            count, count > 1 ? "s" : "");
     for (int i = 0; i < count; i++) {
         const char *connector = (i == count - 1) ? TERM_TREE_LAST : TERM_TREE_BRANCH;
-        const char *t = tasks[i] ? tasks[i] : "";
-        if (strlen(t) > AGENT_TASK_DISPLAY_MAX) {
-            char trunc[AGENT_TASK_DISPLAY_MAX + 4];
-            truncate_task(t, trunc, sizeof(trunc));
-            printf(TERM_DIM "  %s " TERM_RESET "%s\n", connector, trunc);
-        } else {
-            printf(TERM_DIM "  %s " TERM_RESET "%s\n", connector, t);
-        }
+        char shown[AGENT_TASK_DISPLAY_MAX * 4 + 1];
+        ui_text_truncate(shown, sizeof(shown), tasks[i] ? tasks[i] : "", AGENT_TASK_DISPLAY_MAX, "...");
+        printf(TERM_DIM "  %s " TERM_RESET "%s\n", connector, shown);
     }
     fflush(stdout);
 }
@@ -968,12 +945,8 @@ void display_agents_launched(int count, const char **tasks) {
 void display_agent_completed(const char *task, int elapsed_secs, bool success) {
     if (g_json_output_mode) return;
 
-    const char *t = task ? task : "unknown";
-    char truncated[AGENT_TASK_DISPLAY_MAX + 4];
-    if (strlen(t) > AGENT_TASK_DISPLAY_MAX) {
-        truncate_task(t, truncated, sizeof(truncated));
-        t = truncated;
-    }
+    char t[AGENT_TASK_DISPLAY_MAX * 4 + 1];
+    ui_text_truncate(t, sizeof(t), task ? task : "unknown", AGENT_TASK_DISPLAY_MAX, "...");
 
     if (success) {
         printf("\n" TERM_CYAN TERM_SYM_ACTIVE TERM_RESET " Agent \"%s\" completed (%ds)\n\n",

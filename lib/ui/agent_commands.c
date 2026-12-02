@@ -1,5 +1,6 @@
 #include "agent_commands.h"
 #include "terminal.h"
+#include "tui/text/text_c.h"
 #include "../agent/session.h"
 #include "../services/services.h"
 #include "../db/goal_store.h"
@@ -87,13 +88,8 @@ static void print_supervisors(AgentSession *session) {
         char elapsed[16];
         format_elapsed_millis(g->supervisor_started_at, elapsed, sizeof(elapsed));
 
-        char name_trunc[35];
-        size_t nlen = strlen(g->name);
-        if (nlen > 30) {
-            snprintf(name_trunc, sizeof(name_trunc), "%.27s...", g->name);
-        } else {
-            snprintf(name_trunc, sizeof(name_trunc), "%s", g->name);
-        }
+        char name_trunc[30 * 4 + 1];
+        ui_text_truncate(name_trunc, sizeof(name_trunc), g->name, 30, "...");
 
         printf("  %.8s  " TERM_CYAN "pid %-6d" TERM_RESET "  %5s  %s\n",
                g->id, g->supervisor_pid, elapsed, name_trunc);
@@ -137,14 +133,9 @@ static int cmd_agents_list(AgentSession *session) {
         char elapsed[16];
         format_elapsed(sub->start_time, elapsed, sizeof(elapsed));
 
-        char task_trunc[50];
+        char task_trunc[45 * 4 + 1];
         if (sub->task) {
-            size_t len = strlen(sub->task);
-            if (len > 45) {
-                snprintf(task_trunc, sizeof(task_trunc), "%.42s...", sub->task);
-            } else {
-                snprintf(task_trunc, sizeof(task_trunc), "%s", sub->task);
-            }
+            ui_text_truncate(task_trunc, sizeof(task_trunc), sub->task, 45, "...");
         } else {
             snprintf(task_trunc, sizeof(task_trunc), "(no task)");
         }

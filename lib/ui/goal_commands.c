@@ -1,5 +1,6 @@
 #include "goal_commands.h"
 #include "terminal.h"
+#include "tui/text/text_c.h"
 #include "../agent/session.h"
 #include "../services/services.h"
 #include "../db/goal_store.h"
@@ -140,13 +141,8 @@ static int cmd_goals_list(AgentSession *session) {
             snprintf(action_progress, sizeof(action_progress), "actions --");
         }
 
-        char name_trunc[40];
-        size_t nlen = strlen(g->name);
-        if (nlen > 35) {
-            snprintf(name_trunc, sizeof(name_trunc), "%.32s...", g->name);
-        } else {
-            snprintf(name_trunc, sizeof(name_trunc), "%s", g->name);
-        }
+        char name_trunc[35 * 4 + 1];
+        ui_text_truncate(name_trunc, sizeof(name_trunc), g->name, 35, "...");
 
         bool stalled = goal_is_stalled(g, now);
         const char *status_label = stalled ? "stalled" : goal_status_to_string(g->status);
@@ -189,14 +185,9 @@ static void print_action_tree(action_store_t *store, const char *parent_id,
         const char *connector = is_last ? TERM_TREE_LAST : TERM_TREE_BRANCH;
         const char *type_label = a->is_compound ? TERM_BOLD "+" TERM_RESET : " ";
 
-        char desc_trunc[50];
+        char desc_trunc[45 * 4 + 1];
         if (a->description) {
-            size_t dlen = strlen(a->description);
-            if (dlen > 45) {
-                snprintf(desc_trunc, sizeof(desc_trunc), "%.42s...", a->description);
-            } else {
-                snprintf(desc_trunc, sizeof(desc_trunc), "%s", a->description);
-            }
+            ui_text_truncate(desc_trunc, sizeof(desc_trunc), a->description, 45, "...");
         } else {
             snprintf(desc_trunc, sizeof(desc_trunc), "(no description)");
         }
@@ -260,13 +251,8 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
                satisfied, total);
     }
     if (goal->description && goal->description[0]) {
-        char desc_trunc[80];
-        size_t dlen = strlen(goal->description);
-        if (dlen > 75) {
-            snprintf(desc_trunc, sizeof(desc_trunc), "%.72s...", goal->description);
-        } else {
-            snprintf(desc_trunc, sizeof(desc_trunc), "%s", goal->description);
-        }
+        char desc_trunc[75 * 4 + 1];
+        ui_text_truncate(desc_trunc, sizeof(desc_trunc), goal->description, 75, "...");
         printf("  " TERM_BOLD "Desc:     " TERM_RESET "%s\n", desc_trunc);
     }
     if (goal->supervisor_pid > 0) {
@@ -343,14 +329,9 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
                 const char *connector = is_last_top ? TERM_TREE_LAST : TERM_TREE_BRANCH;
                 const char *type_label = a->is_compound ? TERM_BOLD "+" TERM_RESET : " ";
 
-                char desc_trunc[50];
+                char desc_trunc[45 * 4 + 1];
                 if (a->description) {
-                    size_t dlen = strlen(a->description);
-                    if (dlen > 45) {
-                        snprintf(desc_trunc, sizeof(desc_trunc), "%.42s...", a->description);
-                    } else {
-                        snprintf(desc_trunc, sizeof(desc_trunc), "%s", a->description);
-                    }
+                    ui_text_truncate(desc_trunc, sizeof(desc_trunc), a->description, 45, "...");
                 } else {
                     snprintf(desc_trunc, sizeof(desc_trunc), "(no description)");
                 }

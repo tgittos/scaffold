@@ -45,12 +45,17 @@ endef
 # TUI FRAMEWORK TESTS (C++20)
 # =============================================================================
 
-TUI_TEXT_OBJECTS := $(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o $(LIBDIR)/ui/tui/text/text.o
+TUI_TEXT_OBJECTS := $(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o $(LIBDIR)/ui/tui/text/text.o $(LIBDIR)/ui/tui/text/text_c.o
 
 $(eval $(call def_test_cxx,utf8,ui/tui/test_utf8,$(LIBDIR)/ui/tui/text/utf8.o))
 $(eval $(call def_test_cxx,width,ui/tui/test_width,$(LIBDIR)/ui/tui/text/width.o))
 $(eval $(call def_test_cxx,cluster,ui/tui/test_cluster,$(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o))
 $(eval $(call def_test_cxx,text,ui/tui/test_text,$(TUI_TEXT_OBJECTS)))
+
+# C callers of the text module (C test, C++ objects, so linked with cosmoc++)
+$(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))
+$(TEST_text_c_TARGET): $(TEST_text_c_OBJECTS)
+	$(CXX) -o $@ $(TEST_text_c_OBJECTS)
 
 # =============================================================================
 # MINIMAL TESTS (no external libraries)
@@ -160,7 +165,7 @@ $(TEST_plugin_updater_TARGET): $(TEST_plugin_updater_OBJECTS) $(CJSON_LIB)
 $(eval $(call def_test,config,utils/test_config,$(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c))
 $(eval $(call def_test,debug_output,utils/test_debug_output,$(LIBDIR)/util/debug_output.c))
 $(eval $(call def_test,log,utils/test_log,$(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c))
-$(eval $(call def_test,spinner,utils/test_spinner,$(LIBDIR)/ui/terminal.c $(LIBDIR)/ui/terminal_width.c $(LIBDIR)/ui/spinner.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
+$(eval $(call def_test,spinner,utils/test_spinner,$(LIBDIR)/ui/terminal.c $(LIBDIR)/ui/terminal_width.c $(LIBDIR)/ui/spinner.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c $(TUI_TEXT_OBJECTS)))
 $(eval $(call def_test,terminal,utils/test_terminal,$(LIBDIR)/ui/terminal.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
 $(eval $(call def_test_lib,slash_commands,ui/test_slash_commands,))
 
@@ -174,7 +179,7 @@ $(TEST_log_TARGET): $(TEST_log_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_log_OBJECTS) $(CJSON_LIB) -lpthread
 
 $(TEST_spinner_TARGET): $(TEST_spinner_OBJECTS) $(CJSON_LIB)
-	$(CC) -o $@ $(TEST_spinner_OBJECTS) $(CJSON_LIB) -lpthread
+	$(CXX) -o $@ $(TEST_spinner_OBJECTS) $(CJSON_LIB) -lpthread
 
 $(TEST_terminal_TARGET): $(TEST_terminal_OBJECTS)
 	$(CC) -o $@ $(TEST_terminal_OBJECTS)

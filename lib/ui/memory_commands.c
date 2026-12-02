@@ -1,4 +1,5 @@
 #include "memory_commands.h"
+#include "tui/text/text_c.h"
 #include "../agent/session.h"
 #include "db/vector_db_service.h"
 #include "llm/embeddings_service.h"
@@ -59,12 +60,9 @@ static void print_chunk_summary(const ChunkMetadata* chunk) {
     printf("\n");
 
     if (chunk->content) {
-        size_t len = strlen(chunk->content);
-        if (len > 100) {
-            printf("   %.100s...\n", chunk->content);
-        } else {
-            printf("   %s\n", chunk->content);
-        }
+        char shown[100 * 4 + 1];
+        ui_text_truncate(shown, sizeof(shown), chunk->content, 100, "...");
+        printf("   %s\n", shown);
     }
     printf("\n");
 }
