@@ -252,6 +252,8 @@ The test directory mirrors the source structure:
 - **`test_style.cpp`** - Colour parsing, degradation, capability detection, SGR transitions
 - **`test_theme.cpp`** - Token lookup, mono theme, overrides, every documented token defined
 - **`test_ansi.cpp`** - SGR parsing (16, 256, truecolor, partial resets), dropped escapes, tabs, invalid UTF-8
+- **`vt_screen.cpp/hpp`** - Test-only terminal model (`tui::test::VtScreen`): interprets exactly the escape subset the tui writer may emit (cursor moves, erase, SGR, alt screen, cursor visibility, sync/paste/focus/mouse modes), with pending-wrap, scrollback and wide cells; anything else is recorded in `errors()`
+- **`test_vt_screen.cpp`** - The model itself: moves, erase, scrolling, pending wrap, wide cells, modes
 
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests
