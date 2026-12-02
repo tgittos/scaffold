@@ -1312,7 +1312,9 @@ lib/
 ├── ui/                     # User interface components
 │   ├── tui/                # Terminal UI framework (C++20)
 │   │   ├── text/           # UTF-8 decoding, cell width, truncate, wrap
-│   │   └── style/          # Colours, styles, themes, SGR encoding
+│   │   ├── style/          # Colours, styles, themes, SGR encoding
+│   │   ├── term/           # Terminal backends
+│   │   └── render/         # Cell buffer, escape writer, differ, renderers
 │   ├── ui.h                # Public UI API header
 │   ├── output.h            # Output formatting header
 │   ├── terminal.c/h        # Terminal abstraction

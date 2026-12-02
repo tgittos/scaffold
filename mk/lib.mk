@@ -197,7 +197,9 @@ LIB_C_SOURCES := $(LIB_IPC_SOURCES) $(LIB_UI_SOURCES) $(LIB_TOOLS_SOURCES) \
     $(LIB_UPDATER_SOURCES) $(LIB_ORCHESTRATOR_SOURCES) $(LIB_AUTH_SOURCES)
 
 LIB_TUI_SOURCES := $(LIBDIR)/ui/tui/text/utf8.cpp $(LIBDIR)/ui/tui/text/width.cpp $(LIBDIR)/ui/tui/text/cluster.cpp $(LIBDIR)/ui/tui/text/text.cpp $(LIBDIR)/ui/tui/text/text_c.cpp $(LIBDIR)/ui/tui/text/ansi.cpp \
-    $(LIBDIR)/ui/tui/style/style.cpp $(LIBDIR)/ui/tui/style/theme.cpp
+    $(LIBDIR)/ui/tui/style/style.cpp $(LIBDIR)/ui/tui/style/theme.cpp \
+    $(LIBDIR)/ui/tui/term/tty_backend.cpp \
+    $(LIBDIR)/ui/tui/render/cell_buffer.cpp $(LIBDIR)/ui/tui/render/writer.cpp $(LIBDIR)/ui/tui/render/differ.cpp
 
 LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES) $(LIB_TUI_SOURCES)
 

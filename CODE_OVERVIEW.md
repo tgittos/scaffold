@@ -161,6 +161,10 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`style/style.cpp/hpp`** - `Color`, `Style`, `StylePatch` (optional fields applied over a base), `parse_color()`, `detect_style_caps()` (isatty, `NO_COLOR`, `TERM=dumb`, `COLORTERM`, `256color`, and a `color` override), `degrade()` (truecolor → 256 → 16 → none, xterm palette) and `append_sgr()` (minimal SGR transition between two styles)
 - **`style/theme.cpp/hpp`** - `Theme` (token name → `StylePatch`; unknown tokens are empty), `extended()` for overrides, built-in `theme_default()` (colours of `ansi_codes.h`) and `theme_mono()` (attributes only)
 - **`text/ansi.cpp/hpp`** - `ingest_ansi()`: SGR sequences become styled `Span`s (state carried across calls); every other escape and control is dropped except `\n` and `\t` (expanded to 8-cell stops), so untrusted text cannot move the cursor
+- **`term/backend.hpp`, `term/tty_backend.cpp`** - `Backend` (one `write()` per frame, `size()`, `caps()`); `TtyBackend` writes to a `dup()` of the terminal fd (EINTR and short writes handled; size from `TIOCGWINSZ`, then `COLUMNS`/`LINES`, then 80x24); `MemoryBackend` records bytes for tests
+- **`render/cell_buffer.cpp/hpp`** - `CellBuffer` of `Cell`s (cluster, style, wide-continuation flag); `put_text()` writes clusters inside a clip rect, never leaving half a wide cell
+- **`render/writer.cpp/hpp`** - `Writer`: the closed set of escape sequences renderers may emit, with minimal style transitions
+- **`render/differ.cpp/hpp`** - `diff_rows()`: per-row first/last changed cell, widened so runs never split a wide cell; `clear_tail` when a row shrank
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries
@@ -254,6 +258,8 @@ The test directory mirrors the source structure:
 - **`test_ansi.cpp`** - SGR parsing (16, 256, truecolor, partial resets), dropped escapes, tabs, invalid UTF-8
 - **`vt_screen.cpp/hpp`** - Test-only terminal model (`tui::test::VtScreen`): interprets exactly the escape subset the tui writer may emit (cursor moves, erase, SGR, alt screen, cursor visibility, sync/paste/focus/mouse modes), with pending-wrap, scrollback and wide cells; anything else is recorded in `errors()`
 - **`test_vt_screen.cpp`** - The model itself: moves, erase, scrolling, pending wrap, wide cells, modes
+- **`test_cell_buffer.cpp`** - Wide cells, clipping, overwrites, backends
+- **`test_differ.cpp`** - Row diffs and the escape writer
 
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests
