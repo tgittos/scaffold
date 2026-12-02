@@ -51,6 +51,7 @@ $(eval $(call def_test_cxx,utf8,ui/tui/test_utf8,$(LIBDIR)/ui/tui/text/utf8.o))
 $(eval $(call def_test_cxx,width,ui/tui/test_width,$(LIBDIR)/ui/tui/text/width.o))
 $(eval $(call def_test_cxx,cluster,ui/tui/test_cluster,$(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o))
 $(eval $(call def_test_cxx,text,ui/tui/test_text,$(TUI_TEXT_OBJECTS)))
+$(eval $(call def_test_cxx,style,ui/tui/test_style,$(LIBDIR)/ui/tui/style/style.o))
 
 # C callers of the text module (C test, C++ objects, so linked with cosmoc++)
 $(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))

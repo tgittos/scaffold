@@ -1311,7 +1311,8 @@ lib/
 │   └── notification_formatter.c/h # LLM notification formatting
 ├── ui/                     # User interface components
 │   ├── tui/                # Terminal UI framework (C++20)
-│   │   └── text/           # UTF-8 decoding, cell width, truncate, wrap
+│   │   ├── text/           # UTF-8 decoding, cell width, truncate, wrap
+│   │   └── style/          # Colours, styles, themes, SGR encoding
 │   ├── ui.h                # Public UI API header
 │   ├── output.h            # Output formatting header
 │   ├── terminal.c/h        # Terminal abstraction
