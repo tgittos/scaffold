@@ -167,6 +167,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`render/differ.cpp/hpp`** - `diff_rows()`: per-row first/last changed cell, widened so runs never split a wide cell; `clear_tail` when a row shrank
 - **`render/inline_renderer.cpp/hpp`** - `InlineRenderer`: committed rows are written once above a live region that is diffed and redrawn below the scrollback; the live region is clipped to its bottom `rows - 1` rows; `on_resize()` moves up past rows the terminal may have rewrapped and repaints; one `write()` per frame inside synchronized-output markers
 - **`render/fullscreen_renderer.cpp/hpp`** - `FullscreenRenderer`: alternate screen, absolute addressing, row diffs
+- **`layout/layout.hpp`, `layout/flex.cpp`** - In-house flexbox over integer cells: direction (incl. reverse), wrap, grow/shrink/basis with the CSS §9.7 freeze loop for min/max, justify, align items/self/content, gaps, padding/margin/border, percent sizes (floored), absolute positioning against the padding box, `display_none`; leftover cells from a division go one each to items in order so children sum exactly to the container. Leaves size through a `MeasureFn`
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries
@@ -263,6 +264,7 @@ The test directory mirrors the source structure:
 - **`test_cell_buffer.cpp`** - Wide cells, clipping, overwrites, backends
 - **`test_differ.cpp`** - Row diffs and the escape writer
 - **`test_renderers.cpp`** - Inline and fullscreen renderers checked on `VtScreen`: diffs, commits, shrink, height clipping, resize, cursor, teardown
+- **`test_flex.cpp`** - Layout fixtures for each property plus invariants over 200 seeded random trees (no negative sizes, no main-axis overlap, deterministic)
 
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests
