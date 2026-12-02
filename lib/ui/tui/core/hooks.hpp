@@ -148,6 +148,7 @@ struct Instance {
     size_t slot = 0;  // index among the parent's child elements
     size_t static_committed = 0;
     std::optional<Point> cursor;
+    std::optional<Rect> watched_rect;  // what use_layout_rect() returned on the last render
 
     /* Context: a provider exposes a value with a version; consumers record
      * which providers they read so either side can detach on unmount. */
@@ -351,6 +352,9 @@ public:
     void set_root(Element e);
     bool render();          // reconcile and re-render dirty components; true if anything changed
     void flush_effects();   // pending effects, children before parents
+    /* Lays out at the given size, re-rendering components whose
+     * use_layout_rect() value the layout changed until it settles. */
+    void layout(int width, std::optional<int> height);
     LayoutNode& layout_root() { return layout_root_; }
     Instance& root_instance() { return *root_; }
     void set_terminal_size(Size s);
@@ -370,6 +374,7 @@ private:
     void render_component(Instance* inst);
     void unmount(Instance* inst);
     bool render_dirty(Instance* inst);
+    bool mark_moved(Instance* inst);
     void rebuild_layout();
     void flush(Instance* inst);
     void mark_all_dirty(Instance* inst);

@@ -128,7 +128,8 @@ Size Hooks::use_terminal_size() { return tree_.size_; }
 
 Rect Hooks::use_layout_rect() {
     Instance* h = first_host(inst_);
-    return h ? h->layout.rect : Rect{};
+    inst_.watched_rect = h ? h->layout.rect : Rect{};
+    return *inst_.watched_rect;
 }
 
 void Hooks::attach_consumer(Instance* provider) {
@@ -197,6 +198,30 @@ void Tree::mark_dirty(Instance* inst) {
 void Tree::mark_all_dirty(Instance* inst) {
     if (inst->kind == NodeKind::Component) mark_dirty(inst);
     for (auto& c : inst->children) mark_all_dirty(c.get());
+}
+
+void Tree::layout(int width, std::optional<int> height) {
+    /* ponytail: bounded passes stop a component whose size feeds back on
+     * itself; it paints with the last pass's value. */
+    for (int pass = 0; pass < 4; pass++) {
+        compute_layout(layout_root_, width, height);
+        if (!mark_moved(root_.get())) return;
+        render();
+    }
+    compute_layout(layout_root_, width, height);
+}
+
+bool Tree::mark_moved(Instance* inst) {
+    bool any = false;
+    if (inst->watched_rect) {
+        Instance* h = first_host(*inst);
+        if ((h ? h->layout.rect : Rect{}) != *inst->watched_rect) {
+            mark_dirty(inst);
+            any = true;
+        }
+    }
+    for (auto& c : inst->children) any |= mark_moved(c.get());
+    return any;
 }
 
 bool Tree::render_dirty(Instance* inst) {
@@ -294,6 +319,7 @@ void Tree::update(Instance* inst, const Element& e) {
 
 void Tree::render_component(Instance* inst) {
     inst->cursor.reset();
+    inst->watched_rect.reset();
     Hooks h(*inst, *this);
     const auto& d = std::get<ComponentDesc>(inst->element->props);
     const Element out = d.render(d.fn, d.props.get(), h);
