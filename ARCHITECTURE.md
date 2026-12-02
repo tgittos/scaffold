@@ -739,7 +739,7 @@ graph TB
 `format_openai_message()` sends the canonical Chat Completions shape: assistant messages carrying `tool_calls` are emitted verbatim from the stored canonical JSON, and tool results are `{"role":"tool","tool_call_id":...,"content":...}`. Tool results are not rewritten as system messages.
 
 ### Empty-Round Handling
-`iterative_loop_run()` treats a round with no tool calls, no visible text and no reasoning as a degenerate completion: it retries up to `EMPTY_RETRY_MAX` (3) times with exponential backoff, printing a warning to stderr each time. If the model stays empty, the turn ends with a visible warning and no blank assistant message is stored.
+`iterative_loop_run()` treats a round with no tool calls, no visible text and no reasoning as a degenerate completion: it retries up to `EMPTY_RETRY_MAX` (3) times with exponential backoff, printing a warning to stderr each time. If the model stays empty, the turn ends with a visible warning and no blank assistant message is stored. A round whose stream carried an in-band `{"error": ...}` event (OpenAI-compatible local servers answer HTTP 200 and then reject, e.g. "messages must include a user message") is a failed request, not an empty model response: `streaming_round_trip_execute()` returns an error and the round goes through the stream-failure retry path, with the server message displayed. `execute_plan`'s `clear_history` seed preserves the most recent user message (`conversation_last_user_text()`) because the re-appended `assistant(tool_calls)` + `tool` pair alone has no user turn, which local servers reject.
 
 ## Subagent System
 

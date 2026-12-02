@@ -1,5 +1,6 @@
 #include "unity.h"
 #include "session/conversation_tracker.h"
+#include "agent/conversation_state.h"
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -267,6 +268,70 @@ void test_conversation_persistence_with_tool_messages(void) {
 }
 
 
+// =============================================================================
+// conversation_last_user_text tests
+//
+// The clear_history seed (execute_plan) resets the conversation to
+// assistant(tool_calls) + tool result. OpenAI-compatible local servers
+// reject message lists without any user message, so the reset re-appends
+// the most recent user turn; this helper extracts it.
+// =============================================================================
+
+void test_last_user_text_returns_most_recent_user(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+
+    append_conversation_message(&history, "user", "first request");
+    append_conversation_message(&history, "assistant", "first reply");
+    append_conversation_message(&history, "user", "second request");
+    append_conversation_message(&history, "assistant", "second reply");
+
+    char* last = conversation_last_user_text(&history);
+    TEST_ASSERT_NOT_NULL(last);
+    TEST_ASSERT_EQUAL_STRING("second request", last);
+    free(last);
+
+    cleanup_conversation_history(&history);
+}
+
+void test_last_user_text_skips_blank_user(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+
+    append_conversation_message(&history, "user", "  \t\n ");
+    append_conversation_message(&history, "user", "real question");
+    append_conversation_message(&history, "assistant", "reply");
+
+    char* last = conversation_last_user_text(&history);
+    TEST_ASSERT_NOT_NULL(last);
+    TEST_ASSERT_EQUAL_STRING("real question", last);
+    free(last);
+
+    cleanup_conversation_history(&history);
+}
+
+void test_last_user_text_no_user_returns_null(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+
+    append_conversation_message(&history, "assistant", "only an assistant turn");
+    append_tool_message(&history, "tool result", "call_1", "some_tool");
+
+    TEST_ASSERT_NULL(conversation_last_user_text(&history));
+
+    cleanup_conversation_history(&history);
+}
+
+void test_last_user_text_empty_history_returns_null(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+
+    TEST_ASSERT_NULL(conversation_last_user_text(&history));
+    TEST_ASSERT_NULL(conversation_last_user_text(NULL));
+
+    cleanup_conversation_history(&history);
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -285,6 +350,12 @@ int main(void) {
     RUN_TEST(test_append_tool_message);
     RUN_TEST(test_append_tool_message_with_null_parameters);
     RUN_TEST(test_conversation_persistence_with_tool_messages);
+
+    // conversation_last_user_text tests
+    RUN_TEST(test_last_user_text_returns_most_recent_user);
+    RUN_TEST(test_last_user_text_skips_blank_user);
+    RUN_TEST(test_last_user_text_no_user_returns_null);
+    RUN_TEST(test_last_user_text_empty_history_returns_null);
     
     return UNITY_END();
 }

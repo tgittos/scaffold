@@ -170,6 +170,40 @@ static int local_ai_parse_stream_event(const LLMProvider* provider,
         return -1;
     }
 
+    /* In-band error event: OpenAI-compatible local servers (splash/omlx,
+     * llama.cpp, LM Studio) answer HTTP 200 and then stream a
+     * {"error": {...}} event with no choices when the model runner rejects
+     * the request (e.g. "messages must include a user message"). Without
+     * this the event vanishes and the round reads as a phantom empty
+     * response; surface it instead. */
+    cJSON* error = cJSON_GetObjectItem(root, "error");
+    if (error != NULL && cJSON_IsObject(error)) {
+        if (ctx->state != STREAM_STATE_ERROR) {
+            cJSON* message = cJSON_GetObjectItem(error, "message");
+            if (message != NULL && cJSON_IsString(message) &&
+                message->valuestring != NULL && message->valuestring[0] != '\0') {
+                streaming_emit_error(ctx, message->valuestring);
+            } else {
+                char* err_json = cJSON_PrintUnformatted(error);
+                if (err_json != NULL) {
+                    streaming_emit_error(ctx, err_json);
+                    free(err_json);
+                } else {
+                    streaming_emit_error(ctx, "unknown streaming error");
+                }
+            }
+        }
+        cJSON_Delete(root);
+        return 0;
+    }
+
+    /* Once errored, ignore further content so late garbage cannot
+     * resurrect a failed round */
+    if (ctx->state == STREAM_STATE_ERROR) {
+        cJSON_Delete(root);
+        return 0;
+    }
+
     cJSON* choices = cJSON_GetObjectItem(root, "choices");
     if (choices != NULL && cJSON_IsArray(choices) && cJSON_GetArraySize(choices) > 0) {
         cJSON* choice = cJSON_GetArrayItem(choices, 0);

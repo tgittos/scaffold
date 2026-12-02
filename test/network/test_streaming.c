@@ -532,6 +532,53 @@ void test_emit_error_with_callback(void)
 }
 
 // =============================================================================
+// Error-state precedence tests
+//
+// A 200 stream whose in-band error event the provider surfaced as
+// STREAM_STATE_ERROR must not be demoted back to COMPLETE by the [DONE]
+// sentinel or a late emit_complete() -- the caller distinguishes the two
+// states to decide whether the round produced anything.
+// =============================================================================
+
+void test_done_after_error_keeps_error_state(void)
+{
+    StreamingContext* ctx = streaming_context_create();
+    TEST_ASSERT_NOT_NULL(ctx);
+    ctx->on_stream_end = test_stream_end_callback;
+
+    /* Provider saw the in-band error event */
+    streaming_emit_error(ctx, "messages must include a user message");
+
+    /* Server then sends the [DONE] sentinel */
+    const char* done_signal = "data: [DONE]\n";
+    int result = streaming_process_chunk(ctx, done_signal, strlen(done_signal));
+    TEST_ASSERT_EQUAL_INT(0, result);
+
+    TEST_ASSERT_EQUAL(STREAM_STATE_ERROR, ctx->state);
+    TEST_ASSERT_NOT_NULL(ctx->error_message);
+    TEST_ASSERT_TRUE(strstr(ctx->error_message, "messages must include a user message") != NULL);
+    TEST_ASSERT_EQUAL_INT(0, stream_end_count);
+
+    streaming_context_free(ctx);
+}
+
+void test_emit_complete_after_error_keeps_error_state(void)
+{
+    StreamingContext* ctx = streaming_context_create();
+    TEST_ASSERT_NOT_NULL(ctx);
+    ctx->on_stream_end = test_stream_end_callback;
+
+    streaming_emit_error(ctx, "boom");
+    streaming_emit_complete(ctx, "stop");
+
+    TEST_ASSERT_EQUAL(STREAM_STATE_ERROR, ctx->state);
+    TEST_ASSERT_EQUAL_STRING("boom", ctx->error_message);
+    TEST_ASSERT_EQUAL_INT(0, stream_end_count);
+
+    streaming_context_free(ctx);
+}
+
+// =============================================================================
 // Line Buffer Tests
 // =============================================================================
 
@@ -606,6 +653,10 @@ int main(void)
     RUN_TEST(test_emit_complete_with_callback);
     RUN_TEST(test_emit_error);
     RUN_TEST(test_emit_error_with_callback);
+
+    // Error-state precedence tests
+    RUN_TEST(test_done_after_error_keeps_error_state);
+    RUN_TEST(test_emit_complete_after_error_keeps_error_state);
 
     // Line buffer tests
     RUN_TEST(test_line_buffer_growth);

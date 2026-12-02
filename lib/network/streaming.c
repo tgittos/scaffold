@@ -406,6 +406,14 @@ void streaming_emit_complete(StreamingContext* ctx, const char* stop_reason) {
         return;
     }
 
+    /* A stream that errored (in-band error event) stays in the error state:
+     * servers commonly follow the error with a [DONE] sentinel, and callers
+     * rely on STREAM_STATE_ERROR to distinguish a failed round from an
+     * empty-but-successful one. */
+    if (ctx->state == STREAM_STATE_ERROR) {
+        return;
+    }
+
     ctx->state = STREAM_STATE_COMPLETE;
 
     if (stop_reason != NULL) {

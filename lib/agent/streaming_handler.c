@@ -227,6 +227,16 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
         return -1;
     }
 
+    if (ctx->state == STREAM_STATE_ERROR) {
+        /* The stream carried an in-band server error (already displayed via
+         * the on_error callback). Do not commit the empty exchange to the
+         * conversation and do not treat the round as a success. */
+        LOG_ERROR("Streaming round failed: %s",
+                  ctx->error_message ? ctx->error_message : "unknown error");
+        streaming_context_free(ctx);
+        return -1;
+    }
+
     int result = 0;
 
     int input_tokens = ctx->input_tokens;

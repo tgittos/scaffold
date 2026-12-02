@@ -5,6 +5,37 @@ symptom, where it shows up, and what was expected. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
+## 7. Turn ends with "no visible response after 4 attempts" against a local OpenAI-compatible server (splash/omlx)
+
+**Priority: high** — the turn dies with no usable error; the user sees only
+"model returned an empty response" retries.
+
+**Symptom:** `Warning: model returned an empty response; retrying (1/3)` three
+times, then `Warning: the model returned no visible response after 4
+attempts; ending the turn.` No model output, no real error. On a
+splash/omlx server the rejected request actually returns HTTP 200 with an SSE
+stream containing `data: {"error": {"message": "...messages must include a
+user message..."}}` — the in-band error event was dropped by the
+openai/local-ai stream parsers (no `choices` field, so ignored), so the loop
+reported a phantom empty model response and retried the same invalid payload
+three times.
+
+**Where:** Any round whose request the local model runner rejects —
+deterministically after `execute_plan`'s `clear_history` (the re-seeded
+conversation was `assistant(tool_calls)` + `tool` with no user message);
+also observed intermittently on large loaded-history prompts with
+Qwen3-27B via splash + draft model (genuinely empty streams; the
+`clear_history` and parser gaps above amplified it into silent turn deaths).
+
+**Expected:** The server's error message is displayed and the round goes
+through the request-failure path, not the empty-response path.
+
+**Fixed in `silent-empty-turns`:** openai/local-ai stream parsers flag
+in-band `error` events as `STREAM_STATE_ERROR` (a later `[DONE]` no longer
+demotes it to COMPLETE); the `clear_history` seed preserves the most recent
+user message; `streaming_process_message` no longer commits a blank assistant
+for an errored first round.
+
 ## 6. Ctrl-C prints "Request cancelled" three times
 
 **Priority: low** — cosmetic; the turn still cancels.
