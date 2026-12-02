@@ -12,6 +12,9 @@
 
 #include "../geometry.hpp"
 #include "../layout/layout.hpp"
+#include "../input/events.hpp"
+#include "../input/focus.hpp"
+#include "../input/keymap.hpp"
 #include "../style/theme.hpp"
 #include "element.hpp"
 #include "scheduler.hpp"
@@ -150,6 +153,12 @@ struct Instance {
     std::optional<Point> cursor;
     std::optional<Rect> watched_rect;  // what use_layout_rect() returned on the last render
 
+    /* Input: handlers registered by this render; focusable and scope state. */
+    std::vector<std::function<bool(const InputEvent&)>> input_handlers;
+    std::vector<std::pair<std::string, std::function<bool(std::string_view)>>> action_handlers;
+    std::optional<FocusOptions> focusable;
+    bool focus_scope = false;
+
     /* Context: a provider exposes a value with a version; consumers record
      * which providers they read so either side can detach on unmount. */
     const void* provider_tag = nullptr;
@@ -264,6 +273,15 @@ public:
     Rect use_layout_rect();
     void use_cursor(std::optional<Point> local) { inst_.cursor = local; }
 
+    /* Input reaches the focused component first, then its ancestors, then
+     * the global keymap; a handler returning true stops it. With nothing
+     * focused, every component with handlers is tried in tree order. */
+    void use_input(std::function<bool(const InputEvent&)> handler, bool active = true);
+    FocusState use_focus(FocusOptions options);
+    FocusManager& use_focus_manager();
+    void use_action(std::string context, std::function<bool(std::string_view action)> handler);
+    void use_focus_scope(bool active);  // Tab stays inside this subtree while active
+
 private:
     template <class SlotT, class Make>
     SlotT& slot(Make make) {
@@ -365,6 +383,10 @@ public:
     const Theme& theme() const { return theme_; }
     Size terminal_size() const { return size_; }
 
+    FocusManager& focus() { return focus_; }
+    Keymap& keymap() { return keymap_; }
+    void dispatch(const InputEvent& ev);  // focused component, its ancestors, then "global"
+
 private:
     friend class Hooks;
     void mark_dirty(Instance* inst);
@@ -378,6 +400,12 @@ private:
     void rebuild_layout();
     void flush(Instance* inst);
     void mark_all_dirty(Instance* inst);
+    void sync_focus();
+    void collect_focus(Instance* inst, Instance* scope_owner, std::vector<std::pair<Instance*, Instance*>>& focusables,
+                       std::vector<Instance*>& scopes);
+    Instance* focused_instance();
+    Instance* live_owner(const FocusId& id);
+    Instance* active_scope_owner();
 
     Scheduler& sched_;
     Theme theme_;
@@ -387,6 +415,18 @@ private:
     bool root_changed_ = false;
     bool changed_ = false;
     LayoutNode layout_root_;
+    FocusManager focus_;
+    Keymap keymap_;
+    struct ScopeEntry {
+        int id;
+        std::shared_ptr<bool> alive;
+    };
+    std::map<Instance*, ScopeEntry> scopes_;
+    struct FocusOwner {
+        Instance* inst = nullptr;
+        std::shared_ptr<bool> alive;
+    };
+    std::map<FocusId, FocusOwner> focus_owners_;
 };
 
 }  // namespace tui

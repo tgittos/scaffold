@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "../input/decoder.hpp"
 #include "../render/fullscreen_renderer.hpp"
 #include "../render/inline_renderer.hpp"
 #include "../term/backend.hpp"
@@ -31,11 +32,17 @@ public:
     Scheduler& scheduler() { return sched_; }
     void pump();
     void resize(Size s);
-    std::optional<int64_t> next_deadline() const { return sched_.next_deadline(); }
+    std::optional<int64_t> next_deadline() const;
     Tree& tree() { return tree_; }
+
+    /* Terminal input bytes: decoded and dispatched; call pump() to render. */
+    void feed_input(std::string_view bytes);
+    Keymap& keymap() { return tree_.keymap(); }
+    FocusManager& focus() { return tree_.focus(); }
 
 private:
     void frame();
+    void dispatch_events();
     CellBuffer commit_statics(int width);
 
     Backend& backend_;
@@ -44,6 +51,7 @@ private:
     Tree tree_;
     InlineRenderer inline_;
     FullscreenRenderer fullscreen_;
+    Decoder decoder_;
     Size size_;
     bool needs_frame_ = true;
     bool entered_ = false;

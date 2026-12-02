@@ -50,8 +50,34 @@ void Root::resize(Size s) {
     needs_frame_ = true;
 }
 
+std::optional<int64_t> Root::next_deadline() const {
+    std::optional<int64_t> a = sched_.next_deadline(), b = decoder_.deadline();
+    if (a && b) return std::min(*a, *b);
+    return a ? a : b;
+}
+
+void Root::dispatch_events() {
+    /* Re-render between events so each handler sees the state the previous
+     * event produced (one read often carries several keys). */
+    const std::vector<InputEvent> events = decoder_.take();
+    for (size_t i = 0; i < events.size(); i++) {
+        tree_.dispatch(events[i]);
+        if (i + 1 < events.size()) {
+            sched_.drain();
+            if (tree_.render()) needs_frame_ = true;
+        }
+    }
+}
+
+void Root::feed_input(std::string_view bytes) {
+    decoder_.feed(bytes, sched_.now());
+    dispatch_events();
+}
+
 void Root::pump() {
     resize(backend_.size());
+    decoder_.tick(sched_.now());
+    dispatch_events();
     /* Timers first: state they post is drained into this same frame. */
     sched_.run_due();
     sched_.drain();

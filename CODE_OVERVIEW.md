@@ -177,6 +177,9 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`input/events.hpp`** - `KeyEvent` (code, code point, modifiers, inserted text), `PasteEvent`, `MouseEvent`, `FocusEvent`, `ResizeEvent`
 - **`input/decoder.cpp/hpp`** - `Decoder`: bytes → events across arbitrary splits; C0 controls, Alt via ESC prefix, CSI/SS3 keys with xterm modifiers, CSI u, bracketed paste as one event, SGR mouse, focus reports; a lone ESC becomes Escape after the timeout (500 ms default); unknown sequences dropped whole
 - **`term/raw_mode.cpp/hpp`** - `RawMode`: RAII termios raw input (ISIG kept so Ctrl-C still raises SIGINT)
+- **`input/focus.cpp/hpp`** - `FocusManager`: focus order is tree order; Tab/Shift-Tab cycle within the innermost scope; popping a scope restores the focus it saved; removing the focused entry moves to the next
+- **`input/keymap.cpp/hpp`** - `Keymap`: chords (`ctrl+j`, `shift+tab`, `f5`, `space`, one character) bound to named actions per context; defaults `tab` → `focus.next`, `shift+tab` → `focus.prev` in `global`
+- Input hooks (`core/hooks.hpp`): `use_input`, `use_focus`, `use_focus_manager`, `use_action`, `use_focus_scope`; `Root::feed_input()` decodes bytes and dispatches to the focused component, its ancestors, then the global keymap
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries
@@ -278,6 +281,8 @@ The test directory mirrors the source structure:
 - **`test_reconciler.cpp`** - Mounting, state, keyed and positional matching, effect order, memo, intervals, context, store selection, cross-thread setters, callbacks
 - **`test_paint.cpp`** - Borders, wrap and truncation, span styles and tokens, clipping and scroll, backgrounds, Static commits through Root, state updates on screen, cursor placement
 - **`test_decoder.cpp`** - Every key class, paste across feeds, mouse, focus, dropped sequences, ESC timeout, split sequences
+- **`test_focus.cpp`** - Focus manager, keymap, and replayed Tab cycling, modal scopes, handler propagation and unmounting on screen
+- **`replay.hpp`** - Test-only `tui::test::Replay`: scripted input and a fake clock through `Root`, read back via `VtScreen`
 
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests

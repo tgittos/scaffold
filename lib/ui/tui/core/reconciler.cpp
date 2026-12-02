@@ -132,6 +132,25 @@ Rect Hooks::use_layout_rect() {
     return *inst_.watched_rect;
 }
 
+void Hooks::use_input(std::function<bool(const InputEvent&)> handler, bool active) {
+    if (active) inst_.input_handlers.push_back(std::move(handler));
+}
+
+FocusState Hooks::use_focus(FocusOptions options) {
+    const FocusId id = options.id;
+    inst_.focusable = std::move(options);
+    const std::optional<FocusId> current = tree_.focus_.current();
+    return {current && *current == id, id};
+}
+
+FocusManager& Hooks::use_focus_manager() { return tree_.focus_; }
+
+void Hooks::use_action(std::string context, std::function<bool(std::string_view)> handler) {
+    inst_.action_handlers.emplace_back(std::move(context), std::move(handler));
+}
+
+void Hooks::use_focus_scope(bool active) { inst_.focus_scope = active; }
+
 void Hooks::attach_consumer(Instance* provider) {
     if (std::find(provider->consumers.begin(), provider->consumers.end(), &inst_) == provider->consumers.end()) {
         provider->consumers.push_back(&inst_);
@@ -149,6 +168,14 @@ Tree::Tree(Scheduler& sched, const Theme& theme, Size terminal)
     : sched_(sched), theme_(theme), size_(terminal), root_(std::make_unique<Instance>()) {
     layout_root_.style.direction = FlexDirection::Column;
     layout_root_.style.align_items = Align::Start;
+    keymap_.bind("global", "tab", "focus.next");
+    keymap_.bind("global", "shift+tab", "focus.prev");
+    focus_.set_on_change([this](const std::optional<FocusId>& before, const std::optional<FocusId>& after) {
+        for (const auto* id : {&before, &after}) {
+            if (!*id) continue;
+            if (Instance* inst = live_owner(**id)) mark_dirty(inst);
+        }
+    });
 }
 
 Tree::~Tree() { unmount(root_.get()); }
@@ -166,6 +193,16 @@ bool Tree::render() {
         changed_ = true;
     }
     render_dirty(root_.get());
+    /* Focus moves mark the components involved dirty; settle in a few passes. */
+    for (int pass = 0; pass < 4; pass++) {
+        const bool before = changed_;
+        changed_ = false;
+        sync_focus();
+        const bool focus_changed = changed_;
+        changed_ = before || focus_changed;
+        if (!focus_changed) break;
+        render_dirty(root_.get());
+    }
     rebuild_layout();
     return changed_;
 }
@@ -320,6 +357,10 @@ void Tree::update(Instance* inst, const Element& e) {
 void Tree::render_component(Instance* inst) {
     inst->cursor.reset();
     inst->watched_rect.reset();
+    inst->input_handlers.clear();
+    inst->action_handlers.clear();
+    inst->focusable.reset();
+    inst->focus_scope = false;
     Hooks h(*inst, *this);
     const auto& d = std::get<ComponentDesc>(inst->element->props);
     const Element out = d.render(d.fn, d.props.get(), h);
@@ -337,6 +378,111 @@ void Tree::unmount(Instance* inst) {
     }
     inst->providers_read.clear();
     *inst->alive = false;
+}
+
+void Tree::collect_focus(Instance* inst, Instance* scope_owner,
+                         std::vector<std::pair<Instance*, Instance*>>& focusables, std::vector<Instance*>& scopes) {
+    if (inst->focus_scope) {
+        scopes.push_back(inst);
+        scope_owner = inst;
+    }
+    if (inst->focusable && inst->focusable->is_active) focusables.emplace_back(inst, scope_owner);
+    for (auto& c : inst->children) collect_focus(c.get(), scope_owner, focusables, scopes);
+}
+
+void Tree::sync_focus() {
+    std::vector<std::pair<Instance*, Instance*>> focusables;
+    std::vector<Instance*> scopes;
+    collect_focus(root_.get(), nullptr, focusables, scopes);
+
+    /* Replace the owner map first: popping a scope or removing an entry
+     * fires on_change, which must only see live instances. */
+    std::map<FocusId, FocusOwner> owners;
+    for (const auto& [inst, owner] : focusables) owners[inst->focusable->id] = {inst, inst->alive};
+    std::vector<FocusId> gone;
+    for (const auto& [id, owner] : focus_owners_) {
+        if (!owners.contains(id)) gone.push_back(id);
+    }
+    focus_owners_ = std::move(owners);
+
+    for (auto it = scopes_.begin(); it != scopes_.end();) {
+        const bool present = *it->second.alive && std::find(scopes.begin(), scopes.end(), it->first) != scopes.end();
+        if (present) {
+            ++it;
+            continue;
+        }
+        const int id = it->second.id;
+        it = scopes_.erase(it);
+        focus_.pop_scope(id);
+    }
+    for (Instance* s : scopes) {
+        if (!scopes_.contains(s)) scopes_[s] = ScopeEntry{focus_.push_scope(), s->alive};
+    }
+
+    /* Remove vanished entries while the survivors still have their old order,
+     * so focus moves to the next one, then renumber. */
+    for (const FocusId& id : gone) focus_.remove(id);
+    size_t order = 0;
+    for (const auto& [inst, owner] : focusables) {
+        const FocusOptions& o = *inst->focusable;
+        focus_.add(o.id, order++, o.auto_focus, owner ? scopes_[owner].id : 0);
+    }
+    focus_.settle();
+}
+
+Instance* Tree::live_owner(const FocusId& id) {
+    const auto it = focus_owners_.find(id);
+    if (it == focus_owners_.end() || !*it->second.alive) return nullptr;
+    return it->second.inst;
+}
+
+Instance* Tree::focused_instance() {
+    const std::optional<FocusId> cur = focus_.current();
+    return cur ? live_owner(*cur) : nullptr;
+}
+
+Instance* Tree::active_scope_owner() {
+    const int active = focus_.active_scope();
+    for (const auto& [inst, entry] : scopes_) {
+        if (entry.id == active && *entry.alive) return inst;
+    }
+    return nullptr;
+}
+
+namespace {
+void collect_handlers(Instance* inst, std::vector<Instance*>& out) {
+    if (!inst->input_handlers.empty() || !inst->action_handlers.empty()) out.push_back(inst);
+    for (auto& c : inst->children) collect_handlers(c.get(), out);
+}
+}  // namespace
+
+void Tree::dispatch(const InputEvent& ev) {
+    /* An open scope traps input: nothing outside its subtree hears it. */
+    Instance* scope = active_scope_owner();
+    std::vector<Instance*> chain;
+    if (Instance* f = focused_instance()) {
+        for (Instance* p = f; p != nullptr && p != root_.get(); p = p->parent) {
+            chain.push_back(p);
+            if (p == scope) break;
+        }
+    } else {
+        collect_handlers(scope ? scope : root_.get(), chain);
+    }
+    const KeyEvent* key = std::get_if<KeyEvent>(&ev);
+    for (Instance* inst : chain) {
+        for (auto& h : inst->input_handlers) {
+            if (h(ev)) return;
+        }
+        if (!key) continue;
+        for (auto& [context, h] : inst->action_handlers) {
+            const std::optional<std::string> action = keymap_.lookup(context, *key);
+            if (action && h(*action)) return;
+        }
+    }
+    if (!key) return;
+    const std::optional<std::string> action = keymap_.lookup("global", *key);
+    if (action == "focus.next") focus_.next();
+    if (action == "focus.prev") focus_.prev();
 }
 
 void Tree::rebuild_layout() {
