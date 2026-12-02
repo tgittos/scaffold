@@ -160,6 +160,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`geometry.hpp`** - `Size`, `Point`, `Rect` (integer cells)
 - **`style/style.cpp/hpp`** - `Color`, `Style`, `StylePatch` (optional fields applied over a base), `parse_color()`, `detect_style_caps()` (isatty, `NO_COLOR`, `TERM=dumb`, `COLORTERM`, `256color`, and a `color` override), `degrade()` (truecolor → 256 → 16 → none, xterm palette) and `append_sgr()` (minimal SGR transition between two styles)
 - **`style/theme.cpp/hpp`** - `Theme` (token name → `StylePatch`; unknown tokens are empty), `extended()` for overrides, built-in `theme_default()` (colours of `ansi_codes.h`) and `theme_mono()` (attributes only)
+- **`text/ansi.cpp/hpp`** - `ingest_ansi()`: SGR sequences become styled `Span`s (state carried across calls); every other escape and control is dropped except `\n` and `\t` (expanded to 8-cell stops), so untrusted text cannot move the cursor
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries
@@ -250,6 +251,7 @@ The test directory mirrors the source structure:
 - **`test_text_c.c`** - C API: widths, cell and buffer budgets, invalid UTF-8, NULL source
 - **`test_style.cpp`** - Colour parsing, degradation, capability detection, SGR transitions
 - **`test_theme.cpp`** - Token lookup, mono theme, overrides, every documented token defined
+- **`test_ansi.cpp`** - SGR parsing (16, 256, truecolor, partial resets), dropped escapes, tabs, invalid UTF-8
 
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests
