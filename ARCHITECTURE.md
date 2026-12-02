@@ -1310,6 +1310,8 @@ lib/
 │   ├── message_poller.c/h  # Background message polling
 │   └── notification_formatter.c/h # LLM notification formatting
 ├── ui/                     # User interface components
+│   ├── tui/                # Terminal UI framework (C++20)
+│   │   └── text/           # UTF-8 decoding, cell width, truncate, wrap
 │   ├── ui.h                # Public UI API header
 │   ├── output.h            # Output formatting header
 │   ├── terminal.c/h        # Terminal abstraction

@@ -86,6 +86,9 @@ $(SRCDIR)/%.o: $(SRCDIR)/%.cpp | $(COMPILE_DEPS)
 $(TESTDIR)/%.o: $(TESTDIR)/%.c | $(COMPILE_DEPS)
 	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
 
+$(TESTDIR)/%.o: $(TESTDIR)/%.cpp | $(COMPILE_DEPS)
+	$(CXX) $(CXXFLAGS_TUI) $(TEST_INCLUDES) -I$(LIBDIR) -c $< -o $@
+
 $(TESTDIR)/unity/%.o: $(TESTDIR)/unity/%.c
 	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
 
@@ -130,8 +133,10 @@ $(LIB_OBJECTS): Makefile mk/config.mk mk/lib.mk
 $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
 
 # Include compiler-generated header dependencies (.o.d files from -MMD -MP)
--include $(wildcard src/*.o.d src/*/*.o.d src/*/*/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d test/*.o.d test/*/*.o.d test/unity/*.o.d \
-    src/*/.aarch64/*.o.d lib/*/.aarch64/*.o.d lib/*/*/.aarch64/*.o.d test/*/.aarch64/*.o.d test/unity/.aarch64/*.o.d)
+-include $(wildcard src/*.o.d src/*/*.o.d src/*/*/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d lib/*/*/*/*.o.d \
+    test/*.o.d test/*/*.o.d test/*/*/*.o.d test/unity/*.o.d \
+    src/*/.aarch64/*.o.d lib/*/.aarch64/*.o.d lib/*/*/.aarch64/*.o.d lib/*/*/*/.aarch64/*.o.d \
+    test/*/.aarch64/*.o.d test/*/*/.aarch64/*.o.d test/unity/.aarch64/*.o.d)
 
 # =============================================================================
 # PLUGINS

@@ -7,6 +7,8 @@ RANLIB := aarch64-linux-cosmo-ranlib
 
 CFLAGS := -Wall -Wextra -Werror -O2 -std=c11 -DHAVE_PDFIO -MMD -MP
 CXXFLAGS := -Wall -Wextra -Werror -O2 -std=c++14 -Wno-unused-parameter -Wno-unused-function -Wno-type-limits -MMD -MP
+# lib/ui/tui and C++ tests build as C++20; hnswlib stays on CXXFLAGS
+CXXFLAGS_TUI := $(filter-out -std=c++14,$(CXXFLAGS)) -std=c++20
 
 OUTDIR := out
 TARGET := $(OUTDIR)/scaffold

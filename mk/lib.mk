@@ -196,7 +196,9 @@ LIB_C_SOURCES := $(LIB_IPC_SOURCES) $(LIB_UI_SOURCES) $(LIB_TOOLS_SOURCES) \
     $(LIB_NETWORK_SOURCES) $(LIB_MCP_SOURCES) $(LIB_PLUGIN_SOURCES) \
     $(LIB_UPDATER_SOURCES) $(LIB_ORCHESTRATOR_SOURCES) $(LIB_AUTH_SOURCES)
 
-LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES)
+LIB_TUI_SOURCES := $(LIBDIR)/ui/tui/text/utf8.cpp
+
+LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES) $(LIB_TUI_SOURCES)
 
 LIB_SOURCES := $(LIB_C_SOURCES) $(LIB_CPP_SOURCES)
 LIB_OBJECTS := $(LIB_C_SOURCES:.c=.o) $(LIB_CPP_SOURCES:.cpp=.o)
@@ -214,6 +216,10 @@ $(LIBDIR)/%.o: $(LIBDIR)/%.c | $(COMPILE_DEPS)
 # Compile library C++ files
 $(LIBDIR)/%.o: $(LIBDIR)/%.cpp | $(COMPILE_DEPS)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
+
+# Compile the tui framework (C++20); the shorter stem wins over the rule above
+$(LIBDIR)/ui/tui/%.o: $(LIBDIR)/ui/tui/%.cpp | $(COMPILE_DEPS)
+	$(CXX) $(CXXFLAGS_TUI) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
 
 # Thin archive (lib/ objects only) — intermediate for fat archive
 LIBAGENT_THIN := $(BUILDDIR)/libagent-thin.a

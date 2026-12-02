@@ -29,6 +29,26 @@ TEST_$(1)_TARGET := $$(TESTDIR)/test_$(1)
 ALL_TEST_TARGETS += $$(TEST_$(1)_TARGET)
 endef
 
+# Template for a C++ test linked with cosmoc++ (no libagent)
+# $(1) = test name
+# $(2) = test file path (relative to TESTDIR, no .cpp)
+# $(3) = extra objects (tui modules under test)
+define def_test_cxx
+TEST_$(1)_OBJECTS := $$(TESTDIR)/$(2).o $(3) $$(UNITY:.c=.o)
+TEST_$(1)_TARGET := $$(TESTDIR)/test_$(1)
+ALL_TEST_TARGETS += $$(TEST_$(1)_TARGET)
+$$(TEST_$(1)_TARGET): $$(TEST_$(1)_OBJECTS)
+	$$(CXX) -o $$@ $$(TEST_$(1)_OBJECTS) -lpthread
+endef
+
+# =============================================================================
+# TUI FRAMEWORK TESTS (C++20)
+# =============================================================================
+
+TUI_TEXT_OBJECTS := $(LIBDIR)/ui/tui/text/utf8.o
+
+$(eval $(call def_test_cxx,utf8,ui/tui/test_utf8,$(LIBDIR)/ui/tui/text/utf8.o))
+
 # =============================================================================
 # MINIMAL TESTS (no external libraries)
 # =============================================================================

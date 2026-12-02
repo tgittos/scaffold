@@ -148,6 +148,10 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`spinner.c/h`** - Pulsing spinner for tool execution visual feedback; no-op on non-TTY stdout; shows elapsed seconds after 2s; shows a live detail line truncated to the width budget (`spinner_set_detail()`, thread-safe); injectable clock (`spinner_set_clock_for_test()`); `spinner_pause()`/`spinner_resume()` suppress frame writes without stopping the thread, used by the REPL around `rl_callback_read_char()` to avoid racing readline's redisplay
 - **`output_formatter.c/h`** - Response formatting and display for LLM responses; uses `tool_summary_budget()` for width-aware argument truncation; `format_batch_label()` for parallel tool batch labels
 - **`json_output.c/h`** - JSON output mode for programmatic integration (--json flag)
+
+#### `lib/ui/tui/` - Terminal UI framework (C++20, namespace `tui`)
+Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libagent.h` generator skips them.
+- **`text/utf8.cpp/hpp`** - `decode_utf8()`: one code point per call; invalid or truncated sequences decode to U+FFFD with length 1
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries
@@ -229,6 +233,9 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 ### `test/` - Test Suite
 
 The test directory mirrors the source structure:
+
+#### `test/ui/tui/` - TUI Framework Tests (C++20, `def_test_cxx`)
+- **`test_utf8.cpp`** - UTF-8 decoding, including every invalid-sequence class
 
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests
@@ -444,3 +451,4 @@ Centralized configuration:
 - **Testing**: `./scripts/run_tests.sh` - Runs the full test suite
 - **Memory Check**: `make check-valgrind` - Runs Valgrind memory analysis
 - **Clean**: `./scripts/build.sh clean` - Removes build artifacts
+- **C++20 tests**: `def_test_cxx` in `mk/tests.mk` builds a `test/**/*.cpp` Unity test with `CXXFLAGS_TUI` and links it with `cosmoc++` against the listed `lib/ui/tui` objects (no libagent)
