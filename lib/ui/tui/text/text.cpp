@@ -204,3 +204,26 @@ std::vector<std::string> wrap(std::string_view s, int width, Wrap mode) {
 }
 
 }  // namespace tui
+
+namespace tui {
+
+std::string expand_tabs(std::string_view s, int stop) {
+    if (s.find('\t') == std::string_view::npos) return std::string(s);
+    std::string out;
+    int col = 0;
+    for (size_t pos = 0; pos < s.size();) {
+        const Cluster c = next_cluster(s, pos);
+        if (s[pos] == '\t') {
+            const int n = stop - col % stop;
+            out.append(static_cast<size_t>(n), ' ');
+            col += n;
+        } else {
+            out.append(s.substr(pos, c.len));
+            col = s[pos] == '\n' ? 0 : col + c.width;
+        }
+        pos += c.len;
+    }
+    return out;
+}
+
+}  // namespace tui

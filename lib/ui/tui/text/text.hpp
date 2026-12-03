@@ -24,4 +24,8 @@ enum class Wrap { Word, Hard };
  * Each '\n' ends a line. A cluster wider than width occupies a row alone. */
 std::vector<std::string> wrap(std::string_view s, int width, Wrap mode = Wrap::Word);
 
+/* Each tab becomes spaces to the next multiple of `stop` cells, counted from
+ * the start of s or its last newline. */
+std::string expand_tabs(std::string_view s, int stop = 8);
+
 }  // namespace tui
