@@ -3,6 +3,7 @@
 #include "util/interrupt.h"
 #include <unistd.h>
 #include <fcntl.h>
+#include <stdlib.h>
 
 void setUp(void) {
     interrupt_cleanup();
@@ -199,6 +200,31 @@ void test_async_executor_continue_completes_successfully(void) {
     async_executor_destroy(executor);
 }
 
+static int g_freed = 0;
+static void count_free(void *arg) { g_freed++; free(arg); }
+static int turn_returns(AgentSession *session, void *arg) { (void)session; return *(int *)arg; }
+
+static int run_turn_with(int rc) {
+    AgentSession session = {0};
+    async_executor_t *executor = async_executor_create(&session);
+    TEST_ASSERT_NOT_NULL(executor);
+    int *arg = malloc(sizeof(int));
+    *arg = rc;
+    TEST_ASSERT_EQUAL(0, async_executor_run(executor, turn_returns, arg, count_free));
+    async_executor_wait(executor);
+    const int event = async_executor_process_events(executor);
+    async_executor_destroy(executor);
+    return event;
+}
+
+void test_async_executor_run_reports_outcome(void) {
+    g_freed = 0;
+    TEST_ASSERT_EQUAL(ASYNC_EVENT_COMPLETE, run_turn_with(0));
+    TEST_ASSERT_EQUAL(ASYNC_EVENT_INTERRUPTED, run_turn_with(-2));
+    TEST_ASSERT_EQUAL(ASYNC_EVENT_ERROR, run_turn_with(-1));
+    TEST_ASSERT_EQUAL(3, g_freed);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -225,6 +251,7 @@ int main(void) {
     RUN_TEST(test_async_executor_get_active_null_after_destruction);
     RUN_TEST(test_async_executor_continue_null_returns_error);
     RUN_TEST(test_async_executor_continue_completes_successfully);
+    RUN_TEST(test_async_executor_run_reports_outcome);
 
     return UNITY_END();
 }

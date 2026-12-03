@@ -27,7 +27,7 @@
  * @param session The agent session containing config and conversation
  * @param max_messages Maximum number of recent messages to include in recap
  *                     context (0 or negative for default of 5)
- * @return 0 on success, -1 on failure
+ * @return 0 on success, -2 when cancelled, -1 on failure
  */
 int recap_generate(AgentSession* session, int max_messages);
 
@@ -40,7 +40,7 @@ int recap_generate(AgentSession* session, int max_messages);
  *
  * @param session The agent session containing config
  * @param name Name the assistant introduces itself as
- * @return 0 on success, -1 on failure
+ * @return 0 on success, -2 when cancelled, -1 on failure
  */
 int recap_greet(AgentSession* session, const char* name);
 

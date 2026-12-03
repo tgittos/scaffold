@@ -10,6 +10,7 @@
 #include "../ui/output_formatter.h"
 #include "../ui/status_line.h"
 #include "../session/token_manager.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -193,13 +194,13 @@ int recap_greet(AgentSession* session, const char* name) {
 static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     ProviderRegistry* registry = get_provider_registry();
     if (registry == NULL) {
-        fprintf(stderr, "Error: Failed to get provider registry\n");
+        ui_notice(UI_ERROR, "Error: Failed to get provider registry");
         return -1;
     }
 
     LLMProvider* provider = detect_provider_for_url(registry, session->session_data.config.api_url);
     if (provider == NULL) {
-        fprintf(stderr, "Error: No provider found for URL: %s\n", session->session_data.config.api_url);
+        ui_notice(UI_ERROR, "Error: No provider found for URL: %s", session->session_data.config.api_url);
         return -1;
     }
 
@@ -224,7 +225,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     );
 
     if (post_data == NULL) {
-        fprintf(stderr, "Error: Failed to build streaming JSON payload\n");
+        ui_notice(UI_ERROR, "Error: Failed to build streaming JSON payload");
         return -1;
     }
 
@@ -234,7 +235,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     StreamingContext* ctx = streaming_context_create();
     if (ctx == NULL) {
         free(post_data);
-        fprintf(stderr, "Error: Failed to create streaming context\n");
+        ui_notice(UI_ERROR, "Error: Failed to create streaming context");
         return -1;
     }
 
@@ -289,16 +290,20 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         }
         streaming_context_free(ctx);
         if (result == -2) {
-            /* Cancelled by user interrupt — no error message on the recap path. */
-        } else {
-            APIError api_err;
-            get_last_api_error(&api_err);
-            fprintf(stderr, "Error: %s\n", api_error_user_message(&api_err));
+            /* Cancelled: the turn's end reports it. */
+            return -2;
         }
+        APIError api_err;
+        get_last_api_error(&api_err);
+        ui_notice(UI_ERROR, "Error: %s", api_error_user_message(&api_err));
         return -1;
     }
 
-    display_streaming_complete(ctx->input_tokens, ctx->output_tokens);
+    /* A recap is not part of the conversation: its usage reaches only the
+     * unsaved turn, never the context-window figures. */
+    printf("\n");
+    fflush(stdout);
+    ui_round_end(ctx->input_tokens, ctx->output_tokens);
     streaming_context_free(ctx);
 
     return 0;

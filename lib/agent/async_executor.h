@@ -65,6 +65,20 @@ int async_executor_start(async_executor_t* executor, const char* message);
 int async_executor_continue(async_executor_t* executor);
 
 /**
+ * A turn run on the executor thread. Returns 0 on success, -2 when
+ * interrupted, SESSION_CONTEXT_FULL, or another non-zero value on failure.
+ */
+typedef int (*async_turn_fn)(AgentSession* session, void* arg);
+
+/**
+ * Run fn(session, arg) on the executor thread; free_arg(arg) runs after it
+ * (free_arg may be NULL). Completion is reported like async_executor_start().
+ *
+ * @return 0 on success, -1 if already running or on error (arg is then freed).
+ */
+int async_executor_run(async_executor_t* executor, async_turn_fn fn, void* arg, void (*free_arg)(void*));
+
+/**
  * Get the notification pipe fd for select().
  * When this fd is readable, call async_executor_process_events().
  *
