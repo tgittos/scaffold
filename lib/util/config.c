@@ -224,6 +224,22 @@ int config_load_from_file(const char *filepath)
         }
     }
 
+    const char *string_keys[] = {"theme", "color"};
+    char **string_fields[] = {&g_config->theme, &g_config->color};
+    for (size_t i = 0; i < 2; i++) {
+        item = cJSON_GetObjectItem(json, string_keys[i]);
+        if (cJSON_IsString(item) && (new_val = strdup(item->valuestring)) != NULL) {
+            free(*string_fields[i]);
+            *string_fields[i] = new_val;
+        }
+    }
+
+    item = cJSON_GetObjectItem(json, "keybindings");
+    if (cJSON_IsObject(item) && (new_val = cJSON_PrintUnformatted(item)) != NULL) {
+        free(g_config->keybindings_json);
+        g_config->keybindings_json = new_val;
+    }
+
     item = cJSON_GetObjectItem(json, "system_prompt");
     if (cJSON_IsString(item)) {
         new_val = strdup(item->valuestring);
@@ -351,6 +367,14 @@ int config_save_to_file(const char *filepath)
         cJSON_AddStringToObject(json, "embedding_model", g_config->embedding_model);
     if (g_config->system_prompt)
         cJSON_AddStringToObject(json, "system_prompt", g_config->system_prompt);
+    if (g_config->theme)
+        cJSON_AddStringToObject(json, "theme", g_config->theme);
+    if (g_config->color)
+        cJSON_AddStringToObject(json, "color", g_config->color);
+    if (g_config->keybindings_json) {
+        cJSON *keybindings = cJSON_Parse(g_config->keybindings_json);
+        if (keybindings) cJSON_AddItemToObject(json, "keybindings", keybindings);
+    }
 
     cJSON_AddNumberToObject(json, "context_window", g_config->context_window);
     cJSON_AddNumberToObject(json, "tool_result_max_bytes", g_config->tool_result_max_bytes);
@@ -476,6 +500,9 @@ void config_cleanup(void)
     free(g_config->model_simple);
     free(g_config->model_standard);
     free(g_config->model_high);
+    free(g_config->theme);
+    free(g_config->color);
+    free(g_config->keybindings_json);
 
     free(g_config);
     g_config = NULL;
@@ -599,8 +626,19 @@ const char* config_get_string(const char *key)
         return g_config->model_standard;
     } else if (strcmp(key, "model_high") == 0) {
         return g_config->model_high;
+    } else if (strcmp(key, "theme") == 0) {
+        return g_config->theme;
+    } else if (strcmp(key, "color") == 0) {
+        return g_config->color;
     }
 
+    return NULL;
+}
+
+const char* config_get_json(const char *key)
+{
+    if (!g_config || !key) return NULL;
+    if (strcmp(key, "keybindings") == 0) return g_config->keybindings_json;
     return NULL;
 }
 

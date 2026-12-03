@@ -79,6 +79,15 @@ void Keymap::unbind(std::string_view context, std::string_view chord) {
     if (k && it != contexts_.end()) it->second.erase(canonical(*k));
 }
 
+bool Keymap::has_action(std::string_view action) const {
+    for (const auto& [context, chords] : contexts_) {
+        for (const auto& [chord, bound] : chords) {
+            if (bound == action) return true;
+        }
+    }
+    return false;
+}
+
 std::optional<std::string> Keymap::lookup(std::string_view context, const KeyEvent& k) const {
     const auto it = contexts_.find(context);
     if (it == contexts_.end()) return std::nullopt;

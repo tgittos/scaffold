@@ -60,6 +60,7 @@ $(eval $(call def_test_cxx,cluster,ui/tui/test_cluster,$(LIBDIR)/ui/tui/text/utf
 $(eval $(call def_test_cxx,text,ui/tui/test_text,$(TUI_TEXT_OBJECTS)))
 $(eval $(call def_test_cxx,style,ui/tui/test_style,$(LIBDIR)/ui/tui/style/style.o))
 $(eval $(call def_test_cxx,theme,ui/tui/test_theme,$(LIBDIR)/ui/tui/style/style.o $(LIBDIR)/ui/tui/style/theme.o))
+$(eval $(call def_test_cxx,theme_load,ui/tui/test_theme_load,$(LIBDIR)/ui/tui/app/config_bridge.o $(TUI_STYLE_OBJECTS) $(LIBDIR)/ui/tui/input/keymap.o $(LIBDIR)/ui/tui/input/decoder.o $(TUI_TEXT_OBJECTS) $(CJSON_LIB)))
 $(eval $(call def_test_cxx,ansi,ui/tui/test_ansi,$(TUI_TEXT_OBJECTS)))
 $(eval $(call def_test_cxx,vt_screen,ui/tui/test_vt_screen,$(VT_SCREEN) $(TUI_TEXT_OBJECTS)))
 $(eval $(call def_test_cxx,cell_buffer,ui/tui/test_cell_buffer,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))

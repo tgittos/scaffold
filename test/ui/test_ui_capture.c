@@ -1,6 +1,8 @@
 #include "unity.h"
 #include "ui/tui/app/ui.h"
 #include "ui/terminal_width.h"
+#include "util/app_home.h"
+#include "util/config.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -179,6 +181,41 @@ static void test_abort_reaches_original_stderr(void) {
     free(err);
 }
 
+/* A theme warning raised while the terminal sink opens reaches stderr
+ * instead of re-entering the UI. */
+static void test_tty_init_with_bad_theme_warns(void) {
+    char home[] = "/tmp/ui_capture_home_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_init(home);
+    config_init();
+    char cfg[128];
+    snprintf(cfg, sizeof(cfg), "%s/cfg.json", home);
+    FILE *f = fopen(cfg, "w");
+    fputs("{\"theme\":\"nope\"}", f);
+    fclose(f);
+    TEST_ASSERT_EQUAL(0, config_load_from_file(cfg));
+
+    int master, slave;
+    struct winsize ws = {.ws_row = 24, .ws_col = 80};
+    TEST_ASSERT_EQUAL(0, openpty(&master, &slave, NULL, NULL, &ws));
+    dup2(slave, STDOUT_FILENO);
+    close(slave);
+    alarm(5);
+    const int rc = ui_init(UI_SINK_TTY, 0, 0);
+    alarm(0);
+    ui_shutdown();
+    dup2(saved_out, STDOUT_FILENO);
+    close(master);
+    config_cleanup();
+    unlink(cfg);
+    rmdir(home);
+
+    TEST_ASSERT_EQUAL(0, rc);
+    char *err = read_file(err_path);
+    TEST_ASSERT_NOT_NULL(strstr(err, "Theme nope: cannot read themes/nope.json; using default"));
+    free(err);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_stray_stderr_line_becomes_one_print);
@@ -187,5 +224,6 @@ int main(void) {
     RUN_TEST(test_flood_while_streaming);
     RUN_TEST(test_tty_capture_keeps_terminal_width);
     RUN_TEST(test_abort_reaches_original_stderr);
+    RUN_TEST(test_tty_init_with_bad_theme_warns);
     return UNITY_END();
 }

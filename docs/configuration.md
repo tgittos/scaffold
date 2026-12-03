@@ -58,6 +58,16 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | `subagent_timeout` | number | `1800` | Subagent (worker) timeout in seconds, 1-3600 |
 | `max_workers_per_goal` | number | `3` | Max workers per GOAP goal (1-20) |
 
+#### Terminal UI settings
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `theme` | string | `default` | `default`, `mono`, or the name of `themes/<name>.json` in the scaffold home |
+| `color` | string | `auto` | Colour depth: `auto`, `never`, `16`, `256` or `truecolor` |
+| `keybindings` | object | | `{"<context>": {"<chord>": "<action>" \| null}}`; `null` unbinds a default. Contexts: `input`, `select`, `scroll`, `global` |
+
+A theme file is `{"extends": "<theme>", "tokens": {"<token>": <style>}}`, where a style is a colour (`"#rrggbb"`, a name such as `"bright_cyan"`, or a 0-255 palette index) or an object with `fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `inverse` and `strikethrough`. Tokens include `accent`, `thinking`, `error`, `warning`, `success`, `prompt`, `heading`, `link`, `code.border` and `syntax.*`. An unusable theme file, or a binding to an action no context binds, prints a warning and keeps the default.
+
 #### Model tiers
 
 Scaffold supports model tiers that map logical names to specific models. Configure them in the `models` section:

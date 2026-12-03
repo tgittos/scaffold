@@ -16,6 +16,8 @@
 extern "C" {
 #include "../../../ipc/pipe_notifier.h"
 #include "../../terminal_width.h"
+#include "../../../util/app_home.h"
+#include "../../../util/config.h"
 #include "../../../util/interrupt.h"
 }
 #include "../components/history.hpp"
@@ -23,6 +25,7 @@ extern "C" {
 #include "../core/root.hpp"
 #include "../term/raw_mode.hpp"
 #include "capture.hpp"
+#include "config_bridge.hpp"
 #include "sinks.hpp"
 #include "state.hpp"
 #include "view.hpp"
@@ -175,12 +178,18 @@ bool wants_tty(UiSinkKind kind) {
 
 std::unique_ptr<Tty> open_tty() {
     auto t = std::make_unique<Tty>();
-    const tui::TermEnv env{true, getenv("NO_COLOR"), getenv("TERM"), getenv("COLORTERM"), ""};
+    const char* color = config_get_string("color");
+    const tui::TermEnv env{true, getenv("NO_COLOR"), getenv("TERM"), getenv("COLORTERM"), color ? color : ""};
     t->backend = tui::TtyBackend::open(STDOUT_FILENO, tui::detect_style_caps(env));
     if (!t->backend || pipe_notifier_init(&t->wake) != 0) return nullptr;
-    t->root = std::make_unique<tui::Root>(*t->backend, tui::RootOptions{});
+    const char* theme = config_get_string("theme");
+    const char* home = app_home_get();
+    tui::RootOptions options;
+    if (theme) options.theme = tui::app::load_theme(theme, home ? home : "");
+    t->root = std::make_unique<tui::Root>(*t->backend, std::move(options));
     t->store = std::make_unique<tui::Store<AppState>>(t->root->scheduler(), AppState{});
     tui::register_text_input_bindings(t->root->keymap());
+    if (const char* keys = config_get_json("keybindings")) tui::app::apply_keybindings(t->root->keymap(), keys);
     /* Submitted lines go to the REPL as malloc'd strings it frees. */
     auto on_submit = [](std::string line) {
         Tty* tty = ui().tty.get();
@@ -234,14 +243,17 @@ extern "C" {
 int ui_init(UiSinkKind kind, int json_mode, int child_process) {
     try {
         Ui& u = ui();
+        /* Opened before taking the lock: loading the theme and keybindings
+         * may raise notices, which dispatch locks too. */
+        std::unique_ptr<Tty> tty;
+        if (kind != UI_SINK_PLAIN && !json_mode && !child_process && wants_tty(kind)) tty = open_tty();
         std::lock_guard<std::mutex> lock(u.mu);
         u.json = json_mode != 0;
         u.child = child_process != 0;
         u.state = AppState();
-        u.tty.reset();
         u.plain = std::make_unique<PlainSink>(u.json ? err_stream(u) : out_stream(u), err_stream(u), terminal_width());
         u.kind = UI_SINK_PLAIN;
-        if (kind != UI_SINK_PLAIN && !u.json && !u.child && wants_tty(kind)) u.tty = open_tty();
+        u.tty = std::move(tty);
         if (u.tty) {
             u.kind = UI_SINK_TTY;
             terminal_set_columns_fd(u.tty->backend->fd());

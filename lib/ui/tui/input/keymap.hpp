@@ -16,6 +16,8 @@ public:
     /* Returns false when the chord does not parse. */
     bool bind(std::string_view context, std::string_view chord, std::string action);
     void unbind(std::string_view context, std::string_view chord);
+    /* True when some context binds a chord to `action`. */
+    bool has_action(std::string_view action) const;
     std::optional<std::string> lookup(std::string_view context, const KeyEvent& k) const;
 
     /* "ctrl+j", "alt+b", "shift+tab", "f5", "enter", "space", or one character. */
