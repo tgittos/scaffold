@@ -146,7 +146,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`terminal.c/h`** - Terminal abstraction with colors, ANSI escapes, and layout helpers
 - **`terminal_width.c/h`** - Terminal width detection (`terminal_columns()`, 80 for non-TTY) and `tool_summary_budget()` for width-aware argument display; test hooks `terminal_set_columns_for_test()` and injectable clock support
 - **`spinner.c/h`** - The running-tool row: `spinner_start()` (with `extract_arg_summary()`), `spinner_set_detail()` and `spinner_stop()` forward to `ui_tool_start`/`ui_tool_progress`/`ui_tool_stop`
-- **`output_formatter.c/h`** - Response formatting and display for LLM responses; uses `tool_summary_budget()` for width-aware argument truncation; `format_batch_label()` for parallel tool batch labels
+- **`output_formatter.c/h`** - Response formatting and display for LLM responses; uses `tool_summary_budget()` for width-aware argument truncation; `format_batch_label()` for parallel tool batch labels; `print_formatted_response_improved()` (the `--no-stream` path) emits the same thinking/text/round-end events as a streamed response
 - **`json_output.c/h`** - JSON output mode for programmatic integration (--json flag)
 
 #### `lib/ui/tui/` - Terminal UI framework (C++20, namespace `tui`)
@@ -346,7 +346,7 @@ The test directory mirrors the source structure:
 - **`test_todo_manager.c`** - Task management tests
 - **`test_vector_db_tool.c`** - Vector database tests
 - **`test_python_tool.c`** & **`test_python_integration.c`** - Python interpreter tests
-- **`test_subagent_tool.c`** - Subagent system tests
+- **`test_subagent_tool.c`** - Subagent system tests, including a child that streams through the display facade without starting the UI and reaches the parent as the plain text the model wrote
 - **`test_tool_param_dsl.c`** - Tool parameter DSL tests
 - **`test_goap_tools.c`** - GOAP tool unit tests (30+ tests: goal/action CRUD, persistent goals, readiness, dispatch validation, world state, summary, completion checking, plan document save/retrieve)
 - **`test_orchestrator_tool.c`** - Orchestrator tool unit tests (13 tests: execute_plan, list_goals, goal_status, start/pause/cancel_goal)
@@ -406,6 +406,7 @@ The test directory mirrors the source structure:
 
 #### `test/ui/` - UI Component Tests
 - **`test_slash_commands.c`** - Slash command registry tests including SLASH_NOT_FOUND return and repl_should_forward_to_llm helper
+- **`test_ui_sinks.c`** - The C API and plain sink: turn text and footer, notices and tool lines, JSON mode, `ui_printf` buffering and threads; through the real `display_*` entry points, one blank line at thinking→answer, answer→tool→answer, a notice mid-stream and a cancel, and a buffered response renders its markdown
 - **`test_repl_tty.cpp`, `repl_tty_child.c`** - The interactive REPL in a child process on a pty (`openpty`) against the mock API server, read back through `VtScreen`: typing during a reply survives, the footer after `/recap`, tool then reply, one cancel notice for a cancelled follow-up round, idle Ctrl-C clears the input, and a resize mid-stream keeps rows within the new width and leaves scrollback intact
 - **`test_agent_commands.c`** - /agents command tests
 - **`test_goal_commands.c`** - /goals command tests

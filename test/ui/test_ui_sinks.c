@@ -1,6 +1,8 @@
 #include "unity.h"
 #include "ui/tui/app/ui.h"
 #include "util/ansi_codes.h"
+#include "ui/output_formatter.h"
+#include "ui/spinner.h"
 
 #include <pthread.h>
 
@@ -210,8 +212,92 @@ static void test_thread_exit_flushes_partial_line(void) {
     TEST_ASSERT_EQUAL_STRING("done\n", out);
 }
 
+static void read_out(char *buf, size_t n) {
+    ui_flush();
+    fflush(stdout);
+    read_file(out_path, buf, n);
+}
+
+static void assert_single_blank_lines(const char *out) {
+    TEST_ASSERT_NULL_MESSAGE(strstr(out, "\n\n\n"), out);
+}
+
+static void test_display_thinking_then_answer(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    display_streaming_thinking("hmm", 3);
+    display_streaming_text("answer", 6);
+    display_streaming_complete(1, 1);
+    char out[256];
+    read_out(out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("hmm\n\nanswer\n", out);
+}
+
+static void test_display_answer_tool_answer(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    ui_turn_start(UI_TURN_USER, NULL);
+    display_streaming_text("a", 1);
+    display_streaming_complete(1, 1);
+    spinner_start("read_file", "{\"path\":\"x.txt\"}");
+    spinner_stop();
+    display_streaming_tool_result("1", "read_file", "{\"path\":\"x.txt\"}", "ok", 1);
+    display_streaming_text("b", 1);
+    display_streaming_complete(1, 1);
+    ui_turn_end(1, 0, 0, NULL);
+    char out[256];
+    read_out(out, sizeof(out));
+    assert_single_blank_lines(out);
+    TEST_ASSERT_EQUAL_STRING_LEN("a\n\n\xe2\x9c\x93 read_file", out, 13);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, ")\n\nb\n"), out);
+    TEST_ASSERT_NULL(strchr(out, '\x1b'));
+}
+
+static void test_display_notification_mid_stream(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    display_streaming_text("x\n\n", 3);
+    display_message_notification(1);
+    display_streaming_text("y", 1);
+    display_streaming_complete(1, 1);
+    char out[256], err[256];
+    read_out(out, sizeof(out));
+    read_file(err_path, err, sizeof(err));
+    /* The notice is a warning, so it sits on stderr, apart from the answer. */
+    TEST_ASSERT_EQUAL_STRING("x\n\ny\n", out);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(err, "1 new message\n"), err);
+}
+
+static void test_display_cancel(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    ui_turn_start(UI_TURN_USER, NULL);
+    display_streaming_text("part", 4);
+    display_cancellation_message(0, 1, false);
+    ui_turn_end(0, 1, 0, NULL);
+    char out[256], err[256];
+    read_out(out, sizeof(out));
+    read_file(err_path, err, sizeof(err));
+    TEST_ASSERT_EQUAL_STRING("part\n", out);
+    TEST_ASSERT_EQUAL_STRING("Cancelled - nothing saved to history.\n", err);
+}
+
+static void test_buffered_response_renders_markdown(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    ParsedResponse r = {0};
+    r.thinking_content = "considering";
+    r.response_content = "Some **bold** text";
+    r.prompt_tokens = 3;
+    r.completion_tokens = 2;
+    print_formatted_response_improved(&r);
+    char out[256];
+    read_out(out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("considering\n\nSome bold text\n", out);
+}
+
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_display_thinking_then_answer);
+    RUN_TEST(test_display_answer_tool_answer);
+    RUN_TEST(test_display_notification_mid_stream);
+    RUN_TEST(test_display_cancel);
+    RUN_TEST(test_buffered_response_renders_markdown);
     RUN_TEST(test_plain_turn_text);
     RUN_TEST(test_notice_and_tools);
     RUN_TEST(test_rounds_before_init_end_their_line);

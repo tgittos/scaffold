@@ -443,18 +443,18 @@ void print_formatted_response_improved(const ParsedResponse *response) {
         return;
     }
 
+    /* A whole response is the same events as a streamed one, in one piece. */
     if (response->thinking_content) {
-        printf(TERM_DIM TERM_GRAY "%s" TERM_RESET "\n\n", response->thinking_content);
+        ui_thinking_delta(response->thinking_content, strlen(response->thinking_content));
     }
+    if (response->response_content) {
+        ui_text_delta(response->response_content, strlen(response->response_content));
+    }
+    ui_round_end(response->prompt_tokens, response->completion_tokens);
 
     status_line_update_tokens(response->prompt_tokens, response->completion_tokens);
-
-    if (response->response_content) {
-        printf("%s\n", response->response_content);
-
-        if (response->completion_tokens > 0) {
-            status_line_set_last_response_tokens(response->completion_tokens);
-        }
+    if (response->response_content && response->completion_tokens > 0) {
+        status_line_set_last_response_tokens(response->completion_tokens);
     }
 }
 

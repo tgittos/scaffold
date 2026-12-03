@@ -260,6 +260,10 @@ depends on which sequence of events happened.
  double newlines mid-paragraph. That gives uniform output regardless of what
  the model emitted or which UI events interleaved.
 
+**Fixed in `tui-transcript`:** no call site writes spacing newlines; the
+transcript decides the gap between items (`gap()`) and between markdown
+blocks (`markdown_gap()`), one blank line at each boundary.
+
 **Notes:** Implement the normalisation *inside* the markdown renderer (bug
 #1), not as a separate post-processing layer. A line-buffered renderer is
 already a state machine that decides what each emitted line looks like, so it
@@ -292,6 +296,10 @@ the common constructs; at minimum, strip or transform the `**`, `##`, and
 table pipe characters so output reads cleanly. This is also the
 implementation home for bug #2's spacing normalisation — one renderer,
 both bugs.
+
+**Fixed in `tui-transcript`:** streamed and buffered responses go through
+the streaming markdown parser and render as styled text, box-drawn tables
+and fenced code; piped output gets the same layout without escapes.
 
 ---
 
