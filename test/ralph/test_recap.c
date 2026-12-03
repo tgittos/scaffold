@@ -276,8 +276,66 @@ void test_thinking_clears_busy(void) {
     app_home_cleanup();
 }
 
+static char* capture_request(const char* request_body, void* user_data) {
+    char** out = (char**)user_data;
+    free(*out);
+    *out = strdup(request_body);
+    return NULL;
+}
+
+void test_recap_omits_session_system_prompt(void) {
+    app_home_init(NULL);
+    llm_client_init();
+    char* body = NULL;
+    MockAPIResponse responses[1];
+    memset(responses, 0, sizeof(responses));
+    responses[0].endpoint = "/v1/chat/completions";
+    responses[0].method = "POST";
+    responses[0].response_body = "{}";
+    responses[0].response_code = 200;
+    responses[0].callback = capture_request;
+    responses[0].callback_data = &body;
+
+    MockAPIServer server;
+    memset(&server, 0, sizeof(server));
+    server.port = MOCK_SERVER_DEFAULT_PORT;
+    server.responses = responses;
+    server.response_count = 1;
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
+
+    AgentSession session;
+    init_bare_session(&session);
+    append_conversation_message(&session.session_data.conversation, "user", "Hello");
+    session.session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
+    session.session_data.config.api_key = strdup("test-key");
+    session.session_data.config.model = strdup("gpt-4o");
+    session.session_data.config.system_prompt = strdup("TOOLS-PROMPT-MARKER");
+    session.session_data.config.max_tokens_param = "max_tokens";
+
+    int devnull = open("/dev/null", O_WRONLY);
+    int saved_out = dup(STDOUT_FILENO);
+    dup2(devnull, STDOUT_FILENO);
+    close(devnull);
+    session_generate_recap(&session, 5);
+    fflush(stdout);
+    dup2(saved_out, STDOUT_FILENO);
+    close(saved_out);
+
+    mock_api_server_stop(&server);
+    cleanup_bare_session(&session);
+    llm_client_cleanup();
+    app_home_cleanup();
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NULL_MESSAGE(strstr(body, "TOOLS-PROMPT-MARKER"), body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "Hello"));
+    free(body);
+}
+
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_recap_omits_session_system_prompt);
 
     RUN_TEST(test_recap_null_session);
     RUN_TEST(test_recap_empty_conversation);

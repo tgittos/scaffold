@@ -206,8 +206,10 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     ConversationHistory empty_history = {0};
     int max_tokens = 300;
 
+    /* No tools are sent, so the session prompt, which describes them, would
+     * invite tool calls nothing can run. */
     SystemPromptParts sys_parts = {
-        .base_prompt = session->session_data.config.system_prompt,
+        .base_prompt = "You are a helpful assistant. Reply in plain text; no tools are available for this reply.",
         .dynamic_context = NULL
     };
 

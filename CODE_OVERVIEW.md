@@ -50,7 +50,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`async_executor.c/h`** - Non-blocking message processing using background thread with pipe notification; running flag and condition broadcast occur inside mutex to prevent signal loss. Wired into the interactive path by `repl.c` (one executor per REPL session).
 - **`message_queue.c/h`** - Plain FIFO of `strdup`'d strings; no locking since both push (readline callback) and pop (`select()` loop) run on the REPL's main thread. Used to stage messages typed while a turn is already running in the async executor.
 - **`context_enhancement.c/h`** - Split prompt builder: returns `EnhancedPromptParts` with session-stable base prompt and per-request dynamic context (repo snapshot on first turn, todo state, mode, memories, context retrieval). `build_repo_snapshot()` gathers git metadata and directory tree; `build_directory_tree()` produces a depth-limited directory listing
-- **`recap.c/h`** - Conversation recap (one-shot LLM call, no history persistence); `session_generate_recap` is called by `/recap` command; `-2` (user interrupt) returns -1 silently. Startup no longer calls LLM — `repl_show_greeting` prints a static banner for new sessions, or a resume line for existing ones.
+- **`recap.c/h`** - Conversation recap (one-shot LLM call with no tools and a short plain-text system prompt in place of the session prompt, no history persistence); `session_generate_recap` is called by `/recap` command; `-2` (user interrupt) returns -1 silently. Startup no longer calls LLM — `repl_show_greeting` prints a static banner for new sessions, or a resume line for existing ones.
 - **`change_report.c/h`** - Post-run change report comparing HEAD to a captured pre-run ref. `change_report_collect` runs `git log` and `git diff --shortstat` via `process_spawn_capture` (no shell, no interpolation) and returns a `change_report_t`; `change_report_format` renders it as human-readable text; `change_report_build` is the string facade (collect+format+free, returns NULL if nothing changed). JSON mode calls `json_output_change_report` with the struct directly.
 - **`oneshot_wait.c/h`** - Makes a one-shot turn (`AGENT_MODE_SINGLE_SHOT`) block until the goal(s) it created finish, instead of returning while a supervisor is still working in the background. `oneshot_wait_for_goals(session, project, started_after, poll_ms)` tracks only goals created at/after `started_after` (never a pre-existing one), polls to a terminal status, respawns a dead supervisor via `orchestrator_respawn_dead()`, and renders `goals:<project>` progress the same way the REPL does. Returns 0 (all completed), 1 (any failed — prints `Goal <name> failed: <reason>` and the supervisor log path), or 130 (interrupted — prints `goal_progress_quit_warning()`'s resume hint). `main.c` propagates 130 through to the process exit code instead of collapsing it to `EXIT_FAILURE`.
 - **`streaming_handler.c/h`** - Application-layer streaming orchestration and provider registry management; `-2` (user interrupt) prints a distinct cancellation notice (`json_output_system("cancelled", ...)` in `--json` mode, a plain stderr line otherwise) without touching the api_error path
@@ -103,7 +103,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`http_client.c/h`** - HTTP client implementation using libcurl (buffered and streaming)
 - **`http_form_post.c/h`** - Form-urlencoded POST for OAuth token endpoints (URL-encodes via `curl_easy_escape`, sets Content-Type)
 - **`api_common.c/h`** - JSON payload building with prompt caching support (`SystemPromptParts` split, Anthropic `cache_control` markers, model-aware payload construction), canonical OpenAI tool message formatting (`role:tool` + `tool_call_id`, assistant `tool_calls` verbatim), `streaming_add_params()` shared utility for adding stream/store params
-- **`streaming.c/h`** - SSE streaming infrastructure for real-time response handling
+- **`streaming.c/h`** - SSE streaming infrastructure for real-time response handling; `<tool_call>` blocks a model writes as plain text stay in `text_content` but never reach `on_text_chunk`
 - **`api_error.c/h`** - Enhanced API error handling with retry logic; `APIError.provider_body[1024]` captures the first 1 KiB of a non-2xx response body; `api_error_user_message()` includes HTTP status and the provider's `error.message` when the body is JSON; 3xx responses with no body produce a redirect hint with the status code; function-local statics are single-threaded display-path only
 - **`embedded_cacert.c/h`** - Embedded Mozilla CA certificate bundle for portable SSL/TLS
 - **`image_attachment.c/h`** - Image attachment parsing (`@path` references to base64-encoded images)
@@ -234,7 +234,7 @@ The test directory mirrors the source structure:
 - **`test_ralph.c`** - Core Ralph functionality tests
 - **`test_iterative_loop_empty.c`** - Empty-round retry and give-up behavior of the tool loop (mock SSE server)
 - **`test_cli_flags.c`** - CLI flag parsing tests
-- **`test_recap.c`** - Recap, greeting banner, and thinking-callback idle-state tests (mock API server)
+- **`test_recap.c`** - Recap (including its request omitting the session system prompt), greeting banner, and thinking-callback idle-state tests (mock API server)
 - **`test_async_executor.c`** - Async executor background thread tests
 - **`test_message_queue.c`** - Message queue FIFO push/pop/ordering tests
 - **`test_interrupt.c`** - Cooperative Ctrl+C cancellation tests
@@ -254,7 +254,7 @@ The test directory mirrors the source structure:
 - **`test_http_form_post.c`** - Form-urlencoded POST tests
 - **`test_messages_array_bug.c`** - Message handling regression tests
 - **`test_openai_message_format.c`** - Canonical OpenAI tool message shape (`role:tool`, assistant `tool_calls`)
-- **`test_streaming.c`** - SSE streaming infrastructure tests
+- **`test_streaming.c`** - SSE streaming infrastructure tests, including tool-call markup split across chunks
 - **`test_http_retry.c`** - HTTP retry logic tests
 - **`test_http_streaming_error.c`** - Streaming error propagation tests: 404 body extraction and 302-as-failure via mock API server
 - **`test_http_python.c`** - Python HTTP extension tests
