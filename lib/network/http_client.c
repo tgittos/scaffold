@@ -6,6 +6,7 @@
 #define LOG_MODULE     LOG_MOD_HTTP
 #define LOG_MODULE_STR "http"
 #include "../util/log.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,7 @@ size_t http_write_callback(void *contents, size_t size, size_t nmemb, void *user
     char *ptr = realloc(response->data, response->size + realsize + 1);
 
     if (ptr == NULL) {
-        fprintf(stderr, "Error: Failed to allocate memory for response\n");
+        ui_printf(UI_ERR, "Error: Failed to allocate memory for response\n");
         return 0;
     }
 
@@ -122,7 +123,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
     APIError api_err;
 
     if (url == NULL || post_data == NULL || response == NULL || config == NULL) {
-        fprintf(stderr, "Error: Invalid parameters\n");
+        ui_printf(UI_ERR, "Error: Invalid parameters\n");
         return -1;
     }
 
@@ -148,13 +149,13 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
         header_data.retry_after_seconds = 0;
 
         if (response->data == NULL) {
-            fprintf(stderr, "Error: Failed to allocate memory\n");
+            ui_printf(UI_ERR, "Error: Failed to allocate memory\n");
             return -1;
         }
 
         curl = curl_easy_init();
         if (curl == NULL) {
-            fprintf(stderr, "Error: Failed to initialize curl\n");
+            ui_printf(UI_ERR, "Error: Failed to initialize curl\n");
             free(response->data);
             response->data = NULL;
             return -1;
@@ -163,7 +164,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
 
         curl_headers = curl_slist_append(NULL, "Content-Type: application/json");
         if (curl_headers == NULL) {
-            fprintf(stderr, "Error: Failed to set default headers\n");
+            ui_printf(UI_ERR, "Error: Failed to set default headers\n");
             free(response->data);
             response->data = NULL;
             curl_easy_cleanup(curl);
@@ -174,7 +175,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
             for (int i = 0; headers[i] != NULL; i++) {
                 curl_headers = curl_slist_append(curl_headers, headers[i]);
                 if (curl_headers == NULL) {
-                    fprintf(stderr, "Error: Failed to set custom header: %s\n", headers[i]);
+                    ui_printf(UI_ERR, "Error: Failed to set custom header: %s\n", headers[i]);
                     free(response->data);
                     response->data = NULL;
                     curl_easy_cleanup(curl);
@@ -289,7 +290,7 @@ int http_get_with_config(const char *url, const char **headers,
     }
 
     if (url == NULL || response == NULL || config == NULL) {
-        fprintf(stderr, "Error: Invalid parameters\n");
+        ui_printf(UI_ERR, "Error: Invalid parameters\n");
         return -1;
     }
 
@@ -315,13 +316,13 @@ int http_get_with_config(const char *url, const char **headers,
         header_data.retry_after_seconds = 0;
 
         if (response->data == NULL) {
-            fprintf(stderr, "Error: Failed to allocate memory\n");
+            ui_printf(UI_ERR, "Error: Failed to allocate memory\n");
             return -1;
         }
 
         curl = curl_easy_init();
         if (curl == NULL) {
-            fprintf(stderr, "Error: Failed to initialize curl\n");
+            ui_printf(UI_ERR, "Error: Failed to initialize curl\n");
             free(response->data);
             response->data = NULL;
             return -1;
@@ -333,7 +334,7 @@ int http_get_with_config(const char *url, const char **headers,
             for (int i = 0; headers[i] != NULL; i++) {
                 curl_headers = curl_slist_append(curl_headers, headers[i]);
                 if (curl_headers == NULL) {
-                    fprintf(stderr, "Error: Failed to set custom header: %s\n", headers[i]);
+                    ui_printf(UI_ERR, "Error: Failed to set custom header: %s\n", headers[i]);
                     free(response->data);
                     response->data = NULL;
                     curl_easy_cleanup(curl);
@@ -687,7 +688,7 @@ int http_post_streaming(const char *url, const char *post_data,
     APIError api_err;
 
     if (url == NULL || post_data == NULL || config == NULL) {
-        fprintf(stderr, "Error: Invalid parameters for streaming POST\n");
+        ui_printf(UI_ERR, "Error: Invalid parameters for streaming POST\n");
         return -1;
     }
 
@@ -720,14 +721,14 @@ int http_post_streaming(const char *url, const char *post_data,
 
         curl = curl_easy_init();
         if (curl == NULL) {
-            fprintf(stderr, "Error: Failed to initialize curl for streaming\n");
+            ui_printf(UI_ERR, "Error: Failed to initialize curl for streaming\n");
             return -1;
         }
         http_configure_ssl(curl);
 
         curl_headers = curl_slist_append(NULL, "Content-Type: application/json");
         if (curl_headers == NULL) {
-            fprintf(stderr, "Error: Failed to set default headers for streaming\n");
+            ui_printf(UI_ERR, "Error: Failed to set default headers for streaming\n");
             curl_easy_cleanup(curl);
             return -1;
         }
@@ -736,7 +737,7 @@ int http_post_streaming(const char *url, const char *post_data,
             for (int i = 0; headers[i] != NULL; i++) {
                 curl_headers = curl_slist_append(curl_headers, headers[i]);
                 if (curl_headers == NULL) {
-                    fprintf(stderr, "Error: Failed to set custom header: %s\n", headers[i]);
+                    ui_printf(UI_ERR, "Error: Failed to set custom header: %s\n", headers[i]);
                     curl_easy_cleanup(curl);
                     return -1;
                 }

@@ -131,7 +131,7 @@ static StreamingContext* streaming_send_request(AgentSession* session,
     free_enhanced_prompt_parts(&parts);
 
     if (post_data == NULL) {
-        fprintf(stderr, "Error: Failed to build streaming JSON payload\n");
+        ui_notice(UI_ERROR, "Error: Failed to build streaming JSON payload");
         return NULL;
     }
 
@@ -140,7 +140,7 @@ static StreamingContext* streaming_send_request(AgentSession* session,
     StreamingContext* ctx = streaming_context_create();
     if (ctx == NULL) {
         free(post_data);
-        fprintf(stderr, "Error: Failed to create streaming context\n");
+        ui_notice(UI_ERROR, "Error: Failed to create streaming context");
         return NULL;
     }
 
@@ -281,7 +281,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
     if (user_message != NULL && strlen(user_message) > 0) {
         if (append_conversation_message(&session->session_data.conversation, "user", user_message) != 0) {
-            fprintf(stderr, "Warning: Failed to save user message to conversation history\n");
+            ui_notice(UI_WARN, "Warning: Failed to save user message to conversation history");
         }
     }
 
@@ -290,7 +290,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
         /* Safe narrowing: size_t→int; checked against INT_MAX above */
         if (ctx->tool_uses.count > INT_MAX) {
-            fprintf(stderr, "Error: Too many tool calls (%zu exceeds INT_MAX)\n", ctx->tool_uses.count);
+            ui_notice(UI_ERROR, "Error: Too many tool calls (%zu exceeds INT_MAX)", ctx->tool_uses.count);
             streaming_context_free(ctx);
             return -1;
         }
@@ -363,7 +363,7 @@ int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
                                         ? strdup(ctx->thinking_content) : NULL;
 
     if (ctx->tool_uses.count > (size_t)INT_MAX) {
-        fprintf(stderr, "Error: Too many tool calls (%zu exceeds INT_MAX)\n", ctx->tool_uses.count);
+        ui_notice(UI_ERROR, "Error: Too many tool calls (%zu exceeds INT_MAX)", ctx->tool_uses.count);
         free(result->parsed.response_content);
         free(result->parsed.thinking_content);
         result->parsed.response_content = NULL;

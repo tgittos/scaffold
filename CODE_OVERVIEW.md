@@ -213,7 +213,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`interrupt.c/h`** - Cooperative Ctrl+C cancellation with signal handling; `interrupt_set_winch_handler()` installs the terminal UI's SIGWINCH hook
 - **`common_utils.c/h`** - General utility functions (string ops, JSON extraction)
 - **`json_escape.c/h`** - JSON string escaping utilities
-- **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering)
+- **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering); lines go to the terminal through `ui_vprintf(UI_ERR, …)`
 - **`debug_output.c/h`** - JSON summarization helpers (legacy; used by log.c)
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
 - **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults)
@@ -407,6 +407,7 @@ The test directory mirrors the source structure:
 #### `test/ui/` - UI Component Tests
 - **`test_slash_commands.c`** - Slash command registry tests including SLASH_NOT_FOUND return and repl_should_forward_to_llm helper
 - **`test_ui_sinks.c`** - The C API and plain sink: turn text and footer, notices and tool lines, JSON mode, `ui_printf` buffering and threads; through the real `display_*` entry points, one blank line at thinking→answer, answer→tool→answer, a notice mid-stream and a cancel, and a buffered response renders its markdown
+- **`test/stubs/ui_stub.c`** - The UI's C API as plain stdio, for standalone tests that link library code without the UI
 - **`test_repl_tty.cpp`, `repl_tty_child.c`** - The interactive REPL in a child process on a pty (`openpty`) against the mock API server, read back through `VtScreen`: typing during a reply survives, the footer after `/recap`, tool then reply, one cancel notice for a cancelled follow-up round, idle Ctrl-C clears the input, and a resize mid-stream keeps rows within the new width and leaves scrollback intact
 - **`test_agent_commands.c`** - /agents command tests
 - **`test_goal_commands.c`** - /goals command tests

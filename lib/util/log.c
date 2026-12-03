@@ -6,6 +6,7 @@
 #include "log.h"
 #include "ansi_codes.h"
 #include "debug_output.h"
+#include "../ui/tui/app/ui.h"
 
 static LogLevel  g_log_level   = LOG_ERROR;
 static uint32_t  g_log_modules = 0;
@@ -59,9 +60,9 @@ void log_write(LogLevel level, uint32_t module, const char *mod_name,
     const char *color = level_color(level);
 
     pthread_mutex_lock(&log_mutex);
-    fprintf(stderr, "%s%s[%-7s] ", color, level_prefix(level), mod_name);
-    vfprintf(stderr, format, args);
-    fprintf(stderr, "%s\n", TERM_RESET);
+    ui_printf(UI_ERR, "%s%s[%-7s] ", color, level_prefix(level), mod_name);
+    ui_vprintf(UI_ERR, format, args);
+    ui_printf(UI_ERR, "%s\n", TERM_RESET);
     pthread_mutex_unlock(&log_mutex);
 
     va_end(args);
@@ -123,7 +124,7 @@ uint32_t log_parse_modules(const char *str) {
             }
         }
         if (!found) {
-            fprintf(stderr, "Warning: Unknown log module '%s'\n", tok);
+            ui_printf(UI_ERR, "Warning: Unknown log module '%s'\n", tok);
         }
         tok = strtok_r(NULL, ",", &saveptr);
     }

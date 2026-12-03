@@ -5,6 +5,7 @@
 #include "../util/app_home.h"
 #include "../util/executable_path.h"
 #include "../util/process_spawn.h"
+#include "../ui/tui/app/ui.h"
 #include <errno.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -70,13 +71,13 @@ int orchestrator_spawn_supervisor(goal_store_t* store, const char* goal_id) {
 
     char* exe_path = get_executable_path();
     if (exe_path == NULL) {
-        fprintf(stderr, "orchestrator: failed to get executable path\n");
+        ui_printf(UI_ERR, "orchestrator: failed to get executable path\n");
         return -1;
     }
 
     char* log_path = prepare_log_path(goal_id);
     if (log_path == NULL) {
-        fprintf(stderr, "orchestrator: failed to build supervisor log path\n");
+        ui_printf(UI_ERR, "orchestrator: failed to build supervisor log path\n");
         free(exe_path);
         return -1;
     }
@@ -92,7 +93,7 @@ int orchestrator_spawn_supervisor(goal_store_t* store, const char* goal_id) {
 
     pid_t pid = process_spawn_logged(args, log_path);
     if (pid <= 0) {
-        fprintf(stderr, "orchestrator: failed to spawn supervisor (log %s)\n",
+        ui_printf(UI_ERR, "orchestrator: failed to spawn supervisor (log %s)\n",
                 log_path);
         free(log_path);
         free(exe_path);

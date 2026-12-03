@@ -3,6 +3,7 @@
 #include "log.h"
 #include "config.h"
 #include "app_home.h"
+#include "../ui/tui/app/ui.h"
 #include <defaults.h>
 #include <cJSON.h>
 #include <stdio.h>
@@ -152,7 +153,7 @@ int config_load_from_file(const char *filepath)
     free(json_content);
 
     if (!json) {
-        fprintf(stderr, "Error: Invalid JSON in config file %s\n", filepath);
+        ui_printf(UI_ERR, "Error: Invalid JSON in config file %s\n", filepath);
         return -1;
     }
 

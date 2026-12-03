@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../ui/tui/app/ui.h"
 
 // Forward declarations
 static int openai_embedding_detect_provider(const char* api_url);
@@ -31,7 +32,7 @@ static char* openai_embedding_build_request_json(const EmbeddingProvider* provid
     (void)provider; // Suppress unused parameter warning
 
     if (model == NULL || text == NULL || strlen(text) == 0) {
-        fprintf(stderr, "Error: model and non-empty text parameters are required for embeddings request\n");
+        ui_printf(UI_ERR, "Error: model and non-empty text parameters are required for embeddings request\n");
         return NULL;
     }
 
@@ -87,41 +88,41 @@ static int openai_embedding_parse_response(const EmbeddingProvider* provider,
 
     cJSON* root = cJSON_Parse(json_response);
     if (root == NULL) {
-        fprintf(stderr, "Error: Failed to parse embedding response JSON\n");
+        ui_printf(UI_ERR, "Error: Failed to parse embedding response JSON\n");
         return -1;
     }
 
     cJSON* data = cJSON_GetObjectItem(root, "data");
     if (data == NULL || !cJSON_IsArray(data)) {
-        fprintf(stderr, "Error: No data array in embeddings response\n");
+        ui_printf(UI_ERR, "Error: No data array in embeddings response\n");
         cJSON_Delete(root);
         return -1;
     }
 
     cJSON* first_item = cJSON_GetArrayItem(data, 0);
     if (first_item == NULL) {
-        fprintf(stderr, "Error: Empty data array in embeddings response\n");
+        ui_printf(UI_ERR, "Error: Empty data array in embeddings response\n");
         cJSON_Delete(root);
         return -1;
     }
 
     cJSON* embedding_array = cJSON_GetObjectItem(first_item, "embedding");
     if (embedding_array == NULL || !cJSON_IsArray(embedding_array)) {
-        fprintf(stderr, "Error: No embedding array in response\n");
+        ui_printf(UI_ERR, "Error: No embedding array in response\n");
         cJSON_Delete(root);
         return -1;
     }
 
     size_t count = (size_t)cJSON_GetArraySize(embedding_array);
     if (count == 0) {
-        fprintf(stderr, "Error: Empty embedding array\n");
+        ui_printf(UI_ERR, "Error: Empty embedding array\n");
         cJSON_Delete(root);
         return -1;
     }
 
     embedding->data = malloc(count * sizeof(float));
     if (embedding->data == NULL) {
-        fprintf(stderr, "Error: Failed to allocate memory for embedding\n");
+        ui_printf(UI_ERR, "Error: Failed to allocate memory for embedding\n");
         cJSON_Delete(root);
         return -1;
     }
@@ -138,7 +139,7 @@ static int openai_embedding_parse_response(const EmbeddingProvider* provider,
     embedding->dimension = i;
 
     if (i == 0) {
-        fprintf(stderr, "Error: No valid numeric values in embedding array\n");
+        ui_printf(UI_ERR, "Error: No valid numeric values in embedding array\n");
         free(embedding->data);
         embedding->data = NULL;
         cJSON_Delete(root);

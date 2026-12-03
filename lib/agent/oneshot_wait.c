@@ -9,6 +9,7 @@
 #include "../services/services.h"
 #include "../ui/json_output.h"
 #include "../util/interrupt.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +39,7 @@ static void emit_line(bool json_mode, const char* subtype, const char* line) {
     if (json_mode) {
         json_output_system(subtype, line);
     } else {
-        fprintf(stderr, "%s\n", line);
+        ui_printf(UI_ERR, "%s\n", line);
     }
 }
 
@@ -154,7 +155,7 @@ int oneshot_wait_for_goals(AgentSession* session, const char* project,
     }
 
     if (interrupt_init() != 0) {
-        fprintf(stderr, "Warning: failed to install interrupt handler while waiting for goals\n");
+        ui_printf(UI_ERR, "Warning: failed to install interrupt handler while waiting for goals\n");
     }
 
     bool interrupted = false;

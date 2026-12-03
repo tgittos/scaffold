@@ -16,6 +16,7 @@
 #include "../session/token_manager.h"
 #include "session.h"
 #include "../session/conversation_tracker.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +52,7 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
     while (1) {
         loop_count++;
         if (loop_count > ITERATIVE_LOOP_MAX_ITERATIONS) {
-            fprintf(stderr, "Error: Iterative tool loop exceeded safety limit of %d iterations\n",
+            ui_notice(UI_ERROR, "Error: Iterative tool loop exceeded safety limit of %d iterations",
                     ITERATIVE_LOOP_MAX_ITERATIONS);
             return -1;
         }
@@ -67,7 +68,7 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             return SESSION_CONTEXT_FULL;
         }
         if (token_rc != 0) {
-            fprintf(stderr, "Error: Failed to calculate token allocation for tool loop iteration %d\n", loop_count);
+            ui_notice(UI_ERROR, "Error: Failed to calculate token allocation for tool loop iteration %d", loop_count);
             return -1;
         }
 
@@ -127,10 +128,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
                 LOG_WARN("Empty model response in tool loop iteration %d, retry %d/%d in %dms",
                          loop_count, empty_retries, EMPTY_RETRY_MAX, delay_ms);
                 if (!session->session_data.config.json_output_mode) {
-                    fprintf(stderr,
-                            "Warning: model returned an empty response; retrying (%d/%d)\n",
+                    ui_notice(UI_WARN,
+                            "Warning: model returned an empty response; retrying (%d/%d)",
                             empty_retries, EMPTY_RETRY_MAX);
-                    fflush(stderr);
+                    ui_print_flush(UI_ERR);
                 }
                 api_round_trip_cleanup(&rt);
                 usleep(delay_ms * 1000);
@@ -139,10 +140,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             LOG_WARN("Empty model response persisted after %d retries; ending turn",
                      empty_retries);
             if (!session->session_data.config.json_output_mode) {
-                fprintf(stderr,
-                        "Warning: the model returned no visible response after %d attempts; ending the turn.\n",
+                ui_notice(UI_WARN,
+                        "Warning: the model returned no visible response after %d attempts; ending the turn.",
                         empty_retries);
-                fflush(stderr);
+                ui_print_flush(UI_ERR);
             }
             /* Do not store a blank assistant message; fall through to the
              * normal (empty) completion display below. */

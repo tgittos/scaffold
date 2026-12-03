@@ -5,6 +5,7 @@
 #include "../util/config.h"
 #include "../ipc/message_store.h"
 #include "messaging_tool.h"
+#include "../ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -553,7 +554,7 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
     }
 
     if (g_subagent_manager != NULL && g_subagent_manager != manager) {
-        fprintf(stderr, "Warning: Overwriting existing subagent manager pointer. "
+        ui_printf(UI_ERR, "Warning: Overwriting existing subagent manager pointer. "
                         "Only one SubagentManager should be active per process.\n");
     }
 
@@ -626,7 +627,7 @@ int register_subagent_status_tool(ToolRegistry *registry, SubagentManager *manag
     }
 
     if (g_subagent_manager != NULL && g_subagent_manager != manager) {
-        fprintf(stderr, "Warning: Overwriting existing subagent manager pointer. "
+        ui_printf(UI_ERR, "Warning: Overwriting existing subagent manager pointer. "
                         "Only one SubagentManager should be active per process.\n");
     }
 

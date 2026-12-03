@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../ui/tui/app/ui.h"
 
 static const char *supported_extensions[] = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", NULL
@@ -44,7 +45,7 @@ static char *read_file_base64(const char *path, size_t *out_len) {
     if (file_size <= 0 || (size_t)file_size > IMAGE_ATTACHMENT_MAX_SIZE) {
         fclose(fp);
         if (file_size > 0) {
-            fprintf(stderr, "Warning: Image file '%s' too large (%ld bytes, max %d)\n",
+            ui_printf(UI_ERR, "Warning: Image file '%s' too large (%ld bytes, max %d)\n",
                     path, file_size, IMAGE_ATTACHMENT_MAX_SIZE);
         }
         return NULL;
@@ -131,7 +132,7 @@ int image_attachment_parse(const char *text, ImageParseResult *result) {
         size_t b64_len = 0;
         char *b64 = read_file_base64(path, &b64_len);
         if (b64 == NULL) {
-            fprintf(stderr, "Warning: Could not read image '%s', leaving @reference in text\n", path);
+            ui_printf(UI_ERR, "Warning: Could not read image '%s', leaving @reference in text\n", path);
             free(path);
             cleaned[ci++] = *p++;
             continue;

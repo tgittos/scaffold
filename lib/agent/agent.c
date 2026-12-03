@@ -252,7 +252,7 @@ int agent_run(Agent* agent) {
 
         case AGENT_MODE_WORKER: {
             if (agent->config.worker_queue_name == NULL) {
-                fprintf(stderr, "Error: Worker mode requires queue name\n");
+                ui_printf(UI_ERR, "Error: Worker mode requires queue name\n");
                 return -1;
             }
 
@@ -265,7 +265,7 @@ int agent_run(Agent* agent) {
 
             WorkQueue* queue = work_queue_create(agent->config.worker_queue_name);
             if (queue == NULL) {
-                fprintf(stderr, "Error: Failed to open queue '%s'\n",
+                ui_printf(UI_ERR, "Error: Failed to open queue '%s'\n",
                         agent->config.worker_queue_name);
                 return -1;
             }
@@ -347,7 +347,7 @@ int agent_run(Agent* agent) {
 
         case AGENT_MODE_SUPERVISOR: {
             if (agent->config.supervisor_goal_id == NULL) {
-                fprintf(stderr, "Error: Supervisor mode requires goal ID\n");
+                ui_printf(UI_ERR, "Error: Supervisor mode requires goal ID\n");
                 return -1;
             }
 
@@ -382,8 +382,8 @@ int agent_run(Agent* agent) {
         case AGENT_MODE_INTERACTIVE:
         default: {
             if (!agent->config.json_mode) {
-                printf(TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
-                printf("Type /help for commands | quit, exit, Ctrl+D to end\n\n");
+                ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
+                ui_printf(UI_OUT, "Type /help for commands | quit, exit, Ctrl+D to end\n\n");
             }
 
             /* Clear stale supervisor PIDs from previous sessions */

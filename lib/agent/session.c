@@ -32,6 +32,7 @@
 #include "../plugin/plugin_manager.h"
 #include "../plugin/hook_dispatcher.h"
 #include "../ui/status_line.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,7 +46,7 @@ int session_init(AgentSession* session) {
     session->first_turn_context_injected = 0;
 
     if (uuid_generate_v4(session->session_id) != 0) {
-        fprintf(stderr, "Warning: Failed to generate session ID, using fallback\n");
+        ui_printf(UI_ERR, "Warning: Failed to generate session ID, using fallback\n");
         snprintf(session->session_id, sizeof(session->session_id), "fallback-%ld", (long)time(NULL));
     }
 
@@ -56,28 +57,28 @@ int session_init(AgentSession* session) {
     session_data_init(&session->session_data);
 
     if (load_conversation_history(&session->session_data.conversation) != 0) {
-        fprintf(stderr, "Error: Failed to load conversation history\n");
+        ui_printf(UI_ERR, "Error: Failed to load conversation history\n");
         goto cleanup_session_data;
     }
 
     init_tool_registry(&session->tools);
     if (register_builtin_tools(&session->tools) != 0) {
-        fprintf(stderr, "Warning: Failed to register built-in tools\n");
+        ui_printf(UI_ERR, "Warning: Failed to register built-in tools\n");
     }
 
     mode_tool_set_session(session);
 
     if (tool_extension_init_all(&session->tools) != 0) {
-        fprintf(stderr, "Warning: Some tool extensions failed to initialize\n");
+        ui_printf(UI_ERR, "Warning: Some tool extensions failed to initialize\n");
     }
 
     if (todo_list_init(&session->todo_list) != 0) {
-        fprintf(stderr, "Error: Failed to initialize todo list\n");
+        ui_printf(UI_ERR, "Error: Failed to initialize todo list\n");
         goto cleanup_tools;
     }
 
     if (register_todo_tool(&session->tools, &session->todo_list, session->services) != 0) {
-        fprintf(stderr, "Warning: Failed to register todo tools\n");
+        ui_printf(UI_ERR, "Warning: Failed to register todo tools\n");
     }
 
     TodoDisplayConfig display_config = {
@@ -87,19 +88,19 @@ int session_init(AgentSession* session) {
         .max_display_items = 5
     };
     if (todo_display_init(&display_config) != 0) {
-        fprintf(stderr, "Warning: Failed to initialize todo display\n");
+        ui_printf(UI_ERR, "Warning: Failed to initialize todo display\n");
     }
 
     /* MCP servers are optional; initialization failures are non-fatal */
     if (mcp_client_init(&session->mcp_client) != 0) {
-        fprintf(stderr, "Warning: Failed to initialize MCP client\n");
+        ui_printf(UI_ERR, "Warning: Failed to initialize MCP client\n");
     } else {
         char config_path[512];
         if (mcp_find_config_path(config_path, sizeof(config_path)) == 0) {
             if (mcp_client_load_config(&session->mcp_client, config_path) == 0) {
                 if (mcp_client_connect_servers(&session->mcp_client) == 0) {
                     if (mcp_client_register_tools(&session->mcp_client, &session->tools) != 0) {
-                        fprintf(stderr, "Warning: Failed to register MCP tools\n");
+                        ui_printf(UI_ERR, "Warning: Failed to register MCP tools\n");
                     }
                 }
             }
@@ -110,18 +111,18 @@ int session_init(AgentSession* session) {
                                           config_get_int("max_subagents",
                                                          SUBAGENT_MAX_DEFAULT),
                                           subagent_timeout_from_config()) != 0) {
-        fprintf(stderr, "Warning: Failed to initialize subagent manager\n");
+        ui_printf(UI_ERR, "Warning: Failed to initialize subagent manager\n");
     } else {
         if (register_subagent_tool(&session->tools, &session->subagent_manager) != 0) {
-            fprintf(stderr, "Warning: Failed to register subagent tool\n");
+            ui_printf(UI_ERR, "Warning: Failed to register subagent tool\n");
         }
         if (register_subagent_status_tool(&session->tools, &session->subagent_manager) != 0) {
-            fprintf(stderr, "Warning: Failed to register subagent_status tool\n");
+            ui_printf(UI_ERR, "Warning: Failed to register subagent_status tool\n");
         }
     }
 
     if (llm_client_init() != 0) {
-        fprintf(stderr, "Error: Failed to initialize LLM HTTP subsystem\n");
+        ui_printf(UI_ERR, "Error: Failed to initialize LLM HTTP subsystem\n");
         goto cleanup_subsystems;
     }
 
@@ -183,11 +184,11 @@ void session_wire_services(AgentSession* session) {
     if (session == NULL) return;
 
     if (services_get_task_store(session->services) == NULL) {
-        fprintf(stderr, "Warning: Task store unavailable, using in-memory tasks only\n");
+        ui_printf(UI_ERR, "Warning: Task store unavailable, using in-memory tasks only\n");
     }
 
     if (services_get_message_store(session->services) == NULL) {
-        fprintf(stderr, "Warning: Message store unavailable, messaging disabled\n");
+        ui_printf(UI_ERR, "Warning: Message store unavailable, messaging disabled\n");
     } else {
         messaging_tool_set_services(session->services);
         messaging_tool_set_agent_id(session->session_id);
@@ -226,12 +227,12 @@ int session_start_message_polling(AgentSession* session) {
                                                      session->polling_config.poll_interval_ms,
                                                      session->services);
     if (session->message_poller == NULL) {
-        fprintf(stderr, "Warning: Failed to create message poller\n");
+        ui_printf(UI_ERR, "Warning: Failed to create message poller\n");
         return -1;
     }
 
     if (message_poller_start(session->message_poller) != 0) {
-        fprintf(stderr, "Warning: Failed to start message poller\n");
+        ui_printf(UI_ERR, "Warning: Failed to start message poller\n");
         message_poller_destroy(session->message_poller);
         session->message_poller = NULL;
         return -1;
@@ -398,7 +399,7 @@ int session_process_message(AgentSession* session, const char* user_message) {
         return SESSION_CONTEXT_FULL;
     }
     if (token_rc != 0) {
-        fprintf(stderr, "Error: Failed to calculate token allocation\n");
+        ui_printf(UI_ERR, "Error: Failed to calculate token allocation\n");
         free(hook_msg);
         if (has_images) {
             api_common_clear_pending_images();
@@ -455,7 +456,7 @@ int session_continue(AgentSession* session) {
         return SESSION_CONTEXT_FULL;
     }
     if (token_rc != 0) {
-        fprintf(stderr, "Error: Failed to calculate token allocation\n");
+        ui_printf(UI_ERR, "Error: Failed to calculate token allocation\n");
         return -1;
     }
 
