@@ -1,5 +1,8 @@
 #include "unity.h"
 #include "ui/tui/app/ui.h"
+#include "util/ansi_codes.h"
+
+#include <pthread.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,6 +127,89 @@ static void test_child_process_is_plain(void) {
     TEST_ASSERT_EQUAL(UI_SINK_PLAIN, ui_sink());
 }
 
+static void test_printf_joins_partial_lines(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    ui_printf(UI_OUT, "a");
+    ui_printf(UI_OUT, "b\n");
+    ui_printf(UI_OUT, "c");
+    ui_print_flush(UI_OUT);
+    ui_printf(UI_ERR, "e%d\n", 1);
+    fflush(stdout);
+    fflush(stderr);
+    char out[256], err[256];
+    read_file(out_path, out, sizeof(out));
+    read_file(err_path, err, sizeof(err));
+    TEST_ASSERT_EQUAL_STRING("ab\nc\n", out);
+    TEST_ASSERT_EQUAL_STRING("e1\n", err);
+}
+
+static void test_printf_strips_sgr_in_plain(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    ui_printf(UI_OUT, TERM_RED "x" TERM_RESET "\n");
+    fflush(stdout);
+    char out[256];
+    read_file(out_path, out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("x\n", out);
+}
+
+static void *print_lines(void *arg) {
+    const int id = *(int *)arg;
+    for (int i = 0; i < 1000; i++) {
+        ui_printf(UI_OUT, "t%d-", id);
+        ui_printf(UI_OUT, "%d\n", i);
+    }
+    return NULL;
+}
+
+static void test_printf_threads_never_interleave(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    pthread_t a, b;
+    int ia = 1, ib = 2;
+    pthread_create(&a, NULL, print_lines, &ia);
+    pthread_create(&b, NULL, print_lines, &ib);
+    pthread_join(a, NULL);
+    pthread_join(b, NULL);
+    fflush(stdout);
+    static char out[64 * 1024];
+    read_file(out_path, out, sizeof(out));
+    int next[3] = {0, 0, 0}, lines = 0;
+    for (char *line = strtok(out, "\n"); line; line = strtok(NULL, "\n")) {
+        int id = 0, i = 0;
+        TEST_ASSERT_EQUAL_MESSAGE(2, sscanf(line, "t%d-%d", &id, &i), line);
+        TEST_ASSERT_TRUE(id == 1 || id == 2);
+        TEST_ASSERT_EQUAL(next[id], i);
+        next[id]++;
+        lines++;
+    }
+    TEST_ASSERT_EQUAL(2000, lines);
+}
+
+static void *print_partial(void *arg) {
+    (void)arg;
+    ui_printf(UI_OUT, "done");
+    return NULL;
+}
+
+static void test_printf_before_init_writes_through(void) {
+    ui_printf(UI_OUT, "Enter code: ");
+    ui_print_flush(UI_OUT);
+    fflush(stdout);
+    char out[64];
+    read_file(out_path, out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("Enter code: ", out);
+}
+
+static void test_thread_exit_flushes_partial_line(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    pthread_t t;
+    pthread_create(&t, NULL, print_partial, NULL);
+    pthread_join(t, NULL);
+    fflush(stdout);
+    char out[64];
+    read_file(out_path, out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("done\n", out);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_plain_turn_text);
@@ -132,5 +218,10 @@ int main(void) {
     RUN_TEST(test_json_mode_keeps_stdout_clean);
     RUN_TEST(test_child_process_is_plain);
     RUN_TEST(test_calls_before_init_reach_stderr);
+    RUN_TEST(test_printf_joins_partial_lines);
+    RUN_TEST(test_printf_strips_sgr_in_plain);
+    RUN_TEST(test_printf_threads_never_interleave);
+    RUN_TEST(test_thread_exit_flushes_partial_line);
+    RUN_TEST(test_printf_before_init_writes_through);
     return UNITY_END();
 }

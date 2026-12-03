@@ -2,7 +2,6 @@
 
 #include "../components/markdown.hpp"
 #include "../testing.hpp"
-#include "../text/text.hpp"
 
 namespace tui::app {
 
@@ -59,9 +58,10 @@ void PlainSink::write(const AppState& s) {
             while (start <= text.size()) {
                 size_t nl = text.find('\n', start);
                 if (nl == std::string_view::npos) nl = text.size();
-                const std::vector<std::string> rows = wrap(text.substr(start, nl - start), width_);
-                if (rows.empty()) fputc('\n', f);
-                for (const std::string& r : rows) fprintf(f, "%s\n", r.c_str());
+                /* Painting the line drops its SGR, as the terminal view would
+                 * apply it, and wraps it at the sink's width. */
+                const std::string line(text.substr(start, nl - start));
+                fprintf(f, "%s\n", render_to_string(Text({}, line), width_).c_str());
                 start = nl + 1;
             }
             written_ = it.text.size() + 1;

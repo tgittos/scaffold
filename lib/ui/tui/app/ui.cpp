@@ -41,6 +41,17 @@ int terminal_width() {
 
 std::string str(const char* s) { return s ? s : ""; }
 
+std::string vformat(const char* fmt, va_list ap) {
+    va_list copy;
+    va_copy(copy, ap);
+    const int n = vsnprintf(nullptr, 0, fmt, copy);
+    va_end(copy);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    vsnprintf(out.data(), out.size() + 1, fmt, ap);
+    return out;
+}
+
 /* Reduces one event and writes what it committed. Before ui_init, after
  * ui_shutdown, or on an internal failure, the event's text goes straight to
  * `fallback_to` instead, so output is never lost. */
@@ -76,6 +87,31 @@ void dispatch(Event e, const char* fallback = nullptr, FILE* fallback_to = stder
     } catch (...) {
         if (fallback) fputs(fallback, fallback_to);
     }
+}
+
+void flush_line(std::string& buf, UiStream s) noexcept {
+    try {
+        if (buf.empty()) return;
+        std::string line = std::move(buf) + "\n";
+        buf.clear();
+        dispatch(ev::Print{s == UI_ERR, line}, line.c_str(), s == UI_ERR ? stderr : stdout);
+    } catch (...) {
+    }
+}
+
+/* Each thread holds its own partial line per stream, so one thread's line
+ * is never split by another's; a thread that exits flushes what it left. */
+struct LineBuffers {
+    std::string out, err;
+    ~LineBuffers() {
+        flush_line(out, UI_OUT);
+        flush_line(err, UI_ERR);
+    }
+};
+
+std::string& line_buffer(UiStream s) {
+    thread_local LineBuffers b;
+    return s == UI_ERR ? b.err : b.out;
 }
 
 }  // namespace
@@ -150,13 +186,58 @@ void ui_tool_end(const char* id, const char* name, int ok, const char* result) {
 
 void ui_notice(UiLevel level, const char* fmt, ...) {
     if (!fmt) return;
-    char buf[4096];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
+    const std::string text = vformat(fmt, ap);
     va_end(ap);
     const Level l = level == UI_ERROR ? Level::Error : level == UI_WARN ? Level::Warn : Level::Info;
-    dispatch(ev::Notice{l, buf}, (std::string(buf) + "\n").c_str());
+    dispatch(ev::Notice{l, text}, (text + "\n").c_str());
+}
+
+/* Without an active UI (CLI paths before ui_init, tools, tests) output goes
+ * straight to the stream, partial lines and prompts included. */
+static bool write_through(UiStream s, std::string& buf) {
+    if (ui().active) return false;
+    FILE* f = s == UI_ERR ? stderr : stdout;
+    if (!buf.empty()) {
+        fputs(buf.c_str(), f);
+        buf.clear();
+    }
+    return true;
+}
+
+void ui_vprintf(UiStream s, const char* fmt, va_list ap) {
+    if (!fmt) return;
+    try {
+        std::string& buf = line_buffer(s);
+        if (write_through(s, buf)) {
+            vfprintf(s == UI_ERR ? stderr : stdout, fmt, ap);
+            return;
+        }
+        buf += vformat(fmt, ap);
+        const size_t nl = buf.rfind('\n');
+        if (nl == std::string::npos) return;
+        std::string lines = buf.substr(0, nl + 1);
+        buf.erase(0, nl + 1);
+        dispatch(ev::Print{s == UI_ERR, lines}, lines.c_str(), s == UI_ERR ? stderr : stdout);
+    } catch (...) {
+    }
+}
+
+void ui_printf(UiStream s, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    ui_vprintf(s, fmt, ap);
+    va_end(ap);
+}
+
+void ui_print_flush(UiStream s) {
+    std::string& buf = line_buffer(s);
+    if (write_through(s, buf)) {
+        fflush(s == UI_ERR ? stderr : stdout);
+        return;
+    }
+    flush_line(buf, s);
 }
 
 void ui_status_model(const char* model, int context_window) {
@@ -186,6 +267,8 @@ void ui_queued(const char* const* pending, int count) {
 }
 
 void ui_flush(void) {
+    ui_print_flush(UI_OUT);
+    ui_print_flush(UI_ERR);
     fflush(stdout);
     fflush(stderr);
 }

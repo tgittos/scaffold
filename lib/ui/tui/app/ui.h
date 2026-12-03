@@ -5,6 +5,7 @@
  * from any thread and never throws; on an internal failure the text is
  * written to stderr unformatted. */
 
+#include <stdarg.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -39,7 +40,14 @@ void ui_status_mode(int mode);
 void ui_status_agents(int count, const char *const *tasks, const int *elapsed_secs);
 void ui_status_invalidate_context(void);
 void ui_queued(const char *const *pending, int count);
-void ui_flush(void); /* returns once queued events are on the terminal */
+void ui_flush(void); /* writes the calling thread's partial lines and flushes both streams */
+
+/* printf-style output (command views, notices from C). Each thread buffers
+ * its own partial line, so concurrent callers never interleave within a
+ * line; a partial line is held until its newline or a flush. */
+void ui_printf(UiStream s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void ui_vprintf(UiStream s, const char *fmt, va_list ap);
+void ui_print_flush(UiStream s); /* before ui_init, writes go straight to the stream */
 
 #ifdef __cplusplus
 }
