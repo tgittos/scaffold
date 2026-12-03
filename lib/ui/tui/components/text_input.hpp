@@ -1,0 +1,29 @@
+#pragma once
+
+#include <optional>
+#include <string>
+
+#include "../core/element.hpp"
+#include "../input/focus.hpp"
+#include "line_editor.hpp"
+
+namespace tui {
+
+struct TextInputProps {
+    std::string prompt = "> ";
+    std::string placeholder;
+    bool multiline = true;
+    std::optional<char32_t> mask;
+    FocusId focus_id = "input";
+    bool use_history = true;
+    Callback<void(std::string)> on_submit;
+    Callback<void(const std::string&)> on_change;
+    Callback<void()> on_eof;
+    bool operator==(const TextInputProps&) const = default;
+};
+
+/* A prompt plus an editable value that hard-wraps at the available width.
+ * Handles the `input` keymap context (register_text_input_bindings). */
+Element TextInput(TextInputProps p, Key key = {});
+
+}  // namespace tui
