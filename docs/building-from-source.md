@@ -101,10 +101,9 @@ All dependencies are vendored or linked at build time:
 |---------|---------|
 | libcurl | HTTP client |
 | mbedtls | TLS/SSL |
-| readline | Interactive line editing |
-| ncurses | Terminal control |
 | zlib | Compression |
 | cJSON | JSON parsing |
+| readline | Input history file (its libhistory only) |
 | SQLite | Persistent storage |
 | HNSWLIB | Vector similarity search |
 | PDFio | PDF text extraction |

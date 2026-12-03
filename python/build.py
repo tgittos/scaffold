@@ -22,8 +22,6 @@ PYTHON_URL = f"https://github.com/python/cpython/archive/refs/tags/v{PYTHON_VERS
 
 # Dependency versions - MUST match main Makefile
 ZLIB_VERSION = "1.3.1"
-READLINE_VERSION = "8.2"
-NCURSES_VERSION = "6.4"
 
 # Build directories - local to python/
 LOCAL_BUILD_DIR = Path("build").absolute()
@@ -37,10 +35,6 @@ RALPH_BUILD_DIR = RALPH_ROOT / "build"  # Main project build dir for outputs
 # Shared dependency paths - same as main Makefile
 ZLIB_DIR = DEPS_DIR / f"zlib-{ZLIB_VERSION}"
 ZLIB_LIB = ZLIB_DIR / "libz.a"
-READLINE_DIR = DEPS_DIR / f"readline-{READLINE_VERSION}"
-READLINE_LIB = READLINE_DIR / "libreadline.a"
-NCURSES_DIR = DEPS_DIR / f"ncurses-{NCURSES_VERSION}"
-NCURSES_LIB = NCURSES_DIR / "lib" / "libncurses.a"
 
 # Colors for output
 COLOR_RED = "\033[91m"
@@ -166,17 +160,6 @@ def build_python(src_dir):
     # Build include and library paths from shared deps
     include_paths = [f"-I{install_dir}/include", f"-I{ZLIB_DIR}"]
     lib_paths = [f"-L{install_dir}/lib", f"-L{ZLIB_DIR}"]
-
-    # Add readline/ncurses if available (built by main Makefile)
-    if READLINE_LIB.exists():
-        include_paths.append(f"-I{READLINE_DIR}")
-        include_paths.append(f"-I{READLINE_DIR}/readline")
-        lib_paths.append(f"-L{READLINE_DIR}")
-        print_status(f"Using shared readline from {READLINE_DIR}", COLOR_GREEN)
-    if NCURSES_LIB.exists():
-        include_paths.append(f"-I{NCURSES_DIR}/include")
-        lib_paths.append(f"-L{NCURSES_DIR}/lib")
-        print_status(f"Using shared ncurses from {NCURSES_DIR}", COLOR_GREEN)
 
     cflags = "-O2 " + " ".join(include_paths)
     ldflags = " ".join(lib_paths)

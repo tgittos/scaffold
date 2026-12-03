@@ -173,7 +173,7 @@ docker run --rm --privileged \
 
 ### Dependencies (vendored or linked at build time)
 
-libcurl, mbedtls, readline, ncurses, zlib, cJSON, SQLite, HNSWLIB, PDFio, ossp-uuid, Python 3.12
+libcurl, mbedtls, readline (history only), zlib, cJSON, SQLite, HNSWLIB, PDFio, ossp-uuid, Python 3.12
 
 ### Running tests
 
