@@ -39,6 +39,10 @@ static void test_overflow_hidden_and_scroll(void) {
                                                           .overflow = Overflow::Hidden}), 10).c_str());
     TEST_ASSERT_EQUAL_STRING("def", render_to_string(box({.width = Dim::cells(3), .height = Dim::cells(1),
                                                           .overflow = Overflow::Hidden, .scroll_y = 1}), 10).c_str());
+    TEST_ASSERT_EQUAL_STRING("def", render_to_string(box({.width = Dim::cells(3), .height = Dim::cells(1),
+                                                          .overflow = Overflow::Hidden, .scroll_y = 9}), 10).c_str());
+    TEST_ASSERT_EQUAL_STRING("abc", render_to_string(box({.width = Dim::cells(3), .height = Dim::cells(1),
+                                                          .overflow = Overflow::Hidden, .scroll_y = -4}), 10).c_str());
 }
 
 static void test_background_fills_box(void) {

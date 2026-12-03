@@ -271,6 +271,9 @@ public:
     const Theme& use_theme();
     Size use_terminal_size();
     Rect use_layout_rect();
+    /* Returns a reader of content_height() for this instance's first host on
+     * the last laid-out frame, evaluated when called; valid while mounted. */
+    std::function<int()> use_content_height();
     void use_cursor(std::optional<Point> local) { inst_.cursor = local; }
 
     /* Input reaches the focused component first, then its ancestors, then

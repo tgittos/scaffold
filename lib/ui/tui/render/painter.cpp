@@ -126,7 +126,13 @@ void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect cl
                 const Edges& b = inst.layout.style.border;
                 child_clip = clip.intersect({r.x + b.left, r.y + b.top, r.w - b.left - b.right, r.h - b.top - b.bottom});
             }
-            for (auto& c : inst.children) paint_instance(*c, theme, out, child_clip, dy + p.scroll_y, inner);
+            /* A scroll offset never runs past the laid-out content. */
+            const Edges& bd = inst.layout.style.border;
+            const int view_h = inst.layout.rect.h - bd.top - bd.bottom;
+            const int scroll = p.overflow == Overflow::Hidden
+                                   ? std::clamp(p.scroll_y, 0, std::max(0, content_height(inst.layout) - view_h))
+                                   : p.scroll_y;
+            for (auto& c : inst.children) paint_instance(*c, theme, out, child_clip, dy + scroll, inner);
             return;
         }
         case NodeKind::Static:

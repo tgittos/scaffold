@@ -69,4 +69,8 @@ void compute_layout(LayoutNode& root, int available_width, std::optional<int> av
 
 void mark_dirty(LayoutNode& n);
 
+/* Rows n's children occupy below its content top on the last layout,
+ * padding included. */
+int content_height(const LayoutNode& n);
+
 }  // namespace tui

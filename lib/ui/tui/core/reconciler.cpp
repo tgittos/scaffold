@@ -132,6 +132,14 @@ Rect Hooks::use_layout_rect() {
     return *inst_.watched_rect;
 }
 
+std::function<int()> Hooks::use_content_height() {
+    Instance* self = &inst_;
+    return [self] {
+        Instance* h = first_host(*self);
+        return h ? content_height(h->layout) : 0;
+    };
+}
+
 void Hooks::use_input(std::function<bool(const InputEvent&)> handler, bool active) {
     if (active) inst_.input_handlers.push_back(std::move(handler));
 }

@@ -390,3 +390,19 @@ void compute_layout(LayoutNode& root, int available_width, std::optional<int> av
 void mark_dirty(LayoutNode& n) { n.dirty = true; }
 
 }  // namespace tui
+
+namespace tui {
+
+int content_height(const LayoutNode& n) {
+    const int top = n.rect.y + n.style.border.top;
+    int bottom = top + n.style.padding.top;
+    for (const LayoutNode* c : n.children) {
+        if (c->style.display_none) continue;
+        /* Text overflows a squeezed rect, so a leaf counts its measured height. */
+        const int h = c->measure ? std::max(c->rect.h, c->measure(c->rect.w).h) : c->rect.h;
+        bottom = std::max(bottom, c->rect.y + h + c->style.margin.bottom);
+    }
+    return bottom + n.style.padding.bottom - top;
+}
+
+}  // namespace tui
