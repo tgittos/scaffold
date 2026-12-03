@@ -15,12 +15,14 @@
 
 extern "C" {
 #include "../../../ipc/pipe_notifier.h"
+#include "../../terminal_width.h"
 #include "../../../util/interrupt.h"
 }
 #include "../components/history.hpp"
 #include "../components/line_editor.hpp"
 #include "../core/root.hpp"
 #include "../term/raw_mode.hpp"
+#include "capture.hpp"
 #include "sinks.hpp"
 #include "state.hpp"
 #include "view.hpp"
@@ -59,6 +61,11 @@ struct Ui {
     std::unique_ptr<PlainSink> plain;
     bool fallback_line_open = false;  // inactive: the last text delta did not end its line
     std::unique_ptr<Tty> tty;
+    /* While fd 1 and fd 2 are captured, the UI writes to copies of the
+     * originals. */
+    std::unique_ptr<FdCapture> capture;
+    FILE* out_f = nullptr;
+    FILE* err_f = nullptr;
 };
 
 /* Never destroyed: threads still streaming during exit() may call in. */
@@ -74,6 +81,9 @@ int terminal_width() {
 }
 
 std::string str(const char* s) { return s ? s : ""; }
+
+FILE* out_stream(const Ui& u) { return u.out_f ? u.out_f : stdout; }
+FILE* err_stream(const Ui& u) { return u.err_f ? u.err_f : stderr; }
 
 std::string vformat(const char* fmt, va_list ap) {
     va_list copy;
@@ -123,8 +133,8 @@ void dispatch(Event e, const char* fallback = nullptr, FILE* fallback_to = stder
         reduce(u.state, std::move(e), now.count());
         u.plain->write(u.state);
         if (turn_end && !u.json && !u.child) {
-            fputs(footer_text(u.state.status).c_str(), stderr);
-            fflush(stderr);
+            fputs(footer_text(u.state.status).c_str(), err_stream(u));
+            fflush(err_stream(u));
         }
     } catch (...) {
         if (fallback) fputs(fallback, fallback_to);
@@ -203,6 +213,20 @@ void pump_loop(Tty* t) {
     }
 }
 
+/* Caller holds u.mu. */
+int start_capture(Ui& u) {
+    if (u.capture) return 0;
+    u.capture = FdCapture::start([](bool is_err, std::string lines) {
+        const Ui& v = ui();
+        dispatch(ev::Print{is_err, lines}, lines.c_str(), is_err ? err_stream(v) : out_stream(v));
+    });
+    if (!u.capture) return -1;
+    u.out_f = fdopen(dup(u.capture->original_out()), "w");
+    u.err_f = fdopen(dup(u.capture->original_err()), "w");
+    if (u.plain) u.plain->retarget(u.json ? err_stream(u) : out_stream(u), err_stream(u));
+    return 0;
+}
+
 }  // namespace
 
 extern "C" {
@@ -215,11 +239,14 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
         u.child = child_process != 0;
         u.state = AppState();
         u.tty.reset();
-        FILE* out = u.json ? stderr : stdout;
-        u.plain = std::make_unique<PlainSink>(out, stderr, terminal_width());
+        u.plain = std::make_unique<PlainSink>(u.json ? err_stream(u) : out_stream(u), err_stream(u), terminal_width());
         u.kind = UI_SINK_PLAIN;
         if (kind != UI_SINK_PLAIN && !u.json && !u.child && wants_tty(kind)) u.tty = open_tty();
-        if (u.tty) u.kind = UI_SINK_TTY;
+        if (u.tty) {
+            u.kind = UI_SINK_TTY;
+            terminal_set_columns_fd(u.tty->backend->fd());
+            start_capture(u);
+        }
         u.active = true;
         return 0;
     } catch (...) {
@@ -230,9 +257,11 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
 void ui_shutdown(void) {
     try {
         Ui& u = ui();
+        ui_capture_stop();
         ui_stop_thread();
         if (u.tty) pump_tty(*u.tty);
         std::lock_guard<std::mutex> lock(u.mu);
+        terminal_set_columns_fd(-1);
         u.tty.reset();
         fflush(stdout);
         fflush(stderr);
@@ -244,6 +273,36 @@ void ui_shutdown(void) {
 }
 
 UiSinkKind ui_sink(void) { return ui().kind; }
+
+int ui_capture_start(void) {
+    try {
+        Ui& u = ui();
+        std::lock_guard<std::mutex> lock(u.mu);
+        return u.active ? start_capture(u) : -1;
+    } catch (...) {
+        return -1;
+    }
+}
+
+void ui_capture_stop(void) {
+    try {
+        Ui& u = ui();
+        std::unique_ptr<FdCapture> c;
+        {
+            std::lock_guard<std::mutex> lock(u.mu);
+            c = std::move(u.capture);
+        }
+        if (!c) return;
+        /* Restores the fds and joins the reader, which still dispatches. */
+        c.reset();
+        std::lock_guard<std::mutex> lock(u.mu);
+        if (u.out_f) fclose(u.out_f);
+        if (u.err_f) fclose(u.err_f);
+        u.out_f = u.err_f = nullptr;
+        if (u.plain) u.plain->retarget(u.json ? stderr : stdout, stderr);
+    } catch (...) {
+    }
+}
 
 void ui_turn_start(UiTurnKind kind, const char* user_text) {
     const TurnKind k = kind == UI_TURN_CONTINUE ? TurnKind::Continue : kind == UI_TURN_UNSAVED ? TurnKind::Unsaved : TurnKind::User;

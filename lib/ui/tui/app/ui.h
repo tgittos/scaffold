@@ -24,6 +24,13 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process);
 void ui_shutdown(void);
 UiSinkKind ui_sink(void);
 
+/* Replaces fd 1 and fd 2 with pipes and shows what arrives on them as
+ * transcript lines (stderr's as errors), so a stray write from a tool or
+ * library cannot corrupt the screen. The terminal sink starts it in ui_init;
+ * ui_capture_stop (also run by ui_shutdown) restores both fds. */
+int ui_capture_start(void);
+void ui_capture_stop(void);
+
 void ui_turn_start(UiTurnKind kind, const char *user_text);
 void ui_turn_end(int ok, int cancelled, int context_full, const char *error);
 void ui_text_delta(const char *bytes, size_t len);

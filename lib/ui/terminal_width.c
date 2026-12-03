@@ -6,6 +6,11 @@
 
 /* When >= 0, overrides the value returned by terminal_columns(). */
 static int g_test_columns = -1;
+static int g_columns_fd = STDOUT_FILENO;
+
+void terminal_set_columns_fd(int fd) {
+    g_columns_fd = fd >= 0 ? fd : STDOUT_FILENO;
+}
 
 void terminal_set_columns_for_test(int cols) {
     g_test_columns = cols;
@@ -15,7 +20,7 @@ int terminal_columns(void) {
     if (g_test_columns >= 0) {
         return g_test_columns;
     }
-    if (!isatty(STDOUT_FILENO)) {
+    if (!isatty(g_columns_fd)) {
         /* Non-TTY: return the COLUMNS env-var if set, else 80. */
         const char *env = getenv("COLUMNS");
         if (env) {
@@ -26,7 +31,7 @@ int terminal_columns(void) {
     }
     /* TTY: query the terminal. */
     struct winsize ws;
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+    if (ioctl(g_columns_fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
         return (int)ws.ws_col;
     }
     const char *env = getenv("COLUMNS");

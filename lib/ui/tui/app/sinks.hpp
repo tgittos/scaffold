@@ -15,6 +15,10 @@ class PlainSink {
 public:
     PlainSink(FILE* out, FILE* err, int width) : out_(out), err_(err), width_(width) {}
     void write(const AppState& s);
+    void retarget(FILE* out, FILE* err) {
+        out_ = out;
+        err_ = err;
+    }
 
 private:
     void separate(FILE* f, int rows);
