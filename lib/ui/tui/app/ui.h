@@ -49,6 +49,31 @@ void ui_printf(UiStream s, const char *fmt, ...) __attribute__((format(printf, 2
 void ui_vprintf(UiStream s, const char *fmt, va_list ap);
 void ui_print_flush(UiStream s); /* before ui_init, writes go straight to the stream */
 
+/* Tool activity driven from the spinner: stop removes a running tool with no
+ * transcript line; line appends a formatted result line (SGR allowed) to the
+ * turn's tool group. */
+void ui_tool_stop(const char *id);
+void ui_tool_line(const char *line);
+
+/* The terminal sink's event loop, for the REPL's select(): add ui_input_fd()
+ * (-1 unless input is a terminal) and ui_wake_fd() to the read set, wait at
+ * most ui_timeout_ms() (-1: no timer), then call ui_pump(). All of these are
+ * no-ops returning -1 under the plain sink. */
+int ui_input_fd(void);
+int ui_wake_fd(void);
+int ui_timeout_ms(void);
+void ui_pump(int stdin_ready);
+/* Submitted prompt lines (malloc'd, the handler frees them) and end of input.
+ * Installing a handler puts a terminal stdin in raw mode; NULL restores it. */
+void ui_set_line_handler(void (*on_line)(char *line), void (*on_eof)(void));
+void ui_input_clear(void);
+void ui_resize_pending(void); /* async-signal-safe: for SIGWINCH */
+/* One-shot runs have no REPL loop: a thread pumps the terminal sink. */
+int ui_start_thread(void);
+void ui_stop_thread(void);
+int ui_history_load(const char *path);
+int ui_history_save(const char *path);
+
 #ifdef __cplusplus
 }
 #endif

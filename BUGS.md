@@ -63,6 +63,10 @@ response is not rendered.
 
 **Expected:** `/recap` ends with the same footer as a regular message.
 
+**Fixed in `tui-interactive-shell`:** the footer is always mounted in the
+terminal UI, and `/recap` runs as an unsaved turn that ends like any other
+without touching the context-window figures.
+
 ## 4. Shell-tool cancellation edge cases
 
 **Priority: low** — none affects the common Ctrl-C or timeout path.

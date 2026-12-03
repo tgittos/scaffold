@@ -121,6 +121,19 @@ void test_destroy_null_is_safe(void) {
     TEST_PASS();
 }
 
+void test_peek_all_lists_oldest_first(void) {
+    message_queue_t* q = message_queue_create();
+    message_queue_push(q, "a");
+    message_queue_push(q, "b");
+    const char* out[4] = {0};
+    TEST_ASSERT_EQUAL(2, message_queue_peek_all(q, out, 4));
+    TEST_ASSERT_EQUAL_STRING("a", out[0]);
+    TEST_ASSERT_EQUAL_STRING("b", out[1]);
+    TEST_ASSERT_EQUAL(1, message_queue_peek_all(q, out, 1));
+    TEST_ASSERT_EQUAL(2, message_queue_count(q));
+    message_queue_destroy(q);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -138,6 +151,7 @@ int main(void) {
     RUN_TEST(test_pop_until_empty_then_null);
     RUN_TEST(test_destroy_frees_unpopped_messages);
     RUN_TEST(test_destroy_null_is_safe);
+    RUN_TEST(test_peek_all_lists_oldest_first);
 
     return UNITY_END();
 }

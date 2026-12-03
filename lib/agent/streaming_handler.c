@@ -16,6 +16,7 @@
 #include "../llm/llm_client.h"
 #include "../ui/status_line.h"
 #include "../plugin/hook_dispatcher.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -195,18 +196,15 @@ static StreamingContext* streaming_send_request(AgentSession* session,
         streaming_context_free(ctx);
         if (rc == -2) {
             /* Distinct from an error: the turn was deliberately cancelled
-             * (Ctrl+C), the stream is aborted, and nothing is committed to
-             * conversation history. Surface that plainly instead of the
-             * old bare "Request cancelled.", which read like a failure. */
+             * (Ctrl+C) and nothing is committed to history. Outside JSON mode
+             * the turn's end reports it, once. */
             if (get_json_output_mode()) {
                 json_output_system("cancelled", "Turn cancelled - nothing saved to history.");
-            } else {
-                fprintf(stderr, "\n⚠ Cancelled - nothing saved to history.\n");
             }
         } else {
             APIError api_err;
             get_last_api_error(&api_err);
-            fprintf(stderr, "Error: %s\n", api_error_user_message(&api_err));
+            ui_notice(UI_ERROR, "Error: %s", api_error_user_message(&api_err));
         }
         return NULL;
     }

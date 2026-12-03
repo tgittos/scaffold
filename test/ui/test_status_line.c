@@ -11,7 +11,6 @@
 #define DIM_MODEL "\033[2m" MODEL "\033[0m"
 
 static char buf[512];
-static char stderr_buf[512];
 
 void setUp(void) {
     status_line_init();
@@ -122,8 +121,6 @@ void test_set_model_switch_updates_segment(void) {
 
 static int g_saved_stdout = -1;
 static char g_capture_path[64];
-static int g_saved_stderr = -1;
-static char g_capture_stderr_path[64];
 
 static void capture_begin(void) {
     fflush(stdout);
@@ -148,118 +145,6 @@ static const char *capture_end(void) {
     fclose(in);
     remove(g_capture_path);
     return buf;
-}
-
-static const char *render_capture(void) {
-    capture_begin();
-    status_line_render_info();
-    return capture_end();
-}
-
-static void capture_stderr_begin(void) {
-    fflush(stderr);
-    g_saved_stderr = dup(STDERR_FILENO);
-    snprintf(g_capture_stderr_path, sizeof(g_capture_stderr_path),
-             "/tmp/test_status_line_err.XXXXXX");
-    int fd = mkstemp(g_capture_stderr_path);
-    TEST_ASSERT_TRUE(fd >= 0);
-    dup2(fd, STDERR_FILENO);
-    close(fd);
-}
-
-static const char *capture_stderr_end(void) {
-    fflush(stderr);
-    dup2(g_saved_stderr, STDERR_FILENO);
-    close(g_saved_stderr);
-    g_saved_stderr = -1;
-
-    FILE *in = fopen(g_capture_stderr_path, "r");
-    TEST_ASSERT_NOT_NULL(in);
-    size_t n = fread(stderr_buf, 1, sizeof(stderr_buf) - 1, in);
-    stderr_buf[n] = '\0';
-    fclose(in);
-    remove(g_capture_stderr_path);
-    return stderr_buf;
-}
-
-static int count_char(const char *s, char c) {
-    int n = 0;
-    for (; *s; s++) if (*s == c) n++;
-    return n;
-}
-
-void test_render_idle_renders_footer(void) {
-    status_line_set_model(MODEL, 200000);
-    TEST_ASSERT_EQUAL_STRING("  ?/200k  " DIM_MODEL "\n", render_capture());
-}
-
-void test_render_with_usage_after_tokens(void) {
-    status_line_set_model(MODEL, 200000);
-    status_line_update_tokens(24600, 0);
-    status_line_set_last_response_tokens(500);
-    const char *out = render_capture();
-    TEST_ASSERT_NOT_NULL(strstr(out, "500 tokens"));
-    TEST_ASSERT_NOT_NULL(strstr(out, "\033[0m   12.3%/200k  " DIM_MODEL "\n"));
-    TEST_ASSERT_EQUAL_INT(1, count_char(out, '\n'));
-}
-
-void test_render_busy_appends_segment(void) {
-    status_line_set_model(MODEL, 200000);
-    status_line_update_tokens(24600, 0);
-    capture_begin();
-    status_line_set_busy("building");
-    capture_end();
-    const char *out = render_capture();
-    TEST_ASSERT_EQUAL_INT(0, strncmp(out, "\033[2m  \xe2\x97\x8f building (", 15));
-    TEST_ASSERT_NOT_NULL(strstr(out, "\033[0m   12.3%/200k  " DIM_MODEL "\n"));
-    TEST_ASSERT_EQUAL_INT(1, count_char(out, '\n'));
-}
-
-void test_render_nothing_known_prints_nothing(void) {
-    TEST_ASSERT_EQUAL_STRING("", render_capture());
-}
-
-void test_render_narrow_drops_model(void) {
-    setenv("COLUMNS", "20", 1);
-    status_line_set_model(MODEL, 200000);
-    TEST_ASSERT_EQUAL_STRING("  ?/200k\n", render_capture());
-}
-
-void test_render_fits_exactly_keeps_model(void) {
-    setenv("COLUMNS", "28", 1);
-    status_line_set_model(MODEL, 200000);
-    TEST_ASSERT_EQUAL_STRING("  ?/200k  " DIM_MODEL "\n", render_capture());
-}
-
-void test_render_info_single_shot(void) {
-    status_line_set_model(MODEL, 200000);
-    status_line_update_tokens(24600, 0);
-    status_line_set_last_response_tokens(500);
-    capture_stderr_begin();
-    status_line_render_info_oneshot();
-    const char *out = capture_stderr_end();
-    TEST_ASSERT_NOT_NULL(strstr(out, "tokens"));
-    TEST_ASSERT_NOT_NULL(strstr(out, MODEL));
-    /* JSON mode: footer must be empty */
-    set_json_output_mode(true);
-    capture_stderr_begin();
-    status_line_render_info_oneshot();
-    out = capture_stderr_end();
-    TEST_ASSERT_EQUAL_STRING("", out);
-    set_json_output_mode(false);
-}
-
-void test_render_too_narrow_drops_segment(void) {
-    setenv("COLUMNS", "22", 1);
-    status_line_set_model(MODEL, 200000);
-    status_line_update_tokens(24600, 0);
-    capture_begin();
-    status_line_set_busy("building");
-    capture_end();
-    const char *out = render_capture();
-    TEST_ASSERT_NULL(strstr(out, "12.3%"));
-    TEST_ASSERT_NOT_NULL(strstr(out, "building"));
-    TEST_ASSERT_EQUAL_INT(1, count_char(out, '\n'));
 }
 
 /* When stdout is a file (not a TTY), set_busy and set_idle must produce
@@ -307,14 +192,6 @@ int main(void) {
     RUN_TEST(test_format_small_buffer_truncates_safely);
     RUN_TEST(test_invalidate_resets_to_question);
     RUN_TEST(test_set_model_switch_updates_segment);
-    RUN_TEST(test_render_idle_renders_footer);
-    RUN_TEST(test_render_with_usage_after_tokens);
-    RUN_TEST(test_render_busy_appends_segment);
-    RUN_TEST(test_render_nothing_known_prints_nothing);
-    RUN_TEST(test_render_narrow_drops_model);
-    RUN_TEST(test_render_fits_exactly_keeps_model);
-    RUN_TEST(test_render_too_narrow_drops_segment);
-    RUN_TEST(test_render_info_single_shot);
     RUN_TEST(test_set_busy_non_tty_no_output);
     RUN_TEST(test_set_idle_non_tty_no_output);
     RUN_TEST(test_set_busy_json_mode_no_output);

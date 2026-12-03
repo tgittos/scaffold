@@ -64,6 +64,8 @@ struct RoundEnd { int input_tokens = 0, output_tokens = 0; };
 struct ToolStart { std::string id, name, args; };  // args: the display summary
 struct ToolProgress { std::string line; };
 struct ToolEnd { std::string id, name; bool ok = true; std::string result; };
+struct ToolStop { std::string id; };     // removes the activity, no transcript line
+struct ToolLine { std::string text; };  // one formatted result line for the tool group
 struct TurnEnd { bool ok = true; bool cancelled = false; std::string error; bool context_full = false; };
 struct Notice { Level level = Level::Info; std::string text; };
 struct StatusPatch {
@@ -78,7 +80,7 @@ struct OpenView { std::string name; std::string args; };
 }  // namespace ev
 
 using Event = std::variant<ev::TurnStart, ev::TextDelta, ev::ThinkingDelta, ev::RoundEnd, ev::ToolStart, ev::ToolProgress,
-                           ev::ToolEnd, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::OpenView>;
+                           ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::OpenView>;
 
 void reduce(AppState& s, Event e, int64_t now_ms);
 

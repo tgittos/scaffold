@@ -10,7 +10,7 @@
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
 #include "../util/app_home.h"
-#include "../ui/spinner.h"
+#include "../ui/tui/app/ui.h"
 #include "../ui/status_line.h"
 #include "../tools/subagent_tool.h"
 #include "../tools/tool_extension.h"
@@ -29,7 +29,6 @@
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
-#include <readline/history.h>
 
 static volatile sig_atomic_t g_worker_running = 1;
 
@@ -188,14 +187,21 @@ int agent_run(Agent* agent) {
                 return -1;
             }
             agent->session.polling_config.auto_poll_enabled = 0;
+            ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
+            if (ui_sink() == UI_SINK_TTY) ui_start_thread();
             status_line_init();
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);
             time_t turn_started_at = time(NULL);
+            ui_turn_start(UI_TURN_USER, NULL);
             int ss_result = session_process_message(&agent->session,
                                                     agent->config.initial_message);
-            status_line_render_info_oneshot();
+            ui_turn_end(ss_result == 0, ss_result == -2, ss_result == SESSION_CONTEXT_FULL, NULL);
             status_line_cleanup();
+            /* The terminal goes back to plain writes before goal progress and
+             * the change report. */
+            ui_stop_thread();
+            ui_shutdown();
 
             /* A no-phase goal created by this turn keeps running under a
              * supervisor after the turn's LLM call returns; wait for it so
@@ -389,12 +395,12 @@ int agent_run(Agent* agent) {
                 }
             }
 
+            ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
             status_line_init();
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);
             repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
 
-            using_history();
             slash_commands_init(&agent->session);
 
             session_start_message_polling(&agent->session);
@@ -403,7 +409,7 @@ int agent_run(Agent* agent) {
 
             session_stop_message_polling(&agent->session);
             slash_commands_cleanup();
-            spinner_cleanup();
+            ui_shutdown();
 
             return result;
         }

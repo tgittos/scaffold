@@ -122,6 +122,9 @@ $(TEST_cli_flags_TARGET): $(TEST_cli_flags_OBJECTS) $(BUILDDIR)/.scaffold-linked
 $(TEST_interrupt_TARGET): $(TEST_interrupt_OBJECTS)
 	$(CC) -o $@ $(TEST_interrupt_OBJECTS)
 
+$(TEST_message_queue_TARGET): $(TEST_message_queue_OBJECTS)
+	$(CC) -o $@ $(TEST_message_queue_OBJECTS)
+
 $(TEST_async_executor_TARGET): $(TEST_async_executor_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_async_executor_OBJECTS) $(CJSON_LIB) -lpthread
 
@@ -198,7 +201,6 @@ $(TEST_plugin_updater_TARGET): $(TEST_plugin_updater_OBJECTS) $(CJSON_LIB)
 $(eval $(call def_test,config,utils/test_config,$(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c))
 $(eval $(call def_test,debug_output,utils/test_debug_output,$(LIBDIR)/util/debug_output.c))
 $(eval $(call def_test,log,utils/test_log,$(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c))
-$(eval $(call def_test,spinner,utils/test_spinner,$(LIBDIR)/ui/terminal.c $(LIBDIR)/ui/terminal_width.c $(LIBDIR)/ui/spinner.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c $(TUI_TEXT_OBJECTS)))
 $(eval $(call def_test,terminal,utils/test_terminal,$(LIBDIR)/ui/terminal.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
 $(eval $(call def_test_lib,slash_commands,ui/test_slash_commands,))
 
@@ -211,8 +213,6 @@ $(TEST_debug_output_TARGET): $(TEST_debug_output_OBJECTS) $(CJSON_LIB)
 $(TEST_log_TARGET): $(TEST_log_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_log_OBJECTS) $(CJSON_LIB) -lpthread
 
-$(TEST_spinner_TARGET): $(TEST_spinner_OBJECTS) $(CJSON_LIB)
-	$(CXX) -o $@ $(TEST_spinner_OBJECTS) $(CJSON_LIB) -lpthread
 
 $(TEST_terminal_TARGET): $(TEST_terminal_OBJECTS)
 	$(CC) -o $@ $(TEST_terminal_OBJECTS)
@@ -539,3 +539,10 @@ check-valgrind: $(ALL_TEST_TARGETS)
 	@echo "Valgrind tests completed"
 
 .PHONY: test check check-valgrind build-tests
+
+# Interactive REPL driven over a pty (C++: reads the screen through VtScreen)
+TEST_repl_tty_OBJECTS := $(TESTDIR)/ui/test_repl_tty.o $(TESTDIR)/ui/repl_tty_child.o $(VT_SCREEN) $(TESTDIR)/mock_api_server.o $(UNITY:.c=.o)
+TEST_repl_tty_TARGET := $(TESTDIR)/test_repl_tty
+ALL_TEST_TARGETS += $(TEST_repl_tty_TARGET)
+$(TEST_repl_tty_TARGET): $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
+	$(CXX) $(LDFLAGS) -o $@ $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread

@@ -6,15 +6,48 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <atomic>
 #include <mutex>
+#include <optional>
+#include <poll.h>
+#include <thread>
 #include <unistd.h>
 
+extern "C" {
+#include "../../../ipc/pipe_notifier.h"
+#include "../../../util/interrupt.h"
+}
+#include "../components/history.hpp"
+#include "../components/line_editor.hpp"
+#include "../core/root.hpp"
+#include "../term/raw_mode.hpp"
 #include "sinks.hpp"
 #include "state.hpp"
+#include "view.hpp"
 
 namespace {
 
 using namespace tui::app;
+
+/* The terminal sink: a Root rendering App over the terminal. Only the UI
+ * thread (the REPL's loop, or the pump thread in one-shot mode) touches the
+ * Root; other threads post events to the store and wake that thread. */
+struct Tty {
+    std::unique_ptr<tui::TtyBackend> backend;
+    std::optional<tui::RawMode> raw;
+    std::unique_ptr<tui::Root> root;
+    std::unique_ptr<tui::Store<AppState>> store;
+    PipeNotifier wake{-1, -1};
+    void (*on_line)(char*) = nullptr;
+    void (*on_eof)(void) = nullptr;
+    std::thread pump_thread;
+    std::atomic<bool> stop{false};
+
+    ~Tty() {
+        root.reset();
+        if (wake.read_fd >= 0) pipe_notifier_destroy(&wake);
+    }
+};
 
 struct Ui {
     std::mutex mu;
@@ -25,6 +58,7 @@ struct Ui {
     AppState state;
     std::unique_ptr<PlainSink> plain;
     bool fallback_line_open = false;  // inactive: the last text delta did not end its line
+    std::unique_ptr<Tty> tty;
 };
 
 /* Never destroyed: threads still streaming during exit() may call in. */
@@ -73,6 +107,14 @@ void dispatch(Event e, const char* fallback = nullptr, FILE* fallback_to = stder
             }
             return;
         }
+        if (u.tty) {
+            /* Reduced on the UI thread, with the Root's clock. */
+            tui::Scheduler* sched = &u.tty->root->scheduler();
+            auto event = std::make_shared<Event>(std::move(e));
+            u.tty->store->dispatch([event, sched](AppState& s) { reduce(s, *event, sched->now()); });
+            pipe_notifier_send(&u.tty->wake, 'e');
+            return;
+        }
         const bool turn_end = std::holds_alternative<ev::TurnEnd>(e);
         /* The same clock as a Root's default scheduler, so tool start times
          * and the view's elapsed seconds agree. */
@@ -114,6 +156,53 @@ std::string& line_buffer(UiStream s) {
     return s == UI_ERR ? b.err : b.out;
 }
 
+bool wants_tty(UiSinkKind kind) {
+    if (!isatty(STDOUT_FILENO)) return false;
+    if (kind == UI_SINK_TTY) return true;
+    const char* term = getenv("TERM");
+    return term != nullptr && *term != '\0' && strcmp(term, "dumb") != 0;
+}
+
+std::unique_ptr<Tty> open_tty() {
+    auto t = std::make_unique<Tty>();
+    const tui::TermEnv env{true, getenv("NO_COLOR"), getenv("TERM"), getenv("COLORTERM"), ""};
+    t->backend = tui::TtyBackend::open(STDOUT_FILENO, tui::detect_style_caps(env));
+    if (!t->backend || pipe_notifier_init(&t->wake) != 0) return nullptr;
+    t->root = std::make_unique<tui::Root>(*t->backend, tui::RootOptions{});
+    t->store = std::make_unique<tui::Store<AppState>>(t->root->scheduler(), AppState{});
+    tui::register_text_input_bindings(t->root->keymap());
+    /* Submitted lines go to the REPL as malloc'd strings it frees. */
+    auto on_submit = [](std::string line) {
+        Tty* tty = ui().tty.get();
+        if (tty && tty->on_line) tty->on_line(strdup(line.c_str()));
+    };
+    auto on_eof = [] {
+        Tty* tty = ui().tty.get();
+        if (tty && tty->on_eof) tty->on_eof();
+    };
+    interrupt_set_winch_handler(ui_resize_pending);
+    t->root->render(tui::create(App, AppProps{.store = t->store.get(), .on_submit = on_submit, .on_eof = on_eof}));
+    return t;
+}
+
+void pump_tty(Tty& t) {
+    char c;
+    while (pipe_notifier_recv(&t.wake, &c) == 1) {
+    }
+    t.root->pump();
+}
+
+/* One-shot mode has no REPL loop, so a thread renders while the turn runs. */
+void pump_loop(Tty* t) {
+    while (!t->stop.load()) {
+        pollfd p{t->wake.read_fd, POLLIN, 0};
+        const std::optional<int64_t> due = t->root->next_deadline();
+        const int64_t now = t->root->scheduler().now();
+        poll(&p, 1, due ? static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(*due - now, 100))) : 100);
+        pump_tty(*t);
+    }
+}
+
 }  // namespace
 
 extern "C" {
@@ -125,12 +214,12 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
         u.json = json_mode != 0;
         u.child = child_process != 0;
         u.state = AppState();
-        /* The terminal sink arrives with the UI pump; until then every
-         * request is served by the plain sink. */
-        (void)kind;
-        u.kind = UI_SINK_PLAIN;
+        u.tty.reset();
         FILE* out = u.json ? stderr : stdout;
         u.plain = std::make_unique<PlainSink>(out, stderr, terminal_width());
+        u.kind = UI_SINK_PLAIN;
+        if (kind != UI_SINK_PLAIN && !u.json && !u.child && wants_tty(kind)) u.tty = open_tty();
+        if (u.tty) u.kind = UI_SINK_TTY;
         u.active = true;
         return 0;
     } catch (...) {
@@ -141,7 +230,10 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
 void ui_shutdown(void) {
     try {
         Ui& u = ui();
+        ui_stop_thread();
+        if (u.tty) pump_tty(*u.tty);
         std::lock_guard<std::mutex> lock(u.mu);
+        u.tty.reset();
         fflush(stdout);
         fflush(stderr);
         u.plain.reset();
@@ -269,8 +361,99 @@ void ui_queued(const char* const* pending, int count) {
 void ui_flush(void) {
     ui_print_flush(UI_OUT);
     ui_print_flush(UI_ERR);
+    Tty* t = ui().tty.get();
+    if (t && !t->pump_thread.joinable()) pump_tty(*t);
     fflush(stdout);
     fflush(stderr);
 }
+
+void ui_tool_stop(const char* id) { dispatch(ev::ToolStop{str(id)}); }
+
+void ui_tool_line(const char* line) {
+    if (line) dispatch(ev::ToolLine{line}, (std::string(line) + "\n").c_str(), stdout);
+}
+
+int ui_input_fd(void) {
+    Tty* t = ui().tty.get();
+    return t && t->raw ? STDIN_FILENO : -1;
+}
+
+int ui_wake_fd(void) {
+    Tty* t = ui().tty.get();
+    return t ? t->wake.read_fd : -1;
+}
+
+int ui_timeout_ms(void) {
+    Tty* t = ui().tty.get();
+    if (!t) return -1;
+    const std::optional<int64_t> due = t->root->next_deadline();
+    if (!due) return -1;
+    return static_cast<int>(std::max<int64_t>(0, *due - t->root->scheduler().now()));
+}
+
+void ui_pump(int stdin_ready) {
+    try {
+        Tty* t = ui().tty.get();
+        if (!t) return;
+        if (stdin_ready) {
+            char buf[4096];
+            const ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+            if (n > 0) t->root->feed_input(std::string_view(buf, static_cast<size_t>(n)));
+            else if (n == 0 && t->on_eof) t->on_eof();
+        }
+        pump_tty(*t);
+    } catch (...) {
+    }
+}
+
+/* Raw mode lasts only while something reads the prompt, so a one-shot run
+ * leaves the terminal as it found it. */
+void ui_set_line_handler(void (*on_line)(char* line), void (*on_eof)(void)) {
+    Tty* t = ui().tty.get();
+    if (!t) return;
+    t->on_line = on_line;
+    t->on_eof = on_eof;
+    if (on_line == nullptr) {
+        t->raw.reset();
+    } else if (!t->raw && isatty(STDIN_FILENO)) {
+        if (std::optional<tui::RawMode> raw = tui::RawMode::enter(STDIN_FILENO)) t->raw.emplace(std::move(*raw));
+    }
+}
+
+/* The prompt keeps its editor state private, so clearing it is the same
+ * keystrokes a user would type: start of input, kill to the end. */
+void ui_input_clear(void) {
+    Tty* t = ui().tty.get();
+    if (!t) return;
+    t->root->feed_input("\x01\x0b");
+    pump_tty(*t);
+}
+
+/* Async-signal-safe: the next pump re-reads the terminal size. */
+void ui_resize_pending(void) {
+    Tty* t = ui().tty.get();
+    if (t) pipe_notifier_send(&t->wake, 'r');
+}
+
+int ui_start_thread(void) {
+    Tty* t = ui().tty.get();
+    if (!t || t->pump_thread.joinable()) return -1;
+    t->stop = false;
+    t->pump_thread = std::thread(pump_loop, t);
+    return 0;
+}
+
+void ui_stop_thread(void) {
+    Tty* t = ui().tty.get();
+    if (!t || !t->pump_thread.joinable()) return;
+    t->stop = true;
+    pipe_notifier_send(&t->wake, 's');
+    t->pump_thread.join();
+    pump_tty(*t);
+}
+
+int ui_history_load(const char* path) { return path && tui::History::instance().load(path) ? 0 : -1; }
+
+int ui_history_save(const char* path) { return path && tui::History::instance().save(path) ? 0 : -1; }
 
 }  // extern "C"

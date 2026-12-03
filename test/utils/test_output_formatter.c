@@ -686,26 +686,6 @@ static const char* capture_end_plain(void) {
     return g_capture_buf;
 }
 
-static const char* render_stream(const char* thinking, const char* text) {
-    capture_begin();
-    display_streaming_init();
-    display_streaming_thinking(thinking, strlen(thinking));
-    display_streaming_text(text, strlen(text));
-    return capture_end_plain();
-}
-
-void test_streaming_text_after_thinking_gets_blank_line(void) {
-    TEST_ASSERT_EQUAL_STRING("pondering\n\nHey, Tim!",
-                             render_stream("pondering", "Hey, Tim!"));
-}
-
-void test_streaming_separator_absorbs_existing_newlines(void) {
-    /* Thinking ends with a newline and the answer starts with two:
-     * still exactly one blank line between them. */
-    TEST_ASSERT_EQUAL_STRING("pondering\n\nHey, Tim!",
-                             render_stream("pondering\n", "\n\nHey, Tim!"));
-}
-
 void test_streaming_text_without_thinking_unchanged(void) {
     capture_begin();
     display_streaming_init();
@@ -716,8 +696,6 @@ void test_streaming_text_without_thinking_unchanged(void) {
 
 int main(void) {
     UNITY_BEGIN();
-    RUN_TEST(test_streaming_text_after_thinking_gets_blank_line);
-    RUN_TEST(test_streaming_separator_absorbs_existing_newlines);
     RUN_TEST(test_streaming_text_without_thinking_unchanged);
     
     RUN_TEST(test_parse_api_response_with_null_parameters);

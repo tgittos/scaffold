@@ -301,8 +301,6 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
 
     /* A recap is not part of the conversation: its usage reaches only the
      * unsaved turn, never the context-window figures. */
-    printf("\n");
-    fflush(stdout);
     ui_round_end(ctx->input_tokens, ctx->output_tokens);
     streaming_context_free(ctx);
 

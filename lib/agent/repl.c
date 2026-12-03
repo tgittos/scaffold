@@ -7,17 +7,15 @@
 #include "message_queue.h"
 #include "../util/app_home.h"
 #include "../session/conversation_tracker.h"
-#include "../util/ansi_codes.h"
 #include "../util/interrupt.h"
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
-#include "../ui/spinner.h"
 #include "../ui/status_line.h"
 #include "../ui/slash_commands.h"
+#include "../ui/tui/app/ui.h"
 #include "../tools/subagent_tool.h"
 #include "../ipc/message_poller.h"
 #include "../ipc/notification_formatter.h"
-#include "../session/conversation_tracker.h"
 #include "../orchestrator/orchestrator.h"
 #include "../orchestrator/goal_progress.h"
 #include "../services/services.h"
@@ -28,17 +26,19 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/select.h>
-#include <readline/readline.h>
-#include <readline/history.h>
 
-/* readline callbacks take no user_data, so REPL state must be module-level globals */
+/* The UI's line handler takes no user_data, so REPL state is module-level. */
 static volatile int g_repl_running = 1;
 static AgentSession* g_repl_session = NULL;
-static char* g_current_prompt = NULL;
 static bool g_json_mode = false;
 static async_executor_t* g_executor = NULL;
 static message_queue_t* g_pending_queue = NULL;
-static char* g_history_path = NULL;
+/* Whether the running executor turn was opened by the REPL with
+ * ui_turn_start (a turn command opens and closes its own). */
+static bool g_repl_owns_turn = false;
+/* Partial line of non-terminal input (the plain sink reads stdin itself). */
+static char* g_input_buf = NULL;
+static size_t g_input_len = 0;
 
 static void repl_line_callback(char* line);
 static void repl_handle_executor_event(int event);
@@ -69,33 +69,12 @@ static void repl_print_quit_warning(AgentSession* session) {
     if (live_count > 0) {
         char* warning = goal_progress_quit_warning(names, live_count);
         if (warning != NULL) {
-            fprintf(stderr, "%s\n", warning);
+            ui_notice(UI_WARN, "%s", warning);
             free(warning);
         }
     }
 
     goal_free_list(goals, count);
-}
-
-static char* repl_get_prompt(void) {
-    char *p = status_line_build_prompt();
-    return p ? p : strdup("> ");
-}
-
-static void repl_clear_prompt_area(void) {
-    if (g_json_mode) return;
-    printf(TERM_CLEAR_LINE);
-    printf("\033[A" TERM_CLEAR_LINE);
-    status_line_clear_rendered();
-    fflush(stdout);
-}
-
-static void repl_install_prompt(void) {
-    status_line_render_info();
-    if (!g_json_mode) printf("\n");
-    free(g_current_prompt);
-    g_current_prompt = repl_get_prompt();
-    rl_callback_handler_install(g_current_prompt, repl_line_callback);
 }
 
 static void repl_update_agent_status(SubagentManager *mgr) {
@@ -113,26 +92,100 @@ static void repl_update_agent_status(SubagentManager *mgr) {
     status_line_update_agents(n, infos);
 }
 
+static void publish_queue(void) {
+    const char* pending[16];
+    const size_t n = message_queue_peek_all(g_pending_queue, pending, 16);
+    ui_queued(pending, (int)n);
+}
+
+static int start_user_turn(const char* line) {
+    ui_turn_start(UI_TURN_USER, line);
+    g_repl_owns_turn = true;
+    return async_executor_start(g_executor, line);
+}
+
+static void start_continue_turn(void) {
+    if (g_executor == NULL || async_executor_is_running(g_executor)) return;
+    ui_turn_start(UI_TURN_CONTINUE, NULL);
+    g_repl_owns_turn = true;
+    if (async_executor_continue(g_executor) != 0) {
+        g_repl_owns_turn = false;
+        ui_turn_end(0, 0, 0, "Failed to continue session");
+    }
+}
+
+/* Takes ownership of line. A turn command opens and closes its own turn. */
+static void start_command_turn(char* line) {
+    g_repl_owns_turn = false;
+    async_executor_run(g_executor, slash_command_run_turn, line, free);
+}
+
+static void forward_captured(FILE* f, UiStream stream) {
+    rewind(f);
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf) - 1, f)) > 0) {
+        buf[n] = '\0';
+        ui_printf(stream, "%s", buf);
+    }
+    ui_print_flush(stream);
+}
+
+/* Command handlers still printf. In --json mode their output goes to stderr
+ * so stdout stays JSON; with the terminal UI it is captured and shown as
+ * command output, since a raw write would land in the middle of a frame. */
+static void dispatch_command(const char* line) {
+    const bool tty = ui_sink() == UI_SINK_TTY;
+    if (!g_json_mode && !tty) {
+        slash_command_dispatch(line, g_repl_session);
+        return;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    FILE* out = tty ? tmpfile() : NULL;
+    FILE* err = tty ? tmpfile() : NULL;
+    if (tty && (out == NULL || err == NULL)) {
+        if (out != NULL) fclose(out);
+        if (err != NULL) fclose(err);
+        slash_command_dispatch(line, g_repl_session);
+        return;
+    }
+    const int saved_out = dup(STDOUT_FILENO);
+    const int saved_err = dup(STDERR_FILENO);
+    dup2(tty ? fileno(out) : STDERR_FILENO, STDOUT_FILENO);
+    if (tty) dup2(fileno(err), STDERR_FILENO);
+    slash_command_dispatch(line, g_repl_session);
+    fflush(stdout);
+    fflush(stderr);
+    dup2(saved_out, STDOUT_FILENO);
+    dup2(saved_err, STDERR_FILENO);
+    close(saved_out);
+    close(saved_err);
+    if (tty) {
+        forward_captured(out, UI_OUT);
+        forward_captured(err, UI_ERR);
+        fclose(out);
+        fclose(err);
+    }
+}
+
+static void repl_quit(void) {
+    repl_print_quit_warning(g_repl_session);
+    g_repl_running = 0;
+}
+
+static void repl_on_eof(void) { repl_line_callback(NULL); }
 
 static void repl_line_callback(char* line) {
     if (line == NULL) {
-        if (!g_json_mode) printf("\n");
-        repl_print_quit_warning(g_repl_session);
-        g_repl_running = 0;
-        rl_callback_handler_remove();
+        repl_quit();
         return;
     }
 
     if (strcmp(line, "quit") == 0 || strcmp(line, "exit") == 0) {
-        if (g_json_mode) {
-            fprintf(stderr, "Goodbye!\n");
-        } else {
-            printf("Goodbye!\n");
-        }
-        repl_print_quit_warning(g_repl_session);
+        ui_printf(UI_OUT, "Goodbye!\n");
         free(line);
-        g_repl_running = 0;
-        rl_callback_handler_remove();
+        repl_quit();
         return;
     }
 
@@ -141,67 +194,48 @@ static void repl_line_callback(char* line) {
         return;
     }
 
-    add_history(line);
-
     if (!repl_should_forward_to_llm(line)) {
-        if (g_json_mode) {
-            /* In --json mode stdout must carry only JSON lines. Redirect
-             * STDOUT_FILENO to stderr for the duration of the dispatch so
-             * all handler printf() calls land on stderr instead.  Plain C
-             * has no exceptions, so the dup2 restore is always reached on
-             * the single fallthrough path. */
-            int saved_stdout = dup(STDOUT_FILENO);
-            dup2(STDERR_FILENO, STDOUT_FILENO);
-            slash_command_dispatch(line, g_repl_session);
-            fflush(stdout);
-            dup2(saved_stdout, STDOUT_FILENO);
-            close(saved_stdout);
-        } else {
-            slash_command_dispatch(line, g_repl_session);
+        if (slash_command_is_turn(line) && g_executor != NULL) {
+            if (async_executor_is_running(g_executor)) {
+                message_queue_push(g_pending_queue, line);
+                publish_queue();
+                free(line);
+            } else {
+                start_command_turn(line);
+            }
+            return;
         }
+        dispatch_command(line);
         free(line);
         return;
     }
 
     /* A turn is already running in the background: stage this message
      * instead of blocking. It is sent (in order) once the current turn's
-     * executor event is handled below. */
+     * executor event is handled. */
     if (g_executor != NULL && async_executor_is_running(g_executor)) {
-        if (g_pending_queue == NULL) {
-            g_pending_queue = message_queue_create();
-        }
-        if (message_queue_push(g_pending_queue, line) == 0 && !g_json_mode) {
-            printf("(queued - will be sent once the current turn finishes)\n");
-        }
+        message_queue_push(g_pending_queue, line);
+        publish_queue();
         free(line);
         return;
     }
 
-    if (!g_json_mode) printf("\n");
-
-    int start_rc = (g_executor != NULL) ? async_executor_start(g_executor, line) : -1;
-    if (start_rc != 0) {
+    if (g_executor == NULL || start_user_turn(line) != 0) {
         /* No executor available (creation failed at startup): fall back to
-         * the old synchronous path rather than silently dropping the
-         * message. */
+         * the synchronous path rather than silently dropping the message. */
+        if (g_executor == NULL) ui_turn_start(UI_TURN_USER, line);
         int result = session_process_message(g_repl_session, line);
-        if (result == SESSION_CONTEXT_FULL) {
-            fprintf(stderr, "\nContext window full. Try /compact or start a new session.\n");
-        } else if (result == -1) {
-            fprintf(stderr, "Error: Failed to process message\n");
-        }
-        if (g_repl_running) {
-            rl_callback_handler_remove();
-            repl_install_prompt();
-        }
+        ui_turn_end(result == 0, result == -2, result == SESSION_CONTEXT_FULL,
+                    result == SESSION_CONTEXT_FULL ? "Context window full. Try /compact or start a new session."
+                    : result != 0 && result != -2 ? "Failed to process message" : NULL);
+        g_repl_owns_turn = false;
     }
 
     free(line);
 }
 
 /* Drain and render any goal progress events published since the last poll.
- * In --json mode these go out as JSON system events (stdout stays JSON-only);
- * otherwise they're printed as plain lines between prompts. */
+ * In --json mode these go out as JSON system events (stdout stays JSON-only). */
 static void repl_render_goal_progress(AgentSession* session, const char* channel) {
     if (session == NULL || channel == NULL) return;
     message_store_t* ms = services_get_message_store(session->services);
@@ -211,29 +245,47 @@ static void repl_render_goal_progress(AgentSession* session, const char* channel
     ChannelMessage** msgs = channel_receive(ms, channel, "repl", 20, &count);
     if (msgs == NULL) return;
 
-    bool cleared_prompt = false;
     for (size_t i = 0; i < count; i++) {
         char* line = goal_progress_format(msgs[i]->content);
         if (line == NULL) continue;
-
         if (g_json_mode) {
             json_output_system("goal_progress", line);
         } else {
-            if (!cleared_prompt) {
-                rl_callback_handler_remove();
-                repl_clear_prompt_area();
-                cleared_prompt = true;
-            }
-            printf("%s\n", line);
+            ui_notice(UI_INFO, "%s", line);
         }
         free(line);
     }
 
-    if (cleared_prompt && g_repl_running) {
-        repl_install_prompt();
-    }
-
     channel_message_free_list(msgs, count);
+}
+
+/* Lines from a non-terminal stdin; the terminal sink edits its own. */
+static void read_plain_input(void) {
+    char buf[4096];
+    const ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+    if (n <= 0) {
+        if (g_input_len > 0) {
+            g_input_buf[g_input_len] = '\0';
+            repl_line_callback(strdup(g_input_buf));
+            g_input_len = 0;
+        }
+        repl_line_callback(NULL);
+        return;
+    }
+    char* grown = realloc(g_input_buf, g_input_len + (size_t)n + 1);
+    if (grown == NULL) return;
+    g_input_buf = grown;
+    memcpy(g_input_buf + g_input_len, buf, (size_t)n);
+    g_input_len += (size_t)n;
+    size_t start = 0;
+    for (size_t i = 0; i < g_input_len && g_repl_running; i++) {
+        if (g_input_buf[i] != '\n') continue;
+        g_input_buf[i] = '\0';
+        repl_line_callback(strdup(g_input_buf + start));
+        start = i + 1;
+    }
+    memmove(g_input_buf, g_input_buf + start, g_input_len - start);
+    g_input_len -= start;
 }
 
 static void process_pending_notifications(AgentSession* session) {
@@ -283,9 +335,7 @@ static void process_pending_notifications(AgentSession* session) {
              * turn starts. Otherwise continue asynchronously, same as a
              * regular message send. */
             if (g_executor != NULL && !async_executor_is_running(g_executor)) {
-                if (async_executor_continue(g_executor) != 0) {
-                    fprintf(stderr, "\nFailed to continue session\n");
-                }
+                start_continue_turn();
             }
             free(notification_text);
         } else {
@@ -295,39 +345,32 @@ static void process_pending_notifications(AgentSession* session) {
     notification_bundle_destroy(bundle);
 }
 
+static void add_fd(int fd, fd_set* set, int* max_fd) {
+    if (fd < 0) return;
+    FD_SET(fd, set);
+    if (fd > *max_fd) *max_fd = fd;
+}
+
 int repl_run_session(AgentSession* session, bool json_mode) {
     g_repl_session = session;
     g_repl_running = 1;
     g_json_mode = json_mode;
 
-    if (json_mode) {
-        rl_outstream = stderr;
-    }
-
-    /* Must happen before readline installs its own signal handlers (the
-     * first readline call below does this implicitly). With the default
-     * (rl_catch_signals = 1), readline installs its own SIGINT handler and
-     * fights the app's: readline would unconditionally kill the input line,
-     * even mid-turn, defeating turn-abort-without-clearing-the-line. */
-    rl_catch_signals = 0;
-    rl_initialize();
-
     if (interrupt_init() != 0) {
-        fprintf(stderr, "Warning: Failed to initialize interrupt handling\n");
+        ui_notice(UI_WARN, "Failed to initialize interrupt handling");
     }
 
-    bool history_enabled = !json_mode && isatty(STDIN_FILENO);
-    if (history_enabled) {
-        g_history_path = app_home_path("history");
-        if (g_history_path != NULL) {
-            read_history(g_history_path);
-        }
+    /* With the terminal sink the prompt edits and keeps history; otherwise
+     * input is read line by line from stdin. */
+    ui_set_line_handler(repl_line_callback, repl_on_eof);
+    const bool tty_input = ui_input_fd() >= 0;
+    char* history_path = tty_input ? app_home_path("history") : NULL;
+    if (history_path != NULL) {
+        ui_history_load(history_path);
     }
 
     g_executor = async_executor_create(session);
     g_pending_queue = message_queue_create();
-
-    repl_install_prompt();
 
     int notify_fd = -1;
     if (session->message_poller != NULL) {
@@ -344,64 +387,48 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         goal_progress_subscribe(progress_store, goal_project_key(), "repl");
     }
 
+    ui_pump(0);
+
     while (g_repl_running) {
         fd_set read_fds;
         FD_ZERO(&read_fds);
-        FD_SET(STDIN_FILENO, &read_fds);
-
-        int max_fd = STDIN_FILENO;
-
-        if (notify_fd >= 0) {
-            FD_SET(notify_fd, &read_fds);
-            if (notify_fd > max_fd) {
-                max_fd = notify_fd;
-            }
-        }
-
-        int executor_fd = (g_executor != NULL) ? async_executor_get_notify_fd(g_executor) : -1;
-        if (executor_fd >= 0) {
-            FD_SET(executor_fd, &read_fds);
-            if (executor_fd > max_fd) {
-                max_fd = executor_fd;
-            }
-        }
+        int max_fd = -1;
+        const int input_fd = tty_input ? ui_input_fd() : STDIN_FILENO;
+        add_fd(input_fd, &read_fds, &max_fd);
+        add_fd(ui_wake_fd(), &read_fds, &max_fd);
+        add_fd(notify_fd, &read_fds, &max_fd);
+        const int executor_fd = (g_executor != NULL) ? async_executor_get_notify_fd(g_executor) : -1;
+        add_fd(executor_fd, &read_fds, &max_fd);
 
         SubagentManager* mgr = &session->subagent_manager;
 
-        struct timeval timeout;
-        timeout.tv_sec = 1;
-        timeout.tv_usec = 0;
+        int wait_ms = 1000;
+        const int ui_due = ui_timeout_ms();
+        if (ui_due >= 0 && ui_due < wait_ms) wait_ms = ui_due;
+        struct timeval timeout = {wait_ms / 1000, (wait_ms % 1000) * 1000};
 
         int ready = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);
 
         /* Checked regardless of select()'s return value/sign: a signal that
          * interrupted select() makes ready < 0 (and the fd_sets undefined),
          * but a signal landing right as select() times out or returns data
-         * is still possible, so this must not be nested inside the ready < 0
-         * branch only. Press-sensitive: a turn in flight means Ctrl+C aborts
-         * the turn (the executor thread's own cooperative checks, e.g. in
-         * tool_batch_executor/http_client, do the actual abort+acknowledge;
-         * this only requests it and must not call interrupt_acknowledge()
-         * itself, or it would race ahead and suppress those checks). An idle
-         * prompt means Ctrl+C clears the input buffer, like a shell. */
+         * is still possible. Press-sensitive: a turn in flight means Ctrl+C
+         * aborts the turn (the executor thread's own cooperative checks do
+         * the actual abort+acknowledge; this only requests it and must not
+         * call interrupt_acknowledge() itself). An idle prompt means Ctrl+C
+         * clears the input, like a shell. */
         if (interrupt_pending()) {
             if (g_executor != NULL && async_executor_is_running(g_executor)) {
                 async_executor_cancel(g_executor);
             } else {
                 interrupt_clear();
-                rl_replace_line("", 0);
-                rl_redisplay();
-            }
-            if (ready < 0) {
-                continue;
+                ui_input_clear();
             }
         }
 
         if (ready < 0) {
-            if (g_repl_running) {
-                continue;
-            }
-            break;
+            ui_pump(0);
+            continue;
         }
 
         if (executor_fd >= 0 && FD_ISSET(executor_fd, &read_fds)) {
@@ -412,12 +439,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         int subagent_changes = subagent_poll_all(mgr);
         if (subagent_changes > 0) {
             repl_update_agent_status(mgr);
-            rl_callback_handler_remove();
-            repl_clear_prompt_area();
             process_pending_notifications(session);
-            if (g_repl_running) {
-                repl_install_prompt();
-            }
         }
 
         if (recovery_gs != NULL) {
@@ -439,38 +461,18 @@ int repl_run_session(AgentSession* session, bool json_mode) {
 
         repl_render_goal_progress(session, progress_channel);
 
-        if (ready == 0) {
-            continue;
-        }
-
-        if (FD_ISSET(STDIN_FILENO, &read_fds)) {
-            /* Pause the spinner's background fputs() for the duration of
-             * this keystroke: rl_callback_read_char() may redraw the input
-             * line on the same terminal the spinner thread writes raw
-             * frames to, and the two writing concurrently corrupts the
-             * display. Resume immediately after; the spinner otherwise runs
-             * normally while the user isn't actively typing. */
-            spinner_pause();
-            rl_callback_read_char();
-            spinner_resume();
-        }
-
-        if (notify_fd >= 0 && FD_ISSET(notify_fd, &read_fds)) {
-            rl_callback_handler_remove();
-            repl_clear_prompt_area();
-
+        if (notify_fd >= 0 && ready > 0 && FD_ISSET(notify_fd, &read_fds)) {
             message_poller_clear_notification(session->message_poller);
             process_pending_notifications(session);
-
-            if (g_repl_running) {
-                repl_install_prompt();
-            }
         }
+
+        const bool input_ready = ready > 0 && input_fd >= 0 && FD_ISSET(input_fd, &read_fds);
+        if (input_ready && !tty_input) {
+            read_plain_input();
+        }
+        ui_pump(input_ready && tty_input);
     }
 
-    rl_callback_handler_remove();
-    free(g_current_prompt);
-    g_current_prompt = NULL;
     free(progress_channel);
 
     /* Cancels any in-flight turn and joins the thread before returning. */
@@ -478,23 +480,27 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     g_executor = NULL;
     message_queue_destroy(g_pending_queue);
     g_pending_queue = NULL;
+    free(g_input_buf);
+    g_input_buf = NULL;
+    g_input_len = 0;
 
-    if (history_enabled && g_history_path != NULL) {
-        write_history(g_history_path);
+    if (history_path != NULL) {
+        ui_history_save(history_path);
+        free(history_path);
     }
-    free(g_history_path);
-    g_history_path = NULL;
 
+    ui_set_line_handler(NULL, NULL);
+    ui_flush();
     status_line_cleanup();
     interrupt_cleanup();
     return 0;
 }
 
-/* Handle one event from the async executor's notification pipe: surface
- * any error/context-full/cancellation status, refresh the prompt, and start
- * the next queued message (if any) under the same executor. Event types are
- * ASYNC_EVENT_COMPLETE/ERROR/INTERRUPTED; 0 means no event was available and
- * -1 means pipe_notifier_recv() itself failed — both are no-ops here. */
+/* Handle one event from the async executor's notification pipe: end the
+ * turn the REPL opened (a turn command ends its own), and start the next
+ * queued message (if any). Event types are ASYNC_EVENT_COMPLETE/ERROR/
+ * INTERRUPTED; 0 means no event was available and -1 means
+ * pipe_notifier_recv() itself failed — both are no-ops here. */
 static void repl_handle_executor_event(int event) {
     if (event != ASYNC_EVENT_COMPLETE &&
         event != ASYNC_EVENT_ERROR &&
@@ -502,28 +508,31 @@ static void repl_handle_executor_event(int event) {
         return;
     }
 
-    if (event == ASYNC_EVENT_ERROR) {
-        const char* err = async_executor_get_error(g_executor);
-        if (err != NULL) {
-            fprintf(stderr, "\n%s\n", err);
-        } else {
-            fprintf(stderr, "\nError: Failed to process message\n");
-        }
-    } else if (event == ASYNC_EVENT_INTERRUPTED) {
-        /* Reset for the next SIGINT now that the turn has fully stopped;
-         * see the press-sensitive handling note in repl_run_session(). */
+    if (event == ASYNC_EVENT_INTERRUPTED) {
+        /* Reset for the next SIGINT now that the turn has fully stopped. */
         interrupt_clear();
     }
 
-    if (g_repl_running) {
-        rl_callback_handler_remove();
-        repl_install_prompt();
+    if (g_repl_owns_turn) {
+        const char* err = NULL;
+        if (event == ASYNC_EVENT_ERROR) {
+            err = async_executor_get_error(g_executor);
+            if (err == NULL) err = "Error: Failed to process message";
+        }
+        const int context_full = async_executor_get_result(g_executor) == SESSION_CONTEXT_FULL;
+        ui_turn_end(event == ASYNC_EVENT_COMPLETE, event == ASYNC_EVENT_INTERRUPTED, context_full, err);
+        g_repl_owns_turn = false;
     }
 
     char* next = message_queue_pop(g_pending_queue);
     if (next != NULL) {
-        async_executor_start(g_executor, next);
-        free(next);
+        publish_queue();
+        if (slash_command_is_turn(next)) {
+            start_command_turn(next);
+        } else {
+            start_user_turn(next);
+            free(next);
+        }
     }
 }
 
@@ -557,7 +566,7 @@ void repl_show_greeting(AgentSession* session, bool json_mode, time_t last_time,
 
     if (session->session_data.conversation.count == 0) {
         LOG_DEBUG("Showing static welcome banner.");
-        printf("Hello! I'm scaffold, your AI assistant. "
+        ui_printf(UI_OUT, "Hello! I'm scaffold, your AI assistant. "
                "Type a message to get started, or /help for commands.\n");
     } else {
         size_t count = session->session_data.conversation.count;
@@ -566,7 +575,7 @@ void repl_show_greeting(AgentSession* session, bool json_mode, time_t last_time,
         time_t effective_now  = now        ? now        : time(NULL);
         char rel_time[32];
         format_relative_time(effective_last, effective_now, rel_time, sizeof(rel_time));
-        printf("Resumed session: %zu messages, last active %s. /recap for a summary.\n",
+        ui_printf(UI_OUT, "Resumed session: %zu messages, last active %s. /recap for a summary.\n",
                count, rel_time);
     }
 }

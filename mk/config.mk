@@ -65,9 +65,9 @@ PYTHON_INCLUDE := $(BUILDDIR)/python-include
 # Grouped library sets
 LIBS_MBEDTLS := $(CURL_LIB) $(MBEDTLS_LIB1) $(MBEDTLS_LIB2) $(MBEDTLS_LIB3)
 ALL_LIBS := $(LIBS_MBEDTLS) $(PDFIO_LIB) $(ZLIB_LIB) $(CJSON_LIB) $(READLINE_LIB) $(HISTORY_LIB) $(NCURSES_LIB) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(PYTHON_LIB)
-# Omits READLINE_LIB/HISTORY_LIB/NCURSES_LIB — no test reaches the REPL path in libagent.a.
-# If a future test calls agent_run() or repl functions, add those libs or use $(LIBS) instead.
-LIBS_STANDARD := $(LIBS_MBEDTLS) $(PDFIO_LIB) $(CJSON_LIB) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(PYTHON_LIB) $(ZLIB_LIB) -lm -lpthread
+# Omits READLINE_LIB/NCURSES_LIB — no test reaches readline through libagent.a.
+# HISTORY_LIB is needed by the UI's input history, which every libagent test links.
+LIBS_STANDARD := $(HISTORY_LIB) $(LIBS_MBEDTLS) $(PDFIO_LIB) $(CJSON_LIB) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(PYTHON_LIB) $(ZLIB_LIB) -lm -lpthread
 
 # Dependencies required for include paths to exist (order-only prerequisites)
 # These ensure deps are downloaded/built before compilation, without triggering

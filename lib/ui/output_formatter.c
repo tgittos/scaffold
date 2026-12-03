@@ -4,6 +4,7 @@
 #include "terminal_width.h"
 #include "tui/text/text_c.h"
 #include "json_output.h"
+#include "tui/app/ui.h"
 #include "../llm/model_capabilities.h"
 #include "../util/interrupt.h"
 #include "../tools/tool_extension.h"
@@ -22,13 +23,6 @@ void set_json_output_mode(bool enabled) {
 bool get_json_output_mode(void) {
     return g_json_output_mode;
 }
-
-static int streaming_first_chunk = 1;
-/* Thinking -> text separation: set while thinking is the last thing shown,
- * with the count of newlines that thinking output ended on. */
-static int streaming_after_thinking = 0;
-static int streaming_thinking_trailing_nl = 0;
-
 
 static char *extract_json_string(const char *json, const char *key) {
     if (!json || !key) {
@@ -706,8 +700,9 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
             snprintf(summary, sizeof(summary), "updated");
         }
 
-        printf(TERM_GREEN "✓" TERM_RESET " TodoWrite" TERM_DIM " (%s)" TERM_RESET "\n", summary);
-        fflush(stdout);
+        char line[512];
+        snprintf(line, sizeof(line), TERM_GREEN "✓" TERM_RESET " TodoWrite" TERM_DIM " (%s)" TERM_RESET, summary);
+        ui_tool_line(line);
         return;
     }
 
@@ -724,20 +719,23 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
         free(arg_summary);
     }
 
+    char line[512];
     if (success) {
-        printf(TERM_GREEN "✓" TERM_RESET " %s" TERM_DIM "%s" TERM_RESET "\n", tool_name, context);
+        snprintf(line, sizeof(line), TERM_GREEN "✓" TERM_RESET " %s" TERM_DIM "%s" TERM_RESET, tool_name, context);
+        ui_tool_line(line);
     } else if (is_info_check) {
-        printf(TERM_YELLOW "◦" TERM_RESET " %s" TERM_DIM "%s" TERM_RESET "\n", tool_name, context);
+        snprintf(line, sizeof(line), TERM_YELLOW "◦" TERM_RESET " %s" TERM_DIM "%s" TERM_RESET, tool_name, context);
+        ui_tool_line(line);
     } else {
-        printf(TERM_RED "✗" TERM_RESET " %s" TERM_DIM "%s" TERM_RESET "\n", tool_name, context);
+        snprintf(line, sizeof(line), TERM_RED "✗" TERM_RESET " %s" TERM_DIM "%s" TERM_RESET, tool_name, context);
+        ui_tool_line(line);
         if (result && strlen(result) > 0) {
             char error_shown[70 * 4 + 1];
             ui_text_truncate(error_shown, sizeof(error_shown), result, 70, "...");
-            printf(TERM_RED "  └─ Error: %s" TERM_RESET "\n", error_shown);
+            snprintf(line, sizeof(line), TERM_RED "  └─ Error: %s" TERM_RESET, error_shown);
+            ui_tool_line(line);
         }
     }
-
-    fflush(stdout);
 }
 
 void display_system_info_group_start(void) {
@@ -777,86 +775,27 @@ void cleanup_output_formatter(void) {
     cleanup_model_registry_singleton();
 }
 
-void display_streaming_init(void) {
-    streaming_first_chunk = 1;
-    streaming_after_thinking = 0;
-    streaming_thinking_trailing_nl = 0;
-}
+/* The streaming display is a stream of UI events; spacing between what they
+ * produce is decided by the transcript, not here. */
+void display_streaming_init(void) {}
 
 void display_streaming_text(const char* text, size_t len) {
-    if (text == NULL || len == 0) {
+    if (text == NULL || len == 0 || g_json_output_mode) {
         return;
     }
-
-    if (g_json_output_mode) {
-        return;
-    }
-
-    if (streaming_first_chunk) {
-        streaming_first_chunk = 0;
-    }
-    if (streaming_after_thinking) {
-        /* Exactly one blank line between reasoning and the answer: drop the
-         * answer's leading newlines and top up what thinking ended with. */
-        while (len > 0 && (*text == '\n' || *text == '\r')) {
-            text++;
-            len--;
-        }
-        if (len == 0) {
-            return;
-        }
-        for (int i = streaming_thinking_trailing_nl; i < 2; i++) {
-            fputc('\n', stdout);
-        }
-        streaming_after_thinking = 0;
-    }
-    fwrite(text, 1, len, stdout);
-    fflush(stdout);
+    ui_text_delta(text, len);
 }
 
 void display_streaming_thinking(const char* text, size_t len) {
-    if (text == NULL || len == 0) {
+    if (text == NULL || len == 0 || g_json_output_mode) {
         return;
     }
-
-    if (g_json_output_mode) {
-        return;
-    }
-
-    if (streaming_first_chunk) {
-        fprintf(stdout, TERM_CLEAR_LINE);
-        streaming_first_chunk = 0;
-    }
-    printf(TERM_DIM TERM_GRAY);
-    fwrite(text, 1, len, stdout);
-    printf(TERM_RESET);
-    fflush(stdout);
-
-    streaming_after_thinking = 1;
-    size_t nl = 0;
-    while (nl < len && text[len - 1 - nl] == '\n') {
-        nl++;
-    }
-    /* A chunk with text resets the count; a newline-only chunk extends it */
-    streaming_thinking_trailing_nl = (nl == len) ? streaming_thinking_trailing_nl + (int)nl : (int)nl;
+    ui_thinking_delta(text, len);
 }
 
 void display_streaming_tool_start(const char* id, const char* tool_name) {
-    if (tool_name == NULL) {
-        return;
-    }
-
-    if (g_json_output_mode) {
-        return;
-    }
-
-    if (streaming_first_chunk) {
-        fprintf(stdout, TERM_CLEAR_LINE);
-        streaming_first_chunk = 0;
-    }
-    (void)id;        /* Terminal display doesn't need the call ID */
-    (void)tool_name; /* Tool info shown by log_tool_execution_improved instead */
-    fflush(stdout);
+    (void)id;        /* the running tool row comes from spinner_start() */
+    (void)tool_name;
 }
 
 void display_streaming_tool_delta(const char* id, const char* json_delta, size_t len) {
@@ -876,70 +815,46 @@ void display_streaming_complete(int input_tokens, int output_tokens) {
     if (g_json_output_mode) {
         return;
     }
-
-    printf("\n");
-
+    ui_round_end(input_tokens, output_tokens);
     status_line_update_tokens(input_tokens, output_tokens);
     if (output_tokens > 0) {
         status_line_set_last_response_tokens(output_tokens);
     }
-
-    fflush(stdout);
 }
 
 void display_streaming_error(const char* error) {
-    if (error == NULL) {
-        return;
+    if (error != NULL) {
+        ui_notice(UI_ERROR, "Error: %s", error);
     }
-    if (streaming_first_chunk) {
-        fprintf(stdout, TERM_CLEAR_LINE);
-        streaming_first_chunk = 0;
-    }
-    fprintf(stderr, "\n" TERM_RED "Error: %s" TERM_RESET "\n", error);
-    fflush(stderr);
 }
 
 void display_message_notification(int count) {
-    if (g_json_output_mode) {
+    if (g_json_output_mode || count <= 0) {
         return;
     }
-
-    if (count <= 0) {
-        return;
-    }
-
-    fprintf(stdout, "\n" TERM_CLEAR_LINE TERM_YELLOW TERM_SYM_ACTIVE " " TERM_RESET);
     if (count == 1) {
-        fprintf(stdout, TERM_YELLOW "1 new message" TERM_RESET "\n\n");
+        ui_notice(UI_WARN, TERM_SYM_ACTIVE " 1 new message");
     } else {
-        fprintf(stdout, TERM_YELLOW "%d new messages" TERM_RESET "\n\n", count);
+        ui_notice(UI_WARN, TERM_SYM_ACTIVE " %d new messages", count);
     }
-    fflush(stdout);
 }
 
-void display_message_notification_clear(void) {
-    if (g_json_output_mode) {
-        return;
-    }
-
-    fprintf(stdout, TERM_CLEAR_LINE);
-    fflush(stdout);
-}
+void display_message_notification_clear(void) {}
 
 #define AGENT_TASK_DISPLAY_MAX 60
 
 void display_agents_launched(int count, const char **tasks) {
     if (g_json_output_mode || count <= 0 || !tasks) return;
 
-    printf(TERM_CYAN TERM_SYM_ACTIVE TERM_RESET " %d agent%s launched\n",
-           count, count > 1 ? "s" : "");
-    for (int i = 0; i < count; i++) {
+    char lines[1024];
+    int pos = snprintf(lines, sizeof(lines), TERM_SYM_ACTIVE " %d agent%s launched", count, count > 1 ? "s" : "");
+    for (int i = 0; i < count && pos > 0 && (size_t)pos < sizeof(lines); i++) {
         const char *connector = (i == count - 1) ? TERM_TREE_LAST : TERM_TREE_BRANCH;
         char shown[AGENT_TASK_DISPLAY_MAX * 4 + 1];
         ui_text_truncate(shown, sizeof(shown), tasks[i] ? tasks[i] : "", AGENT_TASK_DISPLAY_MAX, "...");
-        printf(TERM_DIM "  %s " TERM_RESET "%s\n", connector, shown);
+        pos += snprintf(lines + pos, sizeof(lines) - (size_t)pos, "\n  %s %s", connector, shown);
     }
-    fflush(stdout);
+    ui_notice(UI_INFO, "%s", lines);
 }
 
 void display_agent_completed(const char *task, int elapsed_secs, bool success) {
@@ -947,26 +862,20 @@ void display_agent_completed(const char *task, int elapsed_secs, bool success) {
 
     char t[AGENT_TASK_DISPLAY_MAX * 4 + 1];
     ui_text_truncate(t, sizeof(t), task ? task : "unknown", AGENT_TASK_DISPLAY_MAX, "...");
-
     if (success) {
-        printf("\n" TERM_CYAN TERM_SYM_ACTIVE TERM_RESET " Agent \"%s\" completed (%ds)\n\n",
-               t, elapsed_secs);
+        ui_notice(UI_INFO, TERM_SYM_ACTIVE " Agent \"%s\" completed (%ds)", t, elapsed_secs);
     } else {
-        printf("\n" TERM_RED TERM_SYM_ACTIVE TERM_RESET " Agent \"%s\" failed (%ds)\n\n",
-               t, elapsed_secs);
+        ui_notice(UI_ERROR, TERM_SYM_ACTIVE " Agent \"%s\" failed (%ds)", t, elapsed_secs);
     }
-    fflush(stdout);
 }
 
+/* Outside JSON mode the turn's end reports the cancellation, once. */
 void display_cancellation_message(int tools_completed, int tools_total, bool json_mode) {
+    if (!json_mode) {
+        return;
+    }
     char message[128];
     snprintf(message, sizeof(message), "Operation cancelled (%d/%d tools completed)",
              tools_completed, tools_total);
-
-    if (json_mode) {
-        json_output_system("cancelled", message);
-    } else {
-        printf(TERM_YELLOW TERM_SYM_INFO " %s" TERM_RESET "\n\n", message);
-        fflush(stdout);
-    }
+    json_output_system("cancelled", message);
 }

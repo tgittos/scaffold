@@ -92,12 +92,19 @@ struct Reducer {
             args = it->args;
             s.tools.erase(it);
         }
-        const std::string line = tool_line(e, args);
+        add_tool_line(tool_line(e, args));
+    }
+    void operator()(ev::ToolStop& e) {
+        std::erase_if(s.tools, [&](const ToolActivity& t) { return t.id == e.id; });
+    }
+    void operator()(ev::ToolLine& e) { add_tool_line(std::move(e.text)); }
+    void add_tool_line(std::string line) {
+        while (!line.empty() && line.back() == '\n') line.pop_back();
         if (!s.transcript.empty() && s.transcript.size() > s.turn_first_item &&
             s.transcript.back().kind == ItemKind::ToolGroup) {
             s.transcript.back().text += "\n" + line;
         } else {
-            append_text(s, ItemKind::ToolGroup, line);
+            append_text(s, ItemKind::ToolGroup, std::move(line));
         }
     }
     void operator()(ev::TurnEnd& e) {
