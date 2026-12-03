@@ -4,6 +4,8 @@
 #include "agent/session.h"
 #include "services/services.h"
 #include "util/app_home.h"
+#include "ui/tui/app/ui.h"
+#include "tools/memory_tool.h"
 #include "../test/test_fs_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -244,6 +246,69 @@ void test_metadata_store_update(void) {
     metadata_store_free_chunk(updated);
 }
 
+static char *run_memory_command(const char *args) {
+    char path[] = "/tmp/test_memory_out_XXXXXX";
+    int fd = mkstemp(path);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    process_memory_command(args, &g_session);
+    ui_shutdown();
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+    FILE *f = fopen(path, "r");
+    static char buf[8192];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+    unlink(path);
+    return buf;
+}
+
+static void save_fixture_chunk(void) {
+    ChunkMetadata chunk = {
+        .chunk_id = 4242,
+        .content = "Paris is the capital of France",
+        .index_name = (char *)memory_tool_project_index(),
+        .type = "fact",
+        .source = "unit_test",
+        .importance = "high",
+        .timestamp = 0,
+    };
+    TEST_ASSERT_EQUAL(0, metadata_store_save(test_store, &chunk));
+}
+
+/* /memory list and /memory search show the same fields as before, as a table. */
+void test_memory_list_and_search_render_table(void) {
+    setenv("TZ", "UTC", 1);
+    tzset();
+    Services *saved_services = g_session.services;
+    Services *svc = services_create_empty();
+    svc->metadata_store = test_store;
+    g_session.services = svc;
+    save_fixture_chunk();
+    const char *queries[] = {"list", "search Paris"};
+    for (int i = 0; i < 2; i++) {
+        const char *out = run_memory_command(queries[i]);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, "│ ID"), out);
+        TEST_ASSERT_NOT_NULL(strstr(out, "Details"));
+        TEST_ASSERT_NOT_NULL(strstr(out, "Content"));
+        TEST_ASSERT_NOT_NULL(strstr(out, "4242"));
+        TEST_ASSERT_NOT_NULL(strstr(out, "fact"));
+        TEST_ASSERT_NOT_NULL(strstr(out, "high"));
+        TEST_ASSERT_NOT_NULL(strstr(out, "unit_test"));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, "Paris is the capital of France"), out);
+        TEST_ASSERT_NOT_NULL(strstr(out, "1970-01-01"));
+        TEST_ASSERT_NULL(strchr(out, '\x1b'));
+    }
+    svc->metadata_store = NULL;
+    g_session.services = saved_services;
+    services_destroy(svc);
+}
+
 void test_memory_command_parsing(void) {
     int result = process_memory_command("help", &g_session);
     TEST_ASSERT_EQUAL(0, result);
@@ -291,6 +356,7 @@ int main(void) {
     g_session.services = svc;
 
     RUN_TEST(test_memory_command_parsing);
+    RUN_TEST(test_memory_list_and_search_render_table);
     RUN_TEST(test_memory_show_invalid_chunk_id);
     RUN_TEST(test_memory_edit_invalid_chunk_id);
 

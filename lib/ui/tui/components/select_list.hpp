@@ -51,6 +51,7 @@ struct SelectListProps {
     bool multi = false;
     bool filter = false;
     int max_visible = 10;
+    std::string initial;  // value of the item highlighted when the list opens
     FocusId focus_id = "select";
     Callback<void(std::vector<std::string>)> on_select;
     Callback<void()> on_cancel;

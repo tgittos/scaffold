@@ -88,10 +88,33 @@ static void switch_model(const char *name, AgentSession *session) {
     }
 }
 
+static void choose_model(const char *value, void *ctx) { switch_model(value, ctx); }
+
+/* The configured tiers as a list to pick from, the active one marked. */
+static int open_model_choice(AgentSession *session) {
+    static const char *tiers[] = {"simple", "standard", "high"};
+    const char *current = session->session_data.config.model;
+    char labels[3][256];
+    UiChoice choices[3];
+    int n = 0;
+    for (int i = 0; i < 3; i++) {
+        char key[32];
+        snprintf(key, sizeof(key), "model_%s", tiers[i]);
+        const char *model = config_get_string(key);
+        if (!model) continue;
+        snprintf(labels[n], sizeof(labels[n]), "%-8s  %s%s", tiers[i], model,
+                 current && strcmp(current, model) == 0 ? " (active)" : "");
+        choices[n] = (UiChoice){labels[n], tiers[i]};
+        n++;
+    }
+    return ui_choose("Model", choices, n, find_tier_for_model(current ? current : ""), choose_model, session);
+}
+
 int process_model_command(const char *args, AgentSession *session) {
     if (!args || !session) return -1;
 
     if (*args == '\0') {
+        if (open_model_choice(session) == 0) return 0;
         ui_printf(UI_OUT, "Usage: /model [list|<name>]\n");
         return 0;
     }

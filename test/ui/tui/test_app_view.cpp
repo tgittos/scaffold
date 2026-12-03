@@ -2,6 +2,7 @@
 #include "ui/tui/app/view.hpp"
 #include "replay.hpp"
 #include "ui/tui/components/text_input.hpp"
+#include "ui/tui/components/select_list.hpp"
 #include "ui/tui/testing.hpp"
 #include "ui/tui/text/text.hpp"
 
@@ -156,6 +157,52 @@ static void test_long_text_item_renders_linearly(void) {
     TEST_ASSERT_LESS_THAN(800, ms);
 }
 
+static void test_table_item_snapshot(void) {
+    AppState s;
+    s.transcript.push_back({.kind = ItemKind::Table,
+                            .table = TableProps{.columns = {{.header = "ID"}, {.header = "Name"}},
+                                                .rows = {{"1", "alpha"}, {"2", "beta"}}}});
+    const std::vector<std::string> l = lines(view(s, 80));
+    const std::vector<std::string> want = {"┌────┬───────┐", "│ ID │ Name  │", "├────┼───────┤",
+                                           "│ 1  │ alpha │", "│ 2  │ beta  │", "└────┴───────┘"};
+    TEST_ASSERT_TRUE(l.size() > want.size());
+    for (size_t i = 0; i < want.size(); i++) TEST_ASSERT_EQUAL_STRING(want[i].c_str(), l[i].c_str());
+}
+
+static AppState with_choice(void) {
+    AppState s;
+    reduce(s, ev::OpenChoice{{"Model", {{"simple: gpt-a (active)", "simple", ""}, {"high: gpt-b", "high", ""}}}}, 0);
+    return s;
+}
+
+static void test_choice_replaces_prompt(void) {
+    const std::string got = view(with_choice(), 60, 10);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(got.c_str(), "Model"), got.c_str());
+    TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "simple: gpt-a (active)"));
+    TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "high: gpt-b"));
+    TEST_ASSERT_NULL_MESSAGE(strstr(got.c_str(), "> "), got.c_str());
+}
+
+static void test_choice_picks_and_cancels(void) {
+    test::Replay r(Text({}, ""), {60, 10});
+    Store<AppState> store(r.root().scheduler(), with_choice());
+    register_text_input_bindings(r.root().keymap());
+    register_select_bindings(r.root().keymap());
+    std::string picked;
+    int cancelled = 0;
+    r.render(create(App, AppProps{.store = &store,
+                                  .on_choose = [&](std::string v) { picked = v; },
+                                  .on_choose_cancel = [&] { cancelled++; }}));
+    r.keys("\x1b[B\r");
+    TEST_ASSERT_EQUAL_STRING("high", picked.c_str());
+    r.keys("\x1b");
+    r.advance(500);
+    TEST_ASSERT_EQUAL(1, cancelled);
+    store.dispatch([](AppState& s) { reduce(s, ev::CloseChoice{}, 0); });
+    r.advance(0);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.screen().c_str(), ">"), r.screen().c_str());
+}
+
 static void test_thinking_is_dim(void) {
     test::Replay r(Text({}, ""), {60, 10});
     Store<AppState> store(r.root().scheduler(), with_status());
@@ -180,6 +227,9 @@ static void test_thinking_is_dim(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_thinking_is_dim);
+    RUN_TEST(test_choice_replaces_prompt);
+    RUN_TEST(test_choice_picks_and_cancels);
+    RUN_TEST(test_table_item_snapshot);
     RUN_TEST(test_footer_text);
     RUN_TEST(test_idle_prompt_and_footer);
     RUN_TEST(test_streaming_tail);

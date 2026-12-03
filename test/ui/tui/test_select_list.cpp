@@ -46,6 +46,11 @@ static void test_model_multi_toggle(void) {
     test::Replay r(SelectList(__VA_ARGS__), {30, 12});     \
     register_select_bindings(r.root().keymap())
 
+static void test_initial_highlight(void) {
+    MAKE({.items = fruit(), .initial = "banana"});
+    TEST_ASSERT_EQUAL_STRING("  apple\n❯ banana\n  cherry", r.screen().c_str());
+}
+
 static void test_choose_and_cancel(void) {
     std::vector<std::string> got;
     int cancels = 0;
@@ -113,6 +118,7 @@ int main(void) {
     RUN_TEST(test_model_move_and_filter);
     RUN_TEST(test_model_multi_toggle);
     RUN_TEST(test_choose_and_cancel);
+    RUN_TEST(test_initial_highlight);
     RUN_TEST(test_windowing);
     RUN_TEST(test_filter_no_matches);
     RUN_TEST(test_multi_marks);

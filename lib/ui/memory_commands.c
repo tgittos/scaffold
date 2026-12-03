@@ -37,35 +37,43 @@ static char* format_timestamp(time_t timestamp) {
     return buffer;
 }
 
-static void print_chunk_summary(const ChunkMetadata* chunk) {
-    if (chunk == NULL) return;
+/* One row per chunk: the ID, a Details cell with the type, importance,
+ * timestamp and source on their own lines, and the content. Few columns
+ * leave the content most of the width. */
+static void print_chunk_table(ChunkMetadata** chunks, size_t count) {
+    static const char* headers[] = {"ID", "Details", "Content"};
+    enum { COLS = 3, DETAILS_LEN = 512, CONTENT_LEN = 100 * 4 + 1 };
+    const char** cells = calloc(count * COLS, sizeof(*cells));
+    char (*ids)[24] = calloc(count, sizeof(*ids));
+    char (*details)[DETAILS_LEN] = calloc(count, sizeof(*details));
+    char (*contents)[CONTENT_LEN] = calloc(count, sizeof(*contents));
+    if (!cells || !ids || !details || !contents) {
+        ui_printf(UI_OUT, "❌ Memory allocation failed\n");
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            const ChunkMetadata* c = chunks[i];
+            snprintf(ids[i], sizeof(ids[i]), "%zu", c->chunk_id);
 
-    char* timestamp = format_timestamp(chunk->timestamp);
+            const char* imp = c->importance;
+            const int shown = imp && strcmp(imp, "normal") != 0;
+            const int urgent = shown && (strcmp(imp, "high") == 0 || strcmp(imp, "critical") == 0);
+            char when[32] = "";
+            struct tm tm_info;
+            if (localtime_r(&c->timestamp, &tm_info)) strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm_info);
+            snprintf(details[i], sizeof(details[i]), "%s%s%s%s%s\n%s%s%s", c->type ? c->type : "general",
+                     shown ? " " : "", urgent ? TERM_RED : "", shown ? imp : "", urgent ? TERM_RESET : "", when,
+                     c->source ? "\n" : "", c->source ? c->source : "");
 
-    ui_printf(UI_OUT, TERM_BOLD "Chunk #%zu" TERM_RESET, chunk->chunk_id);
-    if (chunk->type) ui_printf(UI_OUT, " [" TERM_CYAN "%s" TERM_RESET "]", chunk->type);
-    if (chunk->importance && strcmp(chunk->importance, "normal") != 0) {
-        if (strcmp(chunk->importance, "high") == 0 || strcmp(chunk->importance, "critical") == 0) {
-            ui_printf(UI_OUT, " " TERM_RED "%s" TERM_RESET, chunk->importance);
-        } else {
-            ui_printf(UI_OUT, " [%s]", chunk->importance);
+            if (c->content) ui_text_truncate(contents[i], sizeof(contents[i]), c->content, 100, "...");
+            const char* row[COLS] = {ids[i], details[i], contents[i]};
+            memcpy(&cells[i * COLS], row, sizeof(row));
         }
+        ui_table(headers, COLS, cells, (int)count);
     }
-    ui_printf(UI_OUT, "\n");
-
-    if (timestamp) {
-        ui_printf(UI_OUT, "   %s", timestamp);
-        free(timestamp);
-    }
-    if (chunk->source) ui_printf(UI_OUT, " | %s", chunk->source);
-    ui_printf(UI_OUT, "\n");
-
-    if (chunk->content) {
-        char shown[100 * 4 + 1];
-        ui_text_truncate(shown, sizeof(shown), chunk->content, 100, "...");
-        ui_printf(UI_OUT, "   %s\n", shown);
-    }
-    ui_printf(UI_OUT, "\n");
+    free(cells);
+    free(ids);
+    free(details);
+    free(contents);
 }
 
 static void print_chunk_details(const ChunkMetadata* chunk) {
@@ -123,11 +131,7 @@ static int cmd_list(const char* args, Services* svc) {
     }
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Memories in '%s' (%zu total)" TERM_RESET "\n", index_name, count);
-    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n\n");
-
-    for (size_t i = 0; i < count; i++) {
-        print_chunk_summary(chunks[i]);
-    }
+    print_chunk_table(chunks, count);
 
     metadata_store_free_chunks(chunks, count);
     return 0;
@@ -156,11 +160,7 @@ static int cmd_search(const char* args, Services* svc) {
     }
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Search Results for '%s' (%zu matches)" TERM_RESET "\n", args, count);
-    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n\n");
-
-    for (size_t i = 0; i < count; i++) {
-        print_chunk_summary(chunks[i]);
-    }
+    print_chunk_table(chunks, count);
 
     metadata_store_free_chunks(chunks, count);
     return 0;

@@ -4,6 +4,9 @@
 #include "services/services.h"
 #include "db/task_store.h"
 #include "util/app_home.h"
+#include "tools/todo_tool.h"
+#include "ui/tui/app/ui.h"
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -66,6 +69,53 @@ void test_task_list_with_tasks(void) {
 
     int result = process_task_command("", &g_session);
     TEST_ASSERT_EQUAL_INT(0, result);
+}
+
+static const char *run_capture(const char *args) {
+    char path[] = "/tmp/test_task_out_XXXXXX";
+    int fd = mkstemp(path);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    process_task_command(args, &g_session);
+    ui_shutdown();
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+    static char buf[8192];
+    FILE *f = fopen(path, "r");
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+    unlink(path);
+    return buf;
+}
+
+/* /tasks and /tasks ready show the fields the list lines did, as a table. */
+void test_task_tables(void) {
+    char id1[40], id2[40];
+    task_store_create_task(store(), todo_session_key(), "Buy groceries", TASK_PRIORITY_HIGH, NULL, id1);
+    task_store_create_task(store(), todo_session_key(), "Write tests", TASK_PRIORITY_LOW, NULL, id2);
+    char short1[9];
+    snprintf(short1, sizeof(short1), "%.8s", id1);
+
+    const char *out = run_capture("");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, "│ ID"), out);
+    TEST_ASSERT_NOT_NULL(strstr(out, "Status"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "Priority"));
+    TEST_ASSERT_NOT_NULL(strstr(out, short1));
+    TEST_ASSERT_NOT_NULL(strstr(out, "pending"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "high"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "Buy groceries"));
+    TEST_ASSERT_NULL(strchr(out, '\x1b'));
+
+    out = run_capture("ready");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, "│ ID"), out);
+    TEST_ASSERT_NOT_NULL(strstr(out, short1));
+    TEST_ASSERT_NOT_NULL(strstr(out, "low"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "Write tests"));
 }
 
 void test_task_ready(void) {
@@ -131,6 +181,7 @@ int main(void) {
     RUN_TEST(test_task_list_empty);
     RUN_TEST(test_task_list_explicit);
     RUN_TEST(test_task_list_with_tasks);
+    RUN_TEST(test_task_tables);
     RUN_TEST(test_task_ready);
     RUN_TEST(test_task_show_by_prefix);
     RUN_TEST(test_task_show_not_found);

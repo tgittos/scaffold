@@ -8,12 +8,14 @@
 #include <vector>
 
 #include "../components/markdown_parse.hpp"
+#include "../components/select_list.hpp"
+#include "../components/table.hpp"
 
 namespace tui::app {
 
 enum class TurnKind { User, Continue, Unsaved };
 enum class Level { Info, Warn, Error };
-enum class ItemKind { UserMessage, Thinking, Answer, ToolGroup, Notice, Error, CommandOutput };
+enum class ItemKind { UserMessage, Thinking, Answer, ToolGroup, Notice, Error, CommandOutput, Table };
 
 /* A committed piece of the transcript. Answer and Thinking carry blocks;
  * the rest carry text, one or more lines without a trailing newline. */
@@ -23,6 +25,7 @@ struct TranscriptItem {
     std::string text;
     Level level = Level::Info;
     bool err = false;  // belongs on stderr
+    std::optional<TableProps> table;  // ItemKind::Table
 };
 
 struct ToolActivity {
@@ -42,6 +45,14 @@ struct Status {
     bool context_known = false;
 };
 
+/* A list of options shown in place of the prompt until one is picked. */
+struct Choice {
+    std::string title;
+    std::vector<SelectItem> items;
+    std::string initial;  // value highlighted when it opens
+    bool operator==(const Choice&) const = default;
+};
+
 struct AppState {
     std::vector<TranscriptItem> transcript;
     MarkdownStream answer;
@@ -51,6 +62,7 @@ struct AppState {
     std::vector<std::string> queued;
     Status status;
     std::optional<std::string> open_view;
+    std::optional<Choice> choice;
     bool busy = false;
     size_t turn_first_item = 0;  // transcript index where the current turn's items begin
     uint64_t revision = 0;       // bumped by every reduce(); views subscribe to it
@@ -77,10 +89,13 @@ struct StatusPatch {
 struct Print { bool is_err = false; std::string text; };  // one or more complete lines
 struct Queued { std::vector<std::string> pending; };
 struct OpenView { std::string name; std::string args; };
+struct Table { TableProps table; };
+struct OpenChoice { Choice choice; };
+struct CloseChoice {};
 }  // namespace ev
 
 using Event = std::variant<ev::TurnStart, ev::TextDelta, ev::ThinkingDelta, ev::RoundEnd, ev::ToolStart, ev::ToolProgress,
-                           ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::OpenView>;
+                           ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::OpenView, ev::Table, ev::OpenChoice, ev::CloseChoice>;
 
 void reduce(AppState& s, Event e, int64_t now_ms);
 

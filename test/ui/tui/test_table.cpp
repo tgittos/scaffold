@@ -100,8 +100,14 @@ static void test_nested_table_uses_parent_width(void) {
     TEST_ASSERT_NULL(strstr(got.c_str(), "…"));
 }
 
+static void test_multiline_cell_natural_width(void) {
+    const std::string got = render_to_string(Table({.columns = {{.header = "a"}}, .rows = {{"xx\nyyy"}}}), 20);
+    TEST_ASSERT_EQUAL_STRING("┌─────┐\n│ a   │\n├─────┤\n│ xx  │\n│ yyy │\n└─────┘", got.c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_multiline_cell_natural_width);
     RUN_TEST(test_single_border_snapshot);
     RUN_TEST(test_header_bold);
     RUN_TEST(test_right_align);

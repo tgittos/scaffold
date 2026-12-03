@@ -243,6 +243,42 @@ static void test_slash_command_output_above_prompt(void) {
     t.assert_prompt_and_footer_at_bottom();
 }
 
+/* A bare /mode opens a list in place of the prompt; picking switches mode
+ * and brings the prompt back. */
+static void test_mode_choice(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/mode\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(active)"), t.screen().c_str());
+    t.type("\x1b[B\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Switched to plan"), t.screen().c_str());
+    t.pump(300);
+    t.assert_prompt_and_footer_at_bottom();
+}
+
+/* The list opens on the active mode, and Esc or Ctrl-C closes it and gives
+ * the prompt back. */
+static void test_mode_choice_keeps_and_closes(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/mode\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(active)"), t.screen().c_str());
+    t.type("\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Switched to default"), t.screen().c_str());
+    t.type("/mode\r");
+    TEST_ASSERT_TRUE(t.wait_for("(active)"));
+    t.type("\x1b");
+    t.pump(600);
+    t.type("hello");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> hello"), t.screen().c_str());
+    t.type("\x15/mode\r");
+    t.pump(300);
+    t.type("\x03");
+    t.pump(300);
+    t.type("again");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> again"), t.screen().c_str());
+}
+
 static void test_cancel_recap(void) {
     Tty& t = open_tty(800);
     TEST_ASSERT_TRUE(t.wait_for(">"));
@@ -344,6 +380,8 @@ int main(void) {
     RUN_TEST(test_tool_then_reply);
     RUN_TEST(test_cancel_mid_follow_up_round);
     RUN_TEST(test_slash_command_output_above_prompt);
+    RUN_TEST(test_mode_choice);
+    RUN_TEST(test_mode_choice_keeps_and_closes);
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);

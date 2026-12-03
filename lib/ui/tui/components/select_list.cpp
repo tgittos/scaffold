@@ -88,6 +88,13 @@ Element select_render(const SelectListProps& p, Hooks& h) {
     } else if (m.items() != p.items) {
         m.set_items(p.items);
     }
+    bool& placed = h.use_ref(false);
+    if (!placed && !m.items().empty()) {
+        for (size_t i = 0; i < m.items().size(); i++) {
+            if (!p.initial.empty() && m.items()[i].value == p.initial) m.move(static_cast<int>(i));
+        }
+        placed = true;
+    }
     auto [version, set_version] = h.use_state_fn(0);
     auto bump = [set_version = set_version] { set_version([](const int& v) { return v + 1; }); };
     h.use_focus({.id = p.focus_id, .auto_focus = true});

@@ -44,6 +44,13 @@ void PlainSink::write(const AppState& s) {
         if (has_blocks(it.kind)) {
             if (written_ == 0) last_block_.reset();
             for (; written_ < it.blocks.size(); written_++) block(it.blocks[written_]);
+        } else if (it.kind == ItemKind::Table) {
+            if (written_ == 0) {
+                separate(out_, 1);
+                fputs(render_to_string(Table(*it.table), width_).c_str(), out_);
+                fputc('\n', out_);
+                written_ = 1;
+            }
         } else if (it.kind != ItemKind::UserMessage && written_ <= it.text.size()) {
             /* written_ is the bytes written plus one, so an empty item still
              * writes its blank line; an extension starts after its "\n". */

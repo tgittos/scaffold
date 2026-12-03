@@ -291,8 +291,33 @@ static void test_buffered_response_renders_markdown(void) {
     TEST_ASSERT_EQUAL_STRING("considering\n\nSome bold text\n", out);
 }
 
+static void ignore_choice(const char *value, void *ctx) {
+    (void)value;
+    (void)ctx;
+}
+
+static void test_choose_needs_terminal(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    const UiChoice choices[] = {{"a", "a"}};
+    TEST_ASSERT_EQUAL(-1, ui_choose("Pick", choices, 1, "a", ignore_choice, NULL));
+}
+
+static void test_table_plain(void) {
+    ui_init(UI_SINK_PLAIN, 0, 0);
+    const char *headers[] = {"ID", "Name"};
+    const char *cells[] = {"1", "alpha", "2", "beta"};
+    ui_table(headers, 2, cells, 2);
+    ui_flush();
+    fflush(stdout);
+    char out[1024];
+    read_file(out_path, out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("┌────┬───────┐\n│ ID │ Name  │\n├────┼───────┤\n│ 1  │ alpha │\n│ 2  │ beta  │\n└────┴───────┘\n", out);
+}
+
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_table_plain);
+    RUN_TEST(test_choose_needs_terminal);
     RUN_TEST(test_display_thinking_then_answer);
     RUN_TEST(test_display_answer_tool_answer);
     RUN_TEST(test_display_notification_mid_stream);

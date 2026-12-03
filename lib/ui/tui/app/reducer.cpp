@@ -144,6 +144,9 @@ struct Reducer {
     }
     void operator()(ev::Queued& e) { s.queued = std::move(e.pending); }
     void operator()(ev::OpenView& e) { s.open_view = std::move(e.name); }
+    void operator()(ev::Table& e) { s.transcript.push_back({.kind = ItemKind::Table, .table = std::move(e.table)}); }
+    void operator()(ev::OpenChoice& e) { s.choice = std::move(e.choice); }
+    void operator()(ev::CloseChoice&) { s.choice.reset(); }
 };
 
 }  // namespace

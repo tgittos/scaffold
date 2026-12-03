@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <atomic>
 #include <mutex>
@@ -22,8 +23,11 @@ extern "C" {
 }
 #include "../components/history.hpp"
 #include "../components/line_editor.hpp"
+#include "../components/select_list.hpp"
+#include "../components/table.hpp"
 #include "../core/root.hpp"
 #include "../term/raw_mode.hpp"
+#include "../testing.hpp"
 #include "capture.hpp"
 #include "config_bridge.hpp"
 #include "sinks.hpp"
@@ -47,6 +51,7 @@ struct Tty {
     void (*on_eof)(void) = nullptr;
     std::thread pump_thread;
     std::atomic<bool> stop{false};
+    std::function<void(std::string)> choose;  // the open Choice's callback
 
     ~Tty() {
         root.reset();
@@ -176,6 +181,16 @@ bool wants_tty(UiSinkKind kind) {
     return term != nullptr && *term != '\0' && strcmp(term, "dumb") != 0;
 }
 
+/* Runs on the UI thread: close the open list, then hand the value over. */
+void close_choice(bool picked, const std::string& value) {
+    Tty* tty = ui().tty.get();
+    if (!tty || !tty->choose) return;
+    std::function<void(std::string)> cb = std::move(tty->choose);
+    tty->choose = nullptr;
+    dispatch(ev::CloseChoice{});
+    if (picked) cb(value);
+}
+
 std::unique_ptr<Tty> open_tty() {
     auto t = std::make_unique<Tty>();
     const char* color = config_get_string("color");
@@ -189,6 +204,7 @@ std::unique_ptr<Tty> open_tty() {
     t->root = std::make_unique<tui::Root>(*t->backend, std::move(options));
     t->store = std::make_unique<tui::Store<AppState>>(t->root->scheduler(), AppState{});
     tui::register_text_input_bindings(t->root->keymap());
+    tui::register_select_bindings(t->root->keymap());
     if (const char* keys = config_get_json("keybindings")) tui::app::apply_keybindings(t->root->keymap(), keys);
     /* Submitted lines go to the REPL as malloc'd strings it frees. */
     auto on_submit = [](std::string line) {
@@ -199,8 +215,14 @@ std::unique_ptr<Tty> open_tty() {
         Tty* tty = ui().tty.get();
         if (tty && tty->on_eof) tty->on_eof();
     };
+    auto on_choose = [](std::string value) { close_choice(true, value); };
+    auto on_choose_cancel = [] { close_choice(false, {}); };
     interrupt_set_winch_handler(ui_resize_pending);
-    t->root->render(tui::create(App, AppProps{.store = t->store.get(), .on_submit = on_submit, .on_eof = on_eof}));
+    t->root->render(tui::create(App, AppProps{.store = t->store.get(),
+                                                          .on_submit = on_submit,
+                                                          .on_eof = on_eof,
+                                                          .on_choose = on_choose,
+                                                          .on_choose_cancel = on_choose_cancel}));
     return t;
 }
 
@@ -440,6 +462,41 @@ void ui_flush(void) {
 
 void ui_tool_stop(const char* id) { dispatch(ev::ToolStop{str(id)}); }
 
+void ui_table(const char* const* headers, int ncols, const char* const* cells, int nrows) {
+    if (!headers || ncols <= 0 || (nrows > 0 && !cells)) return;
+    try {
+        tui::TableProps p;
+        for (int c = 0; c < ncols; c++) p.columns.push_back({.header = str(headers[c])});
+        for (int r = 0; r < nrows; r++) {
+            std::vector<std::string> row;
+            for (int c = 0; c < ncols; c++) row.push_back(str(cells[r * ncols + c]));
+            p.rows.push_back(std::move(row));
+        }
+        const std::string text = tui::render_to_string(tui::Table(p), terminal_width()) + "\n";
+        dispatch(ev::Table{std::move(p)}, text.c_str(), stdout);
+    } catch (...) {
+    }
+}
+
+int ui_choose(const char* title, const UiChoice* choices, int count, const char* initial,
+              void (*on_choose)(const char*, void*), void* ctx) {
+    if (!choices || count <= 0 || !on_choose) return -1;
+    try {
+        Ui& u = ui();
+        Choice c{str(title), {}, str(initial)};
+        for (int i = 0; i < count; i++) c.items.push_back({str(choices[i].label), str(choices[i].value), ""});
+        {
+            std::lock_guard<std::mutex> lock(u.mu);
+            if (!u.active || !u.tty) return -1;
+            u.tty->choose = [on_choose, ctx](std::string v) { on_choose(v.c_str(), ctx); };
+        }
+        dispatch(ev::OpenChoice{std::move(c)});
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 void ui_tool_line(const char* line) {
     if (line) dispatch(ev::ToolLine{line}, (std::string(line) + "\n").c_str(), stdout);
 }
@@ -496,6 +553,11 @@ void ui_set_line_handler(void (*on_line)(char* line), void (*on_eof)(void)) {
 void ui_input_clear(void) {
     Tty* t = ui().tty.get();
     if (!t) return;
+    if (t->choose) {
+        close_choice(false, {});
+        pump_tty(*t);
+        return;
+    }
     t->root->feed_input("\x01\x0b");
     pump_tty(*t);
 }

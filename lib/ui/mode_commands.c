@@ -37,10 +37,25 @@ static void switch_mode(const char *name, AgentSession *session) {
            prompt_mode_name(new_mode), prompt_mode_description(new_mode));
 }
 
+static void choose_mode(const char *value, void *ctx) { switch_mode(value, ctx); }
+
+/* Every mode as a list to pick from, the active one marked. */
+static int open_mode_choice(AgentSession *session) {
+    char labels[PROMPT_MODE_COUNT][256];
+    UiChoice choices[PROMPT_MODE_COUNT];
+    for (int i = 0; i < PROMPT_MODE_COUNT; i++) {
+        snprintf(labels[i], sizeof(labels[i]), "%-10s %s%s", prompt_mode_name((PromptMode)i),
+                 prompt_mode_description((PromptMode)i), session->current_mode == (PromptMode)i ? " (active)" : "");
+        choices[i] = (UiChoice){labels[i], prompt_mode_name((PromptMode)i)};
+    }
+    return ui_choose("Mode", choices, PROMPT_MODE_COUNT, prompt_mode_name(session->current_mode), choose_mode, session);
+}
+
 int process_mode_command(const char *args, AgentSession *session) {
     if (args == NULL || session == NULL) return -1;
 
     if (*args == '\0') {
+        if (open_mode_choice(session) == 0) return 0;
         show_current_mode(session);
         return 0;
     }

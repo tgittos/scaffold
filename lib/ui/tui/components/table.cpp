@@ -150,7 +150,15 @@ std::vector<int> table_column_widths(const TableProps& p, int available) {
         LayoutNode& node = cols[static_cast<size_t>(c)];
         auto measure = [&](const std::string& s) {
             mins[static_cast<size_t>(c)] = std::max(mins[static_cast<size_t>(c)], min_content(s, col.wrap));
-            return cell_width(expand_tabs(s));
+            int widest = 0;
+            const std::string text = expand_tabs(s);
+            for (size_t start = 0; start <= text.size();) {
+                size_t end = text.find('\n', start);
+                if (end == std::string::npos) end = text.size();
+                widest = std::max(widest, cell_width(std::string_view(text).substr(start, end - start)));
+                start = end + 1;
+            }
+            return widest;
         };
         int natural = p.header ? measure(col.header) : 0;
         for (const auto& r : p.rows) {

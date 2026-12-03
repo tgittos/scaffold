@@ -7,6 +7,7 @@
 #include "../tools/todo_tool.h"
 #include "tui/app/ui.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -28,6 +29,49 @@ static const char *priority_label(TaskPriority p) {
     }
 }
 
+enum { TASK_ID_LEN = 9, TASK_CELL_LEN = 64, TASK_CONTENT_LEN = 50 * 4 + 1 };
+
+/* Table rows for tasks, in display order; `with_status` adds the Status
+ * column. The ID, Status and Content cells carry the status colour. */
+static void print_task_table(Task **tasks, size_t count, const TaskStatus *order, int groups, int with_status) {
+    static const char *with[] = {"ID", "Status", "Priority", "Content"};
+    static const char *without[] = {"ID", "Priority", "Content"};
+    const int cols = with_status ? 4 : 3;
+    const char **cells = calloc(count * (size_t)cols, sizeof(*cells));
+    char (*ids)[TASK_CELL_LEN] = calloc(count, sizeof(*ids));
+    char (*statuses)[TASK_CELL_LEN] = calloc(count, sizeof(*statuses));
+    char (*contents)[TASK_CONTENT_LEN + TASK_CELL_LEN] = calloc(count, sizeof(*contents));
+    if (!cells || !ids || !statuses || !contents) {
+        ui_printf(UI_OUT, "  Memory allocation failed\n");
+    } else {
+        size_t row = 0;
+        for (int g = 0; g < groups; g++) {
+            for (size_t i = 0; i < count; i++) {
+                const Task *t = tasks[i];
+                if (order && t->status != order[g]) continue;
+                const char *color = status_color(t->status);
+                char trunc[TASK_CONTENT_LEN];
+                ui_text_truncate(trunc, sizeof(trunc), t->content ? t->content : "", 50, "...");
+                snprintf(ids[row], sizeof(ids[row]), "%s%.8s" TERM_RESET, color, t->id);
+                snprintf(statuses[row], sizeof(statuses[row]), "%s%s" TERM_RESET, color, task_status_to_string(t->status));
+                snprintf(contents[row], sizeof(contents[row]), "%s%s" TERM_RESET, with_status ? color : "", trunc);
+                const char **r = &cells[row * (size_t)cols];
+                int c = 0;
+                r[c++] = ids[row];
+                if (with_status) r[c++] = statuses[row];
+                r[c++] = priority_label(t->priority);
+                r[c++] = contents[row];
+                row++;
+            }
+        }
+        ui_table(with_status ? with : without, cols, cells, (int)row);
+    }
+    free(cells);
+    free(ids);
+    free(statuses);
+    free(contents);
+}
+
 static int cmd_tasks_list(AgentSession *session) {
     task_store_t *store = services_get_task_store(session->services);
     if (store == NULL) {
@@ -44,25 +88,10 @@ static int cmd_tasks_list(AgentSession *session) {
     }
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Tasks" TERM_RESET " (%zu)\n", count);
-    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
 
-    /* Display grouped by status: in_progress, pending, completed */
-    TaskStatus order[] = { TASK_STATUS_IN_PROGRESS, TASK_STATUS_PENDING, TASK_STATUS_COMPLETED };
-    for (int g = 0; g < 3; g++) {
-        for (size_t i = 0; i < count; i++) {
-            if (tasks[i]->status != order[g]) continue;
-
-            char trunc[50 * 4 + 1];
-            ui_text_truncate(trunc, sizeof(trunc), tasks[i]->content, 50, "...");
-
-            ui_printf(UI_OUT, "  %s%.8s" TERM_RESET "  %s%-12s" TERM_RESET "  [%s]  %s\n",
-                   status_color(tasks[i]->status), tasks[i]->id,
-                   status_color(tasks[i]->status), task_status_to_string(tasks[i]->status),
-                   priority_label(tasks[i]->priority),
-                   trunc);
-        }
-    }
-    ui_printf(UI_OUT, "\n");
+    /* Grouped by status: in_progress, pending, completed */
+    const TaskStatus order[] = { TASK_STATUS_IN_PROGRESS, TASK_STATUS_PENDING, TASK_STATUS_COMPLETED };
+    print_task_table(tasks, count, order, 3, 1);
 
     task_free_list(tasks, count);
     return 0;
@@ -84,15 +113,8 @@ static int cmd_tasks_ready(AgentSession *session) {
     }
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Ready Tasks" TERM_RESET " (%zu)\n", count);
-    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
 
-    for (size_t i = 0; i < count; i++) {
-        char trunc[50 * 4 + 1];
-        ui_text_truncate(trunc, sizeof(trunc), tasks[i]->content, 50, "...");
-        ui_printf(UI_OUT, "  %.8s  [%s]  %s\n",
-               tasks[i]->id, priority_label(tasks[i]->priority), trunc);
-    }
-    ui_printf(UI_OUT, "\n");
+    print_task_table(tasks, count, NULL, 1, 0);
 
     task_free_list(tasks, count);
     return 0;

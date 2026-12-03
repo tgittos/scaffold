@@ -7,6 +7,7 @@
 #include "../tools/subagent_tool.h"
 #include "tui/app/ui.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -80,21 +81,32 @@ static void print_supervisors(AgentSession *session) {
     }
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Supervisors" TERM_RESET " (%d)\n", sup_count);
-    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
 
-    for (size_t i = 0; i < count; i++) {
-        Goal *g = goals[i];
-        if (g->supervisor_pid <= 0) continue;
-
-        char elapsed[16];
-        format_elapsed_millis(g->supervisor_started_at, elapsed, sizeof(elapsed));
-
-        char name_trunc[30 * 4 + 1];
-        ui_text_truncate(name_trunc, sizeof(name_trunc), g->name, 30, "...");
-
-        ui_printf(UI_OUT, "  %.8s  " TERM_CYAN "pid %-6d" TERM_RESET "  %5s  %s\n",
-               g->id, g->supervisor_pid, elapsed, name_trunc);
+    static const char *headers[] = {"ID", "PID", "Elapsed", "Goal"};
+    enum { COLS = 4, CELL = 32, NAME = 30 * 4 + 1 };
+    const char **cells = calloc((size_t)sup_count * COLS, sizeof(*cells));
+    char (*text)[3][CELL] = calloc((size_t)sup_count, sizeof(*text));
+    char (*names)[NAME] = calloc((size_t)sup_count, sizeof(*names));
+    if (!cells || !text || !names) {
+        ui_printf(UI_OUT, "  Memory allocation failed\n");
+    } else {
+        int row = 0;
+        for (size_t i = 0; i < count && row < sup_count; i++) {
+            Goal *g = goals[i];
+            if (g->supervisor_pid <= 0) continue;
+            snprintf(text[row][0], CELL, "%.8s", g->id);
+            snprintf(text[row][1], CELL, TERM_CYAN "%d" TERM_RESET, g->supervisor_pid);
+            format_elapsed_millis(g->supervisor_started_at, text[row][2], CELL);
+            ui_text_truncate(names[row], NAME, g->name, 30, "...");
+            const char *r[COLS] = {text[row][0], text[row][1], text[row][2], names[row]};
+            memcpy(&cells[row * COLS], r, sizeof(r));
+            row++;
+        }
+        ui_table(headers, COLS, cells, row);
     }
+    free(cells);
+    free(text);
+    free(names);
 
     goal_free_list(goals, count);
 }
@@ -126,27 +138,35 @@ static int cmd_agents_list(AgentSession *session) {
     ui_printf(UI_OUT, "  " TERM_CYAN "%d running" TERM_RESET, running);
     if (completed > 0) ui_printf(UI_OUT, "  " TERM_GREEN "%d done" TERM_RESET, completed);
     if (failed > 0)    ui_printf(UI_OUT, "  " TERM_RED "%d failed" TERM_RESET, failed);
-    ui_printf(UI_OUT, "\n" TERM_SEP_LIGHT_40 "\n");
-
-    for (size_t i = 0; i < count; i++) {
-        Subagent *sub = &mgr->subagents.data[i];
-        const char *status_str = subagent_status_to_string(sub->status);
-        char elapsed[16];
-        format_elapsed(sub->start_time, elapsed, sizeof(elapsed));
-
-        char task_trunc[45 * 4 + 1];
-        if (sub->task) {
-            ui_text_truncate(task_trunc, sizeof(task_trunc), sub->task, 45, "...");
-        } else {
-            snprintf(task_trunc, sizeof(task_trunc), "(no task)");
-        }
-
-        ui_printf(UI_OUT, "  %.8s  %s%-10s" TERM_RESET "  %5s  %s\n",
-               sub->id,
-               agent_status_color(sub->status), status_str,
-               elapsed, task_trunc);
-    }
     ui_printf(UI_OUT, "\n");
+
+    static const char *headers[] = {"ID", "Status", "Elapsed", "Task"};
+    enum { COLS = 4, CELL = 32, TASK = 45 * 4 + 1 };
+    const char **cells = calloc(count * COLS, sizeof(*cells));
+    char (*text)[3][CELL] = calloc(count, sizeof(*text));
+    char (*tasks)[TASK] = calloc(count, sizeof(*tasks));
+    if (!cells || !text || !tasks) {
+        ui_printf(UI_OUT, "  Memory allocation failed\n");
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            const Subagent *sub = &mgr->subagents.data[i];
+            snprintf(text[i][0], CELL, "%.8s", sub->id);
+            snprintf(text[i][1], CELL, "%s%s" TERM_RESET, agent_status_color(sub->status),
+                     subagent_status_to_string(sub->status));
+            format_elapsed(sub->start_time, text[i][2], CELL);
+            if (sub->task) {
+                ui_text_truncate(tasks[i], TASK, sub->task, 45, "...");
+            } else {
+                snprintf(tasks[i], TASK, "(no task)");
+            }
+            const char *r[COLS] = {text[i][0], text[i][1], text[i][2], tasks[i]};
+            memcpy(&cells[i * COLS], r, sizeof(r));
+        }
+        ui_table(headers, COLS, cells, (int)count);
+    }
+    free(cells);
+    free(text);
+    free(tasks);
     return 0;
 }
 

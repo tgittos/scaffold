@@ -11,6 +11,8 @@ struct AppProps {
     Store<AppState>* store = nullptr;
     Callback<void(std::string)> on_submit;
     Callback<void()> on_eof;
+    Callback<void(std::string)> on_choose;  // a Choice item was picked: its value
+    Callback<void()> on_choose_cancel;
     bool operator==(const AppProps&) const = default;
 };
 

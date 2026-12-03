@@ -5,6 +5,7 @@
 
 #include "../components/basic.hpp"
 #include "../components/markdown.hpp"
+#include "../components/select_list.hpp"
 #include "../components/text_input.hpp"
 #include "../text/text.hpp"
 
@@ -31,6 +32,10 @@ std::vector<Unit> units_of(const AppState& s) {
         const TranscriptItem& it = s.transcript[i];
         if (has_blocks(it.kind)) {
             for (size_t k = 0; k < it.blocks.size(); k++) out.push_back({i, k});
+            continue;
+        }
+        if (it.kind == ItemKind::Table) {
+            out.push_back({i, 0});
             continue;
         }
         size_t start = 0;
@@ -85,6 +90,8 @@ Element render_unit(const AppState& s, const std::vector<Unit>& units, size_t i,
         const auto* code = std::get_if<MdCodeLine>(&b);
         if (code && code->pos == MdCodeLine::Open) fences[u.item] = HighlightState{};
         e = render_block(b, code ? &fences[u.item] : nullptr, token_of(it.kind));
+    } else if (it.kind == ItemKind::Table) {
+        e = Table(*it.table);
     } else {
         e = text_line(it, it.text.substr(u.offset, u.length));
     }
@@ -221,7 +228,19 @@ Element App(const AppProps& p, Hooks& h) {
     for (const std::string& q : s.queued) rows.push_back(Text({.dim = true}, "(queued) " + q));
     rows.push_back(footer(s));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
-    rows.push_back(TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof}, "prompt"));
+    if (s.choice) {
+        rows.push_back(Text({.bold = true}, s.choice->title));
+        rows.push_back(SelectList({.items = s.choice->items,
+                                   .initial = s.choice->initial,
+                                   .focus_id = "choice",
+                                   .on_select = [cb = p.on_choose](std::vector<std::string> v) {
+                                       if (cb && !v.empty()) cb(v.front());
+                                   },
+                                   .on_cancel = p.on_choose_cancel},
+                                  "choice"));
+    } else {
+        rows.push_back(TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof}, "prompt"));
+    }
     return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));
 }
 

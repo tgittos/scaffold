@@ -62,6 +62,23 @@ void ui_print_flush(UiStream s); /* before ui_init, writes go straight to the st
 void ui_tool_stop(const char *id);
 void ui_tool_line(const char *line);
 
+/* Commits a table to the transcript: `cells` holds nrows rows of ncols cells,
+ * row by row. Columns shrink and cells wrap to fit the width. */
+void ui_table(const char *const *headers, int ncols, const char *const *cells, int nrows);
+
+typedef struct {
+    const char *label;
+    const char *value;
+} UiChoice;
+
+/* Shows `choices` under `title` in place of the prompt, the one whose value
+ * is `initial` highlighted. Picking one closes the list and runs
+ * on_choose(value, ctx) on the UI thread; Esc or Ctrl-C closes it without a
+ * call. Without the terminal sink it shows nothing and returns -1, and the
+ * caller prints its options instead. */
+int ui_choose(const char *title, const UiChoice *choices, int count, const char *initial,
+              void (*on_choose)(const char *value, void *ctx), void *ctx);
+
 /* The terminal sink's event loop, for the REPL's select(): add ui_input_fd()
  * (-1 unless input is a terminal) and ui_wake_fd() to the read set, wait at
  * most ui_timeout_ms() (-1: no timer), then call ui_pump(). All of these are
