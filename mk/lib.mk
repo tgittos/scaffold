@@ -221,9 +221,17 @@ LIB_OBJECTS := $(LIB_C_SOURCES:.c=.o) $(LIB_CPP_SOURCES:.cpp=.o)
 # Library include path (for src/ to use lib/)
 LIB_INCLUDES := -I$(LIBDIR)
 
+# C sources may not write to the terminal directly (lib/ui/no_stdio.h).
+# json_output.c owns the JSONL stream on stdout; the Python headers declare
+# format(printf) attributes.
+NO_STDIO := -include $(LIBDIR)/ui/no_stdio.h
+$(LIBDIR)/ui/json_output.o \
+$(SRCDIR)/tools/python_tool.o $(SRCDIR)/tools/python_tool_files.o \
+$(SRCDIR)/tools/http_python.o $(SRCDIR)/tools/sys_python.o: NO_STDIO :=
+
 # Compile library C files
 $(LIBDIR)/%.o: $(LIBDIR)/%.c | $(COMPILE_DEPS)
-	$(CC) $(CFLAGS) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
+	$(CC) $(CFLAGS) $(NO_STDIO) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
 
 # Compile library C++ files
 $(LIBDIR)/%.o: $(LIBDIR)/%.cpp | $(COMPILE_DEPS)

@@ -512,7 +512,10 @@ test: all
 # Build tests without running them (for when you need to rebuild tests only)
 build-tests: $(ALL_TEST_TARGETS)
 
-check: test
+check: test check-no-stdio
+
+check-no-stdio:
+	@CC="$(CC)" ./scripts/check_no_stdio.sh $(CFLAGS) $(NO_STDIO)
 
 # =============================================================================
 # VALGRIND

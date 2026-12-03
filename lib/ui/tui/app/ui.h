@@ -32,7 +32,7 @@ void ui_round_end(int input_tokens, int output_tokens);
 void ui_tool_start(const char *id, const char *name, const char *args);
 void ui_tool_progress(const char *line);
 void ui_tool_end(const char *id, const char *name, int ok, const char *result);
-void ui_notice(UiLevel level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void ui_notice(UiLevel level, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
 void ui_status_model(const char *model, int context_window);
 void ui_status_tokens(int prompt_tokens, int completion_tokens);
 void ui_status_last_response(int tokens);
@@ -45,7 +45,7 @@ void ui_flush(void); /* writes the calling thread's partial lines and flushes bo
 /* printf-style output (command views, notices from C). Each thread buffers
  * its own partial line, so concurrent callers never interleave within a
  * line; a partial line is held until its newline or a flush. */
-void ui_printf(UiStream s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void ui_printf(UiStream s, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
 void ui_vprintf(UiStream s, const char *fmt, va_list ap);
 void ui_print_flush(UiStream s); /* before ui_init, writes go straight to the stream */
 

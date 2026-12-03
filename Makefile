@@ -78,7 +78,7 @@ python: $(PYTHON_LIB)
 # COMPILE_DEPS is defined in mk/config.mk (must be before lib.mk is included)
 
 $(SRCDIR)/%.o: $(SRCDIR)/%.c | $(COMPILE_DEPS)
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+	$(CC) $(CFLAGS) $(NO_STDIO) $(INCLUDES) -c $< -o $@
 
 $(SRCDIR)/%.o: $(SRCDIR)/%.cpp | $(COMPILE_DEPS)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
@@ -149,4 +149,4 @@ plugins: $(CJSON_LIB)
 # PHONY
 # =============================================================================
 
-.PHONY: all test check check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins
+.PHONY: all test check check-no-stdio check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins

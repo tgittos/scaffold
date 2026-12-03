@@ -50,7 +50,7 @@ bool log_enabled(LogLevel level, uint32_t module);
  */
 void log_write(LogLevel level, uint32_t module, const char *mod_name,
                const char *format, ...)
-    __attribute__((format(printf, 4, 5)));
+    __attribute__((format(__printf__, 4, 5)));
 
 /**
  * Log a JSON payload with summarization of large numeric arrays.

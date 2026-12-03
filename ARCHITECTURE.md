@@ -1324,6 +1324,7 @@ lib/
 │   ├── terminal.c/h        # Terminal abstraction
 │   ├── spinner.c/h         # Running-tool row (forwards to the terminal UI)
 │   ├── output_formatter.c/h # Response formatting
+│   ├── no_stdio.h          # Force-included into C files: poisons direct stdio
 │   ├── json_output.c/h     # JSON output mode
 │   ├── slash_commands.c/h  # Slash command registry and dispatch
 │   ├── memory_commands.c/h # /memory slash commands

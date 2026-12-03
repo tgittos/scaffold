@@ -147,6 +147,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`terminal_width.c/h`** - Terminal width detection (`terminal_columns()`, 80 for non-TTY) and `tool_summary_budget()` for width-aware argument display; test hooks `terminal_set_columns_for_test()` and injectable clock support
 - **`spinner.c/h`** - The running-tool row: `spinner_start()` (with `extract_arg_summary()`), `spinner_set_detail()` and `spinner_stop()` forward to `ui_tool_start`/`ui_tool_progress`/`ui_tool_stop`
 - **`output_formatter.c/h`** - Response formatting and display for LLM responses; uses `tool_summary_budget()` for width-aware argument truncation; `format_batch_label()` for parallel tool batch labels; `print_formatted_response_improved()` (the `--no-stream` path) emits the same thinking/text/round-end events as a streamed response
+- **`no_stdio.h`** - Force-included into every C file in `lib/` and `src/` (except `json_output.c` and the `src/tools` Python files); poisons `printf`, `puts`, `putchar`, `stdout` and `stderr` so terminal output goes through `ui_printf`. `scripts/check_no_stdio.sh` (run by `make check`) confirms a direct `printf` fails to compile
 - **`json_output.c/h`** - JSON output mode for programmatic integration (--json flag)
 
 #### `lib/ui/tui/` - Terminal UI framework (C++20, namespace `tui`)
