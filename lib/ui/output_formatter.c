@@ -744,8 +744,8 @@ void display_system_info_group_start(void) {
     }
 
     if (!system_info_group_active) {
-        printf("\n" TERM_YELLOW TERM_BOLD "▼ System Information" TERM_RESET "\n");
-        printf(TERM_YELLOW TERM_SEP_LIGHT_40 TERM_RESET "\n");
+        ui_printf(UI_OUT, "\n" TERM_YELLOW TERM_BOLD "▼ System Information" TERM_RESET "\n");
+        ui_printf(UI_OUT, TERM_YELLOW TERM_SEP_LIGHT_40 TERM_RESET "\n");
         system_info_group_active = true;
     }
 }
@@ -767,8 +767,8 @@ void log_system_info(const char *category, const char *message) {
         return;
     }
 
-    printf(TERM_YELLOW "  %s:" TERM_RESET " %s\n", category, message);
-    fflush(stdout);
+    ui_printf(UI_OUT, TERM_YELLOW "  %s:" TERM_RESET " %s\n", category, message);
+    ui_print_flush(UI_OUT);
 }
 
 void cleanup_output_formatter(void) {

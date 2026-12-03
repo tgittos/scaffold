@@ -120,55 +120,6 @@ static void start_command_turn(char* line) {
     async_executor_run(g_executor, slash_command_run_turn, line, free);
 }
 
-static void forward_captured(FILE* f, UiStream stream) {
-    rewind(f);
-    char buf[4096];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf) - 1, f)) > 0) {
-        buf[n] = '\0';
-        ui_printf(stream, "%s", buf);
-    }
-    ui_print_flush(stream);
-}
-
-/* Command handlers still printf. In --json mode their output goes to stderr
- * so stdout stays JSON; with the terminal UI it is captured and shown as
- * command output, since a raw write would land in the middle of a frame. */
-static void dispatch_command(const char* line) {
-    const bool tty = ui_sink() == UI_SINK_TTY;
-    if (!g_json_mode && !tty) {
-        slash_command_dispatch(line, g_repl_session);
-        return;
-    }
-    fflush(stdout);
-    fflush(stderr);
-    FILE* out = tty ? tmpfile() : NULL;
-    FILE* err = tty ? tmpfile() : NULL;
-    if (tty && (out == NULL || err == NULL)) {
-        if (out != NULL) fclose(out);
-        if (err != NULL) fclose(err);
-        slash_command_dispatch(line, g_repl_session);
-        return;
-    }
-    const int saved_out = dup(STDOUT_FILENO);
-    const int saved_err = dup(STDERR_FILENO);
-    dup2(tty ? fileno(out) : STDERR_FILENO, STDOUT_FILENO);
-    if (tty) dup2(fileno(err), STDERR_FILENO);
-    slash_command_dispatch(line, g_repl_session);
-    fflush(stdout);
-    fflush(stderr);
-    dup2(saved_out, STDOUT_FILENO);
-    dup2(saved_err, STDERR_FILENO);
-    close(saved_out);
-    close(saved_err);
-    if (tty) {
-        forward_captured(out, UI_OUT);
-        forward_captured(err, UI_ERR);
-        fclose(out);
-        fclose(err);
-    }
-}
-
 static void repl_quit(void) {
     repl_print_quit_warning(g_repl_session);
     g_repl_running = 0;
@@ -205,7 +156,7 @@ static void repl_line_callback(char* line) {
             }
             return;
         }
-        dispatch_command(line);
+        slash_command_dispatch(line, g_repl_session);
         free(line);
         return;
     }

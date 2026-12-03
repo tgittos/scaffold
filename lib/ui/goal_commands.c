@@ -7,6 +7,7 @@
 #include "../db/action_store.h"
 #include "../orchestrator/goap_state.h"
 #include "../orchestrator/orchestrator.h"
+#include "tui/app/ui.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,20 +102,20 @@ static int cmd_goals_list(AgentSession *session) {
     goal_store_t *store = services_get_goal_store(session->services);
     action_store_t *astore = services_get_action_store(session->services);
     if (store == NULL) {
-        printf(TERM_DIM "  No goal store available.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No goal store available.\n" TERM_RESET);
         return 0;
     }
 
     size_t count = 0;
     Goal **goals = goal_store_list_by_project(store, goal_project_key(), &count);
     if (goals == NULL || count == 0) {
-        printf(TERM_DIM "  No goals in this project.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No goals in this project.\n" TERM_RESET);
         if (goals) goal_free_list(goals, count);
         return 0;
     }
 
-    printf("\n" TERM_BOLD "Goals" TERM_RESET " (%zu)\n", count);
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Goals" TERM_RESET " (%zu)\n", count);
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
 
     time_t now = time(NULL);
     for (size_t i = 0; i < count; i++) {
@@ -153,12 +154,12 @@ static int cmd_goals_list(AgentSession *session) {
             sup_indicator = TERM_DIM " [sup]" TERM_RESET;
         }
 
-        printf("  %.8s  %s%-10s" TERM_RESET "  %-12s  %-10s  %s%s\n",
+        ui_printf(UI_OUT, "  %.8s  %s%-10s" TERM_RESET "  %-12s  %-10s  %s%s\n",
                g->id,
                status_color, status_label,
                action_progress, state_progress, name_trunc, sup_indicator);
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
 
     goal_free_list(goals, count);
     return 0;
@@ -179,7 +180,7 @@ static void print_action_tree(action_store_t *store, const char *parent_id,
 
         /* Print indent guides for nested levels */
         for (int d = 0; d < indent; d++) {
-            printf("  " TERM_DIM TERM_BOX_LIGHT_V TERM_RESET " ");
+            ui_printf(UI_OUT, "  " TERM_DIM TERM_BOX_LIGHT_V TERM_RESET " ");
         }
 
         const char *connector = is_last ? TERM_TREE_LAST : TERM_TREE_BRANCH;
@@ -192,7 +193,7 @@ static void print_action_tree(action_store_t *store, const char *parent_id,
             snprintf(desc_trunc, sizeof(desc_trunc), "(no description)");
         }
 
-        printf("%s %s%s" TERM_RESET " %s%s\n",
+        ui_printf(UI_OUT, "%s %s%s" TERM_RESET " %s%s\n",
                connector,
                action_status_color(a->status), action_status_symbol(a->status),
                type_label, desc_trunc);
@@ -209,7 +210,7 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
     goal_store_t *gstore = services_get_goal_store(session->services);
     action_store_t *astore = services_get_action_store(session->services);
     if (gstore == NULL) {
-        printf(TERM_DIM "  No goal store available.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No goal store available.\n" TERM_RESET);
         return 0;
     }
 
@@ -231,42 +232,42 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
     }
 
     if (goal == NULL) {
-        printf("  Goal not found: %s\n", id_prefix);
+        ui_printf(UI_OUT, "  Goal not found: %s\n", id_prefix);
         return 0;
     }
 
     GoapProgress gp = goap_check_progress(goal->goal_state, goal->world_state);
     int total = gp.total, satisfied = gp.satisfied;
 
-    printf("\n" TERM_BOLD "Goal %.8s" TERM_RESET "\n", goal->id);
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Goal %.8s" TERM_RESET "\n", goal->id);
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
     bool stalled = goal_is_stalled(goal, time(NULL));
-    printf("  " TERM_BOLD "Name:     " TERM_RESET "%s\n", goal->name);
-    printf("  " TERM_BOLD "Status:   " TERM_RESET "%s%s" TERM_RESET "%s\n",
+    ui_printf(UI_OUT, "  " TERM_BOLD "Name:     " TERM_RESET "%s\n", goal->name);
+    ui_printf(UI_OUT, "  " TERM_BOLD "Status:   " TERM_RESET "%s%s" TERM_RESET "%s\n",
            stalled ? TERM_YELLOW : goal_status_color(goal->status),
            stalled ? "stalled" : goal_status_to_string(goal->status),
            stalled ? TERM_DIM " (no live supervisor)" TERM_RESET : "");
     if (total > 0) {
-        printf("  " TERM_BOLD "Progress: " TERM_RESET "%d/%d assertions\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "Progress: " TERM_RESET "%d/%d assertions\n",
                satisfied, total);
     }
     if (goal->description && goal->description[0]) {
         char desc_trunc[75 * 4 + 1];
         ui_text_truncate(desc_trunc, sizeof(desc_trunc), goal->description, 75, "...");
-        printf("  " TERM_BOLD "Desc:     " TERM_RESET "%s\n", desc_trunc);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Desc:     " TERM_RESET "%s\n", desc_trunc);
     }
     if (goal->supervisor_pid > 0) {
         char elapsed[16];
         format_elapsed_since(goal->supervisor_started_at, elapsed, sizeof(elapsed));
-        printf("  " TERM_BOLD "Super:    " TERM_RESET "pid %d (%s)\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "Super:    " TERM_RESET "pid %d (%s)\n",
                goal->supervisor_pid, elapsed);
     }
     if (goal->summary && goal->summary[0]) {
-        printf("  " TERM_BOLD "Summary:  " TERM_RESET "%s\n", goal->summary);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Summary:  " TERM_RESET "%s\n", goal->summary);
     }
     char *log_path = orchestrator_supervisor_log_path(goal->id);
     if (log_path != NULL) {
-        printf("  " TERM_BOLD "Log:      " TERM_RESET "%s\n", log_path);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Log:      " TERM_RESET "%s\n", log_path);
         free(log_path);
     }
 
@@ -276,13 +277,13 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
         if (ws != NULL) {
             int ws_count = cJSON_GetArraySize(ws);
             if (ws_count > 0) {
-                printf("\n  " TERM_BOLD "World State:" TERM_RESET "\n");
+                ui_printf(UI_OUT, "\n  " TERM_BOLD "World State:" TERM_RESET "\n");
                 cJSON *item = NULL;
                 cJSON_ArrayForEach(item, ws) {
                     const char *sym = cJSON_IsTrue(item)
                         ? TERM_GREEN TERM_SYM_SUCCESS TERM_RESET
                         : TERM_DIM TERM_SYM_INFO TERM_RESET;
-                    printf("    %s %s\n", sym, item->string);
+                    ui_printf(UI_OUT, "    %s %s\n", sym, item->string);
                 }
             }
             cJSON_Delete(ws);
@@ -306,12 +307,12 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
                 }
             }
 
-            printf("\n  " TERM_BOLD "Actions" TERM_RESET " (%zu)", action_count);
-            if (running > 0)   printf("  " TERM_CYAN "%d running" TERM_RESET, running);
-            if (completed > 0) printf("  " TERM_GREEN "%d done" TERM_RESET, completed);
-            if (pending > 0)   printf("  " TERM_YELLOW "%d pending" TERM_RESET, pending);
-            if (failed > 0)    printf("  " TERM_RED "%d failed" TERM_RESET, failed);
-            printf("\n");
+            ui_printf(UI_OUT, "\n  " TERM_BOLD "Actions" TERM_RESET " (%zu)", action_count);
+            if (running > 0)   ui_printf(UI_OUT, "  " TERM_CYAN "%d running" TERM_RESET, running);
+            if (completed > 0) ui_printf(UI_OUT, "  " TERM_GREEN "%d done" TERM_RESET, completed);
+            if (pending > 0)   ui_printf(UI_OUT, "  " TERM_YELLOW "%d pending" TERM_RESET, pending);
+            if (failed > 0)    ui_printf(UI_OUT, "  " TERM_RED "%d failed" TERM_RESET, failed);
+            ui_printf(UI_OUT, "\n");
 
             /* Print top-level actions (no parent) as tree roots */
             for (size_t i = 0; i < action_count; i++) {
@@ -336,15 +337,15 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
                     snprintf(desc_trunc, sizeof(desc_trunc), "(no description)");
                 }
 
-                printf("  %s %s%s" TERM_RESET " %s%s",
+                ui_printf(UI_OUT, "  %s %s%s" TERM_RESET " %s%s",
                        connector,
                        action_status_color(a->status), action_status_symbol(a->status),
                        type_label, desc_trunc);
 
                 if (a->role[0] && strcmp(a->role, "implementation") != 0) {
-                    printf(TERM_DIM " [%s]" TERM_RESET, a->role);
+                    ui_printf(UI_OUT, TERM_DIM " [%s]" TERM_RESET, a->role);
                 }
-                printf("\n");
+                ui_printf(UI_OUT, "\n");
 
                 if (a->is_compound) {
                     print_action_tree(astore, a->id, 1);
@@ -354,17 +355,17 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
         if (actions) action_free_list(actions, action_count);
     }
 
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     goal_free(goal);
     return 0;
 }
 
 static void print_goals_help(void) {
-    printf("\n" TERM_BOLD "Goal Commands" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf("  " TERM_BOLD "/goals" TERM_RESET "              List all goals\n");
-    printf("  " TERM_BOLD "/goals show <id>" TERM_RESET "    Show goal details + action tree (prefix match)\n");
-    printf("  " TERM_BOLD "/goals help" TERM_RESET "         Show this help\n\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Goal Commands" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/goals" TERM_RESET "              List all goals\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/goals show <id>" TERM_RESET "    Show goal details + action tree (prefix match)\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/goals help" TERM_RESET "         Show this help\n\n");
 }
 
 int process_goals_command(const char *args, AgentSession *session) {
@@ -381,7 +382,7 @@ int process_goals_command(const char *args, AgentSession *session) {
         const char *id = args + 5;
         while (*id == ' ') id++;
         if (*id == '\0') {
-            printf("  Usage: /goals show <id>\n");
+            ui_printf(UI_OUT, "  Usage: /goals show <id>\n");
             return 0;
         }
         return cmd_goals_show(id, session);

@@ -5,6 +5,7 @@
 #include "../services/services.h"
 #include "../db/goal_store.h"
 #include "../tools/subagent_tool.h"
+#include "tui/app/ui.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -78,8 +79,8 @@ static void print_supervisors(AgentSession *session) {
         return;
     }
 
-    printf("\n" TERM_BOLD "Supervisors" TERM_RESET " (%d)\n", sup_count);
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Supervisors" TERM_RESET " (%d)\n", sup_count);
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
 
     for (size_t i = 0; i < count; i++) {
         Goal *g = goals[i];
@@ -91,7 +92,7 @@ static void print_supervisors(AgentSession *session) {
         char name_trunc[30 * 4 + 1];
         ui_text_truncate(name_trunc, sizeof(name_trunc), g->name, 30, "...");
 
-        printf("  %.8s  " TERM_CYAN "pid %-6d" TERM_RESET "  %5s  %s\n",
+        ui_printf(UI_OUT, "  %.8s  " TERM_CYAN "pid %-6d" TERM_RESET "  %5s  %s\n",
                g->id, g->supervisor_pid, elapsed, name_trunc);
     }
 
@@ -106,7 +107,7 @@ static int cmd_agents_list(AgentSession *session) {
 
     size_t count = mgr->subagents.count;
     if (count == 0) {
-        printf(TERM_DIM "  No subagents.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No subagents.\n" TERM_RESET);
         return 0;
     }
 
@@ -121,11 +122,11 @@ static int cmd_agents_list(AgentSession *session) {
         }
     }
 
-    printf("\n" TERM_BOLD "Subagents" TERM_RESET " (%zu)", count);
-    printf("  " TERM_CYAN "%d running" TERM_RESET, running);
-    if (completed > 0) printf("  " TERM_GREEN "%d done" TERM_RESET, completed);
-    if (failed > 0)    printf("  " TERM_RED "%d failed" TERM_RESET, failed);
-    printf("\n" TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Subagents" TERM_RESET " (%zu)", count);
+    ui_printf(UI_OUT, "  " TERM_CYAN "%d running" TERM_RESET, running);
+    if (completed > 0) ui_printf(UI_OUT, "  " TERM_GREEN "%d done" TERM_RESET, completed);
+    if (failed > 0)    ui_printf(UI_OUT, "  " TERM_RED "%d failed" TERM_RESET, failed);
+    ui_printf(UI_OUT, "\n" TERM_SEP_LIGHT_40 "\n");
 
     for (size_t i = 0; i < count; i++) {
         Subagent *sub = &mgr->subagents.data[i];
@@ -140,12 +141,12 @@ static int cmd_agents_list(AgentSession *session) {
             snprintf(task_trunc, sizeof(task_trunc), "(no task)");
         }
 
-        printf("  %.8s  %s%-10s" TERM_RESET "  %5s  %s\n",
+        ui_printf(UI_OUT, "  %.8s  %s%-10s" TERM_RESET "  %5s  %s\n",
                sub->id,
                agent_status_color(sub->status), status_str,
                elapsed, task_trunc);
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
@@ -164,45 +165,45 @@ static int cmd_agents_show(const char *id_prefix, AgentSession *session) {
     }
 
     if (found == NULL) {
-        printf("  Subagent not found: %s\n", id_prefix);
+        ui_printf(UI_OUT, "  Subagent not found: %s\n", id_prefix);
         return 0;
     }
 
     char elapsed[16];
     format_elapsed(found->start_time, elapsed, sizeof(elapsed));
 
-    printf("\n" TERM_BOLD "Subagent %.8s" TERM_RESET "\n", found->id);
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf("  " TERM_BOLD "ID:      " TERM_RESET "%s\n", found->id);
-    printf("  " TERM_BOLD "Status:  " TERM_RESET "%s%s" TERM_RESET "\n",
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Subagent %.8s" TERM_RESET "\n", found->id);
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "ID:      " TERM_RESET "%s\n", found->id);
+    ui_printf(UI_OUT, "  " TERM_BOLD "Status:  " TERM_RESET "%s%s" TERM_RESET "\n",
            agent_status_color(found->status), subagent_status_to_string(found->status));
-    printf("  " TERM_BOLD "Elapsed: " TERM_RESET "%s\n", elapsed);
+    ui_printf(UI_OUT, "  " TERM_BOLD "Elapsed: " TERM_RESET "%s\n", elapsed);
     if (found->task) {
-        printf("  " TERM_BOLD "Task:    " TERM_RESET "%s\n", found->task);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Task:    " TERM_RESET "%s\n", found->task);
     }
     if (found->result) {
-        printf("  " TERM_BOLD "Result:  " TERM_RESET "%.200s%s\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "Result:  " TERM_RESET "%.200s%s\n",
                found->result, strlen(found->result) > 200 ? "..." : "");
     }
     if (found->error) {
-        printf("  " TERM_BOLD "Error:   " TERM_RESET TERM_RED "%s" TERM_RESET "\n", found->error);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Error:   " TERM_RESET TERM_RED "%s" TERM_RESET "\n", found->error);
     }
     if (found->output && found->output_len > 0) {
         /* Show last 200 chars of output */
         size_t show_start = found->output_len > 200 ? found->output_len - 200 : 0;
-        printf("  " TERM_BOLD "Output:  " TERM_RESET "%s%.200s\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "Output:  " TERM_RESET "%s%.200s\n",
                show_start > 0 ? "..." : "", found->output + show_start);
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
 static void print_agent_help(void) {
-    printf("\n" TERM_BOLD "Agent Commands" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf("  " TERM_BOLD "/agents" TERM_RESET "             List supervisors and subagents\n");
-    printf("  " TERM_BOLD "/agents show <id>" TERM_RESET "   Show subagent details (prefix match)\n");
-    printf("  " TERM_BOLD "/agents help" TERM_RESET "        Show this help\n\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Agent Commands" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/agents" TERM_RESET "             List supervisors and subagents\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/agents show <id>" TERM_RESET "   Show subagent details (prefix match)\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/agents help" TERM_RESET "        Show this help\n\n");
 }
 
 int process_agent_command(const char *args, AgentSession *session) {
@@ -219,12 +220,12 @@ int process_agent_command(const char *args, AgentSession *session) {
         const char *id = args + 5;
         while (*id == ' ') id++;
         if (*id == '\0') {
-            printf("  Usage: /agents show <id>\n");
+            ui_printf(UI_OUT, "  Usage: /agents show <id>\n");
             return 0;
         }
         return cmd_agents_show(id, session);
     }
-    printf("  Unknown subcommand: %s\n", args);
+    ui_printf(UI_OUT, "  Unknown subcommand: %s\n", args);
     print_agent_help();
     return 0;
 }

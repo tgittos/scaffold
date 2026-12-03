@@ -5,6 +5,7 @@
 #include "../llm/model_capabilities.h"
 #include "../agent/session_configurator.h"
 #include "status_line.h"
+#include "tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,12 +30,12 @@ static void show_model_list(AgentSession *session) {
     const char *high = config_get_string("model_high");
     const char *current = session->session_data.config.model;
 
-    printf(TERM_BOLD "Model tiers:" TERM_RESET "\n");
-    printf("  simple   : %s%s\n", simple ? simple : "(not set)",
+    ui_printf(UI_OUT, TERM_BOLD "Model tiers:" TERM_RESET "\n");
+    ui_printf(UI_OUT, "  simple   : %s%s\n", simple ? simple : "(not set)",
            (current && simple && strcmp(current, simple) == 0) ? " (active)" : "");
-    printf("  standard : %s%s\n", standard ? standard : "(not set)",
+    ui_printf(UI_OUT, "  standard : %s%s\n", standard ? standard : "(not set)",
            (current && standard && strcmp(current, standard) == 0) ? " (active)" : "");
-    printf("  high     : %s%s\n", high ? high : "(not set)",
+    ui_printf(UI_OUT, "  high     : %s%s\n", high ? high : "(not set)",
            (current && high && strcmp(current, high) == 0) ? " (active)" : "");
 }
 
@@ -49,19 +50,19 @@ static void switch_model(const char *name, AgentSession *session) {
     int is_anthropic_url = (current_type == API_TYPE_ANTHROPIC);
 
     if (is_claude && is_openai_url) {
-        printf("Cannot switch to '%s': current API URL points to OpenAI, not Anthropic.\n"
+        ui_printf(UI_OUT, "Cannot switch to '%s': current API URL points to OpenAI, not Anthropic.\n"
                "Update api_url in your config file to use Anthropic models.\n", resolved);
         return;
     }
     if (!is_claude && is_anthropic_url) {
-        printf("Cannot switch to '%s': current API URL points to Anthropic.\n"
+        ui_printf(UI_OUT, "Cannot switch to '%s': current API URL points to Anthropic.\n"
                "Only Claude models are compatible with the Anthropic API.\n", resolved);
         return;
     }
 
     char *dup = strdup(resolved);
     if (!dup) {
-        printf("Error: out of memory switching model\n");
+        ui_printf(UI_OUT, "Error: out of memory switching model\n");
         return;
     }
     free(session->session_data.config.model);
@@ -81,9 +82,9 @@ static void switch_model(const char *name, AgentSession *session) {
 
     const char *tier = find_tier_for_model(resolved);
     if (tier) {
-        printf("Switched to " TERM_BOLD "%s" TERM_RESET " (tier: %s)\n", resolved, tier);
+        ui_printf(UI_OUT, "Switched to " TERM_BOLD "%s" TERM_RESET " (tier: %s)\n", resolved, tier);
     } else {
-        printf("Switched to " TERM_BOLD "%s" TERM_RESET "\n", resolved);
+        ui_printf(UI_OUT, "Switched to " TERM_BOLD "%s" TERM_RESET "\n", resolved);
     }
 }
 
@@ -91,7 +92,7 @@ int process_model_command(const char *args, AgentSession *session) {
     if (!args || !session) return -1;
 
     if (*args == '\0') {
-        printf("Usage: /model [list|<name>]\n");
+        ui_printf(UI_OUT, "Usage: /model [list|<name>]\n");
         return 0;
     }
 

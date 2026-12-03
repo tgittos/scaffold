@@ -6,6 +6,7 @@
 #include "services/services.h"
 #include "tools/memory_tool.h"
 #include "terminal.h"
+#include "tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,15 +15,15 @@
 #include <errno.h>
 
 static void print_help(void) {
-    printf("\n" TERM_BOLD "Memory Management Commands" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf(TERM_BOLD "/memory list [index]" TERM_RESET " - List all chunks (optionally from specific index)\n");
-    printf(TERM_BOLD "/memory search <query>" TERM_RESET " - Search chunks by content or metadata\n");
-    printf(TERM_BOLD "/memory show <chunk_id>" TERM_RESET " - Show details of a specific chunk\n");
-    printf(TERM_BOLD "/memory edit <chunk_id> <field> <value>" TERM_RESET " - Edit chunk metadata\n");
-    printf(TERM_BOLD "/memory indices" TERM_RESET " - List all available indices\n");
-    printf(TERM_BOLD "/memory stats [index]" TERM_RESET " - Show statistics for an index\n");
-    printf(TERM_BOLD "/memory help" TERM_RESET " - Show this help message\n\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Memory Management Commands" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory list [index]" TERM_RESET " - List all chunks (optionally from specific index)\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory search <query>" TERM_RESET " - Search chunks by content or metadata\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory show <chunk_id>" TERM_RESET " - Show details of a specific chunk\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory edit <chunk_id> <field> <value>" TERM_RESET " - Edit chunk metadata\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory indices" TERM_RESET " - List all available indices\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory stats [index]" TERM_RESET " - Show statistics for an index\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory help" TERM_RESET " - Show this help message\n\n");
 }
 
 static char* format_timestamp(time_t timestamp) {
@@ -41,30 +42,30 @@ static void print_chunk_summary(const ChunkMetadata* chunk) {
 
     char* timestamp = format_timestamp(chunk->timestamp);
 
-    printf(TERM_BOLD "Chunk #%zu" TERM_RESET, chunk->chunk_id);
-    if (chunk->type) printf(" [" TERM_CYAN "%s" TERM_RESET "]", chunk->type);
+    ui_printf(UI_OUT, TERM_BOLD "Chunk #%zu" TERM_RESET, chunk->chunk_id);
+    if (chunk->type) ui_printf(UI_OUT, " [" TERM_CYAN "%s" TERM_RESET "]", chunk->type);
     if (chunk->importance && strcmp(chunk->importance, "normal") != 0) {
         if (strcmp(chunk->importance, "high") == 0 || strcmp(chunk->importance, "critical") == 0) {
-            printf(" " TERM_RED "%s" TERM_RESET, chunk->importance);
+            ui_printf(UI_OUT, " " TERM_RED "%s" TERM_RESET, chunk->importance);
         } else {
-            printf(" [%s]", chunk->importance);
+            ui_printf(UI_OUT, " [%s]", chunk->importance);
         }
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
 
     if (timestamp) {
-        printf("   %s", timestamp);
+        ui_printf(UI_OUT, "   %s", timestamp);
         free(timestamp);
     }
-    if (chunk->source) printf(" | %s", chunk->source);
-    printf("\n");
+    if (chunk->source) ui_printf(UI_OUT, " | %s", chunk->source);
+    ui_printf(UI_OUT, "\n");
 
     if (chunk->content) {
         char shown[100 * 4 + 1];
         ui_text_truncate(shown, sizeof(shown), chunk->content, 100, "...");
-        printf("   %s\n", shown);
+        ui_printf(UI_OUT, "   %s\n", shown);
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
 }
 
 static void print_chunk_details(const ChunkMetadata* chunk) {
@@ -72,32 +73,32 @@ static void print_chunk_details(const ChunkMetadata* chunk) {
 
     char* timestamp = format_timestamp(chunk->timestamp);
 
-    printf("\n" TERM_SEP_HEAVY_40 "\n");
-    printf(TERM_BOLD "Chunk Details" TERM_RESET "\n");
-    printf(TERM_SEP_HEAVY_40 "\n");
-    printf(TERM_BOLD "ID:" TERM_RESET "          %zu\n", chunk->chunk_id);
-    printf(TERM_BOLD "Index:" TERM_RESET "       %s\n", chunk->index_name ? chunk->index_name : "unknown");
-    printf(TERM_BOLD "Type:" TERM_RESET "        %s\n", chunk->type ? chunk->type : "general");
-    printf(TERM_BOLD "Source:" TERM_RESET "      %s\n", chunk->source ? chunk->source : "unknown");
-    printf(TERM_BOLD "Importance:" TERM_RESET "  %s\n", chunk->importance ? chunk->importance : "normal");
+    ui_printf(UI_OUT, "\n" TERM_SEP_HEAVY_40 "\n");
+    ui_printf(UI_OUT, TERM_BOLD "Chunk Details" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n");
+    ui_printf(UI_OUT, TERM_BOLD "ID:" TERM_RESET "          %zu\n", chunk->chunk_id);
+    ui_printf(UI_OUT, TERM_BOLD "Index:" TERM_RESET "       %s\n", chunk->index_name ? chunk->index_name : "unknown");
+    ui_printf(UI_OUT, TERM_BOLD "Type:" TERM_RESET "        %s\n", chunk->type ? chunk->type : "general");
+    ui_printf(UI_OUT, TERM_BOLD "Source:" TERM_RESET "      %s\n", chunk->source ? chunk->source : "unknown");
+    ui_printf(UI_OUT, TERM_BOLD "Importance:" TERM_RESET "  %s\n", chunk->importance ? chunk->importance : "normal");
 
     if (timestamp) {
-        printf(TERM_BOLD "Timestamp:" TERM_RESET "   %s\n", timestamp);
+        ui_printf(UI_OUT, TERM_BOLD "Timestamp:" TERM_RESET "   %s\n", timestamp);
         free(timestamp);
     }
 
     if (chunk->custom_metadata) {
-        printf(TERM_BOLD "Metadata:" TERM_RESET "    %s\n", chunk->custom_metadata);
+        ui_printf(UI_OUT, TERM_BOLD "Metadata:" TERM_RESET "    %s\n", chunk->custom_metadata);
     }
 
-    printf("\n" TERM_BOLD "Content:" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Content:" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
     if (chunk->content) {
-        printf("%s\n", chunk->content);
+        ui_printf(UI_OUT, "%s\n", chunk->content);
     } else {
-        printf("(no content)\n");
+        ui_printf(UI_OUT, "(no content)\n");
     }
-    printf(TERM_SEP_HEAVY_40 "\n\n");
+    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n\n");
 }
 
 static int cmd_list(const char* args, Services* svc) {
@@ -109,7 +110,7 @@ static int cmd_list(const char* args, Services* svc) {
 
     metadata_store_t* store = services_get_metadata_store(svc);
     if (store == NULL) {
-        printf("❌ Failed to access metadata store\n");
+        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
         return -1;
     }
 
@@ -117,12 +118,12 @@ static int cmd_list(const char* args, Services* svc) {
     ChunkMetadata** chunks = metadata_store_list(store, index_name, &count);
 
     if (chunks == NULL || count == 0) {
-        printf("📭 No memories found in index '%s'\n", index_name);
+        ui_printf(UI_OUT, "📭 No memories found in index '%s'\n", index_name);
         return 0;
     }
 
-    printf("\n" TERM_BOLD "Memories in '%s' (%zu total)" TERM_RESET "\n", index_name, count);
-    printf(TERM_SEP_HEAVY_40 "\n\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Memories in '%s' (%zu total)" TERM_RESET "\n", index_name, count);
+    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n\n");
 
     for (size_t i = 0; i < count; i++) {
         print_chunk_summary(chunks[i]);
@@ -134,14 +135,14 @@ static int cmd_list(const char* args, Services* svc) {
 
 static int cmd_search(const char* args, Services* svc) {
     if (args == NULL || strlen(args) == 0) {
-        printf("❌ Please provide a search query\n");
-        printf("Usage: /memory search <query>\n");
+        ui_printf(UI_OUT, "❌ Please provide a search query\n");
+        ui_printf(UI_OUT, "Usage: /memory search <query>\n");
         return -1;
     }
 
     metadata_store_t* store = services_get_metadata_store(svc);
     if (store == NULL) {
-        printf("❌ Failed to access metadata store\n");
+        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
         return -1;
     }
 
@@ -150,12 +151,12 @@ static int cmd_search(const char* args, Services* svc) {
     ChunkMetadata** chunks = metadata_store_search(store, index_name, args, &count);
 
     if (chunks == NULL || count == 0) {
-        printf("🔍 No memories found matching '%s'\n", args);
+        ui_printf(UI_OUT, "🔍 No memories found matching '%s'\n", args);
         return 0;
     }
 
-    printf("\n" TERM_BOLD "Search Results for '%s' (%zu matches)" TERM_RESET "\n", args, count);
-    printf(TERM_SEP_HEAVY_40 "\n\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Search Results for '%s' (%zu matches)" TERM_RESET "\n", args, count);
+    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n\n");
 
     for (size_t i = 0; i < count; i++) {
         print_chunk_summary(chunks[i]);
@@ -167,8 +168,8 @@ static int cmd_search(const char* args, Services* svc) {
 
 static int cmd_show(const char* args, Services* svc) {
     if (args == NULL || strlen(args) == 0) {
-        printf("❌ Please provide a chunk ID\n");
-        printf("Usage: /memory show <chunk_id>\n");
+        ui_printf(UI_OUT, "❌ Please provide a chunk ID\n");
+        ui_printf(UI_OUT, "Usage: /memory show <chunk_id>\n");
         return -1;
     }
 
@@ -176,14 +177,14 @@ static int cmd_show(const char* args, Services* svc) {
     errno = 0;
     unsigned long long parsed = strtoull(args, &endptr, 10);
     if (errno == ERANGE || endptr == args || (endptr != NULL && *endptr != '\0' && !isspace(*endptr))) {
-        printf("❌ Invalid chunk ID: %s\n", args);
+        ui_printf(UI_OUT, "❌ Invalid chunk ID: %s\n", args);
         return -1;
     }
     size_t chunk_id = (size_t)parsed;
 
     metadata_store_t* store = services_get_metadata_store(svc);
     if (store == NULL) {
-        printf("❌ Failed to access metadata store\n");
+        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
         return -1;
     }
 
@@ -202,7 +203,7 @@ static int cmd_show(const char* args, Services* svc) {
     }
 
     if (chunk == NULL) {
-        printf("❌ Chunk #%zu not found\n", chunk_id);
+        ui_printf(UI_OUT, "❌ Chunk #%zu not found\n", chunk_id);
         return -1;
     }
 
@@ -214,9 +215,9 @@ static int cmd_show(const char* args, Services* svc) {
 
 static int cmd_edit(const char* args, Services* svc) {
     if (args == NULL || strlen(args) == 0) {
-        printf("❌ Invalid syntax\n");
-        printf("Usage: /memory edit <chunk_id> <field> <value>\n");
-        printf("Fields: type, source, importance, content\n");
+        ui_printf(UI_OUT, "❌ Invalid syntax\n");
+        ui_printf(UI_OUT, "Usage: /memory edit <chunk_id> <field> <value>\n");
+        ui_printf(UI_OUT, "Fields: type, source, importance, content\n");
         return -1;
     }
 
@@ -228,8 +229,8 @@ static int cmd_edit(const char* args, Services* svc) {
     char* value = strtok(NULL, "");
 
     if (chunk_id_str == NULL || field == NULL || value == NULL) {
-        printf("❌ Invalid syntax\n");
-        printf("Usage: /memory edit <chunk_id> <field> <value>\n");
+        ui_printf(UI_OUT, "❌ Invalid syntax\n");
+        ui_printf(UI_OUT, "Usage: /memory edit <chunk_id> <field> <value>\n");
         free(args_copy);
         return -1;
     }
@@ -240,7 +241,7 @@ static int cmd_edit(const char* args, Services* svc) {
     errno = 0;
     unsigned long long parsed = strtoull(chunk_id_str, &endptr, 10);
     if (errno == ERANGE || endptr == chunk_id_str || (endptr != NULL && *endptr != '\0')) {
-        printf("❌ Invalid chunk ID: %s\n", chunk_id_str);
+        ui_printf(UI_OUT, "❌ Invalid chunk ID: %s\n", chunk_id_str);
         free(args_copy);
         return -1;
     }
@@ -248,7 +249,7 @@ static int cmd_edit(const char* args, Services* svc) {
 
     metadata_store_t* store = services_get_metadata_store(svc);
     if (store == NULL) {
-        printf("❌ Failed to access metadata store\n");
+        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
         free(args_copy);
         return -1;
     }
@@ -268,7 +269,7 @@ static int cmd_edit(const char* args, Services* svc) {
     }
 
     if (chunk == NULL) {
-        printf("❌ Chunk #%zu not found\n", chunk_id);
+        ui_printf(UI_OUT, "❌ Chunk #%zu not found\n", chunk_id);
         free(args_copy);
         return -1;
     }
@@ -278,7 +279,7 @@ static int cmd_edit(const char* args, Services* svc) {
     if (strcmp(field, "type") == 0) {
         new_value = strdup(value);
         if (new_value == NULL) {
-            printf("❌ Memory allocation failed\n");
+            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
             metadata_store_free_chunk(chunk);
             free(args_copy);
             return -1;
@@ -288,7 +289,7 @@ static int cmd_edit(const char* args, Services* svc) {
     } else if (strcmp(field, "source") == 0) {
         new_value = strdup(value);
         if (new_value == NULL) {
-            printf("❌ Memory allocation failed\n");
+            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
             metadata_store_free_chunk(chunk);
             free(args_copy);
             return -1;
@@ -298,7 +299,7 @@ static int cmd_edit(const char* args, Services* svc) {
     } else if (strcmp(field, "importance") == 0) {
         new_value = strdup(value);
         if (new_value == NULL) {
-            printf("❌ Memory allocation failed\n");
+            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
             metadata_store_free_chunk(chunk);
             free(args_copy);
             return -1;
@@ -308,7 +309,7 @@ static int cmd_edit(const char* args, Services* svc) {
     } else if (strcmp(field, "content") == 0) {
         new_value = strdup(value);
         if (new_value == NULL) {
-            printf("❌ Memory allocation failed\n");
+            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
             metadata_store_free_chunk(chunk);
             free(args_copy);
             return -1;
@@ -321,27 +322,27 @@ static int cmd_edit(const char* args, Services* svc) {
         if (embeddings_service_is_configured(embeddings)) {
             vector_t* new_vector = embeddings_service_text_to_vector(embeddings, value);
             if (new_vector == NULL) {
-                printf("⚠️  Warning: Failed to create embedding for updated content\n");
+                ui_printf(UI_OUT, "⚠️  Warning: Failed to create embedding for updated content\n");
             } else {
                 vector_db_service_t* vdb_service = services_get_vector_db(svc);
                 if (vdb_service == NULL || vector_db_service_update_vector(vdb_service, index_name, new_vector, chunk_id) != 0) {
-                    printf("⚠️  Warning: Failed to update vector embedding\n");
+                    ui_printf(UI_OUT, "⚠️  Warning: Failed to update vector embedding\n");
                 }
                 embeddings_service_free_vector(new_vector);
             }
         }
     } else {
         valid_field = false;
-        printf("❌ Invalid field '%s'\n", field);
-        printf("Valid fields: type, source, importance, content\n");
+        ui_printf(UI_OUT, "❌ Invalid field '%s'\n", field);
+        ui_printf(UI_OUT, "Valid fields: type, source, importance, content\n");
     }
 
     if (valid_field) {
         if (metadata_store_update(store, chunk) != 0) {
-            printf("❌ Failed to update metadata\n");
+            ui_printf(UI_OUT, "❌ Failed to update metadata\n");
         } else {
-            printf("✅ Successfully updated chunk #%zu\n", chunk_id);
-            printf("   %s = %s\n", field, value);
+            ui_printf(UI_OUT, "✅ Successfully updated chunk #%zu\n", chunk_id);
+            ui_printf(UI_OUT, "   %s = %s\n", field, value);
         }
     }
 
@@ -355,7 +356,7 @@ static int cmd_indices(const char* args, Services* svc) {
 
     vector_db_service_t* vdb_service = services_get_vector_db(svc);
     if (vdb_service == NULL) {
-        printf("❌ Failed to access vector database\n");
+        ui_printf(UI_OUT, "❌ Failed to access vector database\n");
         return -1;
     }
 
@@ -363,25 +364,25 @@ static int cmd_indices(const char* args, Services* svc) {
     char** indices = vector_db_service_list_indices(vdb_service, &count);
 
     if (indices == NULL || count == 0) {
-        printf("📭 No indices found\n");
+        ui_printf(UI_OUT, "📭 No indices found\n");
         return 0;
     }
 
-    printf("\n" TERM_BOLD "Available Indices (%zu total)" TERM_RESET "\n", count);
-    printf(TERM_SEP_HEAVY_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Available Indices (%zu total)" TERM_RESET "\n", count);
+    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n");
 
     for (size_t i = 0; i < count; i++) {
         size_t size = vector_db_service_get_index_size(vdb_service, indices[i]);
         size_t capacity = vector_db_service_get_index_capacity(vdb_service, indices[i]);
 
-        printf(TERM_BOLD "%s" TERM_RESET "\n", indices[i]);
-        printf("   Vectors: %zu / %zu", size, capacity);
+        ui_printf(UI_OUT, TERM_BOLD "%s" TERM_RESET "\n", indices[i]);
+        ui_printf(UI_OUT, "   Vectors: %zu / %zu", size, capacity);
 
         if (capacity > 0) {
             float usage = (float)size / capacity * 100;
-            printf(" (%.1f%% used)", usage);
+            ui_printf(UI_OUT, " (%.1f%% used)", usage);
         }
-        printf("\n\n");
+        ui_printf(UI_OUT, "\n\n");
 
         free(indices[i]);
     }
@@ -399,12 +400,12 @@ static int cmd_stats(const char* args, Services* svc) {
 
     vector_db_service_t* vdb_service = services_get_vector_db(svc);
     if (vdb_service == NULL) {
-        printf("❌ Failed to access vector database\n");
+        ui_printf(UI_OUT, "❌ Failed to access vector database\n");
         return -1;
     }
 
     if (!vector_db_service_has_index(vdb_service, index_name)) {
-        printf("❌ Index '%s' not found\n", index_name);
+        ui_printf(UI_OUT, "❌ Index '%s' not found\n", index_name);
         return -1;
     }
 
@@ -420,21 +421,21 @@ static int cmd_stats(const char* args, Services* svc) {
         }
     }
 
-    printf("\n" TERM_BOLD "Statistics for '%s'" TERM_RESET "\n", index_name);
-    printf(TERM_SEP_HEAVY_40 "\n");
-    printf("📈 Vectors:      %zu / %zu", size, capacity);
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Statistics for '%s'" TERM_RESET "\n", index_name);
+    ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n");
+    ui_printf(UI_OUT, "📈 Vectors:      %zu / %zu", size, capacity);
     if (capacity > 0) {
         float usage = (float)size / capacity * 100;
-        printf(" (%.1f%% used)", usage);
+        ui_printf(UI_OUT, " (%.1f%% used)", usage);
     }
-    printf("\n");
-    printf("📄 Metadata:     %zu chunks\n", metadata_count);
+    ui_printf(UI_OUT, "\n");
+    ui_printf(UI_OUT, "📄 Metadata:     %zu chunks\n", metadata_count);
 
     if (size != metadata_count) {
-        printf("⚠️  Warning:     Vector count doesn't match metadata count\n");
+        ui_printf(UI_OUT, "⚠️  Warning:     Vector count doesn't match metadata count\n");
     }
 
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
@@ -475,7 +476,7 @@ int process_memory_command(const char *args, AgentSession *session) {
     } else if (strcmp(subcommand, "stats") == 0) {
         return cmd_stats(subargs, svc);
     } else {
-        printf("❌ Unknown subcommand: %s\n", subcommand);
+        ui_printf(UI_OUT, "❌ Unknown subcommand: %s\n", subcommand);
         print_help();
         return -1;
     }

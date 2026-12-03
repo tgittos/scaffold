@@ -82,7 +82,7 @@ int slash_command_dispatch(const char *line, AgentSession *session) {
         tok_len++;
     }
     cmd_token[tok_len] = '\0';
-    fprintf(stderr, "Unknown command '%s'. Type /help for commands.\n", cmd_token);
+    ui_printf(UI_ERR, "Unknown command '%s'. Type /help for commands.\n", cmd_token);
     return SLASH_NOT_FOUND;
 }
 
@@ -93,35 +93,35 @@ bool repl_should_forward_to_llm(const char *line) {
 static int handle_help(const char *args, AgentSession *session) {
     (void)args;
     (void)session;
-    printf("\n" TERM_BOLD "Available Commands" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Available Commands" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
     for (int i = 0; i < g_command_count; i++) {
-        printf("  " TERM_BOLD "/%-10s" TERM_RESET "  %s\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "/%-10s" TERM_RESET "  %s\n",
                g_commands[i].name, g_commands[i].description);
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
 static int handle_plugins(const char *args, AgentSession *session) {
     (void)args;
     if (!session) {
-        printf("  No session available\n");
+        ui_printf(UI_OUT, "  No session available\n");
         return 0;
     }
 
     PluginManager *mgr = &session->plugin_manager;
-    printf("\n" TERM_BOLD "Plugins" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Plugins" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
 
     if (mgr->count == 0) {
-        printf("  No plugins loaded\n");
+        ui_printf(UI_OUT, "  No plugins loaded\n");
         char *dir = plugin_manager_get_plugins_dir();
         if (dir) {
-            printf("  Directory: %s\n", dir);
+            ui_printf(UI_OUT, "  Directory: %s\n", dir);
             free(dir);
         }
-        printf("\n");
+        ui_printf(UI_OUT, "\n");
         return 0;
     }
 
@@ -129,31 +129,31 @@ static int handle_plugins(const char *args, AgentSession *session) {
         PluginProcess *p = &mgr->plugins[i];
         if (!p->initialized) continue;
 
-        printf("  " TERM_BOLD "%s" TERM_RESET " v%s",
+        ui_printf(UI_OUT, "  " TERM_BOLD "%s" TERM_RESET " v%s",
                p->manifest.name, p->manifest.version);
         if (p->manifest.description && p->manifest.description[0]) {
-            printf(" - %s", p->manifest.description);
+            ui_printf(UI_OUT, " - %s", p->manifest.description);
         }
-        printf("\n");
-        printf("    PID: %d  Priority: %d\n", p->pid, p->manifest.priority);
+        ui_printf(UI_OUT, "\n");
+        ui_printf(UI_OUT, "    PID: %d  Priority: %d\n", p->pid, p->manifest.priority);
 
         if (p->manifest.hook_count > 0) {
-            printf("    Hooks: ");
+            ui_printf(UI_OUT, "    Hooks: ");
             for (int j = 0; j < p->manifest.hook_count; j++) {
-                printf("%s%s", j > 0 ? ", " : "", p->manifest.hooks[j]);
+                ui_printf(UI_OUT, "%s%s", j > 0 ? ", " : "", p->manifest.hooks[j]);
             }
-            printf("\n");
+            ui_printf(UI_OUT, "\n");
         }
 
         if (p->manifest.tool_count > 0) {
-            printf("    Tools: ");
+            ui_printf(UI_OUT, "    Tools: ");
             for (int j = 0; j < p->manifest.tool_count; j++) {
-                printf("%s%s", j > 0 ? ", " : "", p->manifest.tools[j].name);
+                ui_printf(UI_OUT, "%s%s", j > 0 ? ", " : "", p->manifest.tools[j].name);
             }
-            printf("\n");
+            ui_printf(UI_OUT, "\n");
         }
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
