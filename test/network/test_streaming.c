@@ -295,6 +295,37 @@ void test_emit_text_with_callback(void)
     streaming_context_free(ctx);
 }
 
+void test_emit_text_hides_tool_call_markup(void)
+{
+    StreamingContext* ctx = streaming_context_create();
+    TEST_ASSERT_NOT_NULL(ctx);
+    ctx->on_text_chunk = test_text_callback;
+
+    streaming_emit_text(ctx, "Hi <tool", 8);
+    streaming_emit_text(ctx, "_call> <function=shell>ls</function> </tool", 43);
+    streaming_emit_text(ctx, "_call> bye <tool>", 17);
+    streaming_emit_complete(ctx, "stop");
+
+    TEST_ASSERT_EQUAL_STRING("Hi  bye <tool>", callback_text_buffer);
+    TEST_ASSERT_EQUAL_STRING("Hi <tool_call> <function=shell>ls</function> </tool_call> bye <tool>", ctx->text_content);
+
+    streaming_context_free(ctx);
+}
+
+void test_emit_complete_flushes_held_prefix(void)
+{
+    StreamingContext* ctx = streaming_context_create();
+    TEST_ASSERT_NOT_NULL(ctx);
+    ctx->on_text_chunk = test_text_callback;
+
+    streaming_emit_text(ctx, "a <tool_c", 9);
+    TEST_ASSERT_EQUAL_STRING("a ", callback_text_buffer);
+    streaming_emit_complete(ctx, "stop");
+    TEST_ASSERT_EQUAL_STRING("a <tool_c", callback_text_buffer);
+
+    streaming_context_free(ctx);
+}
+
 void test_emit_text_null_safety(void)
 {
     StreamingContext* ctx = streaming_context_create();
@@ -614,6 +645,8 @@ void test_line_buffer_growth(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_emit_text_hides_tool_call_markup);
+    RUN_TEST(test_emit_complete_flushes_held_prefix);
 
     // Lifecycle tests
     RUN_TEST(test_streaming_context_create);

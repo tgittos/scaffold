@@ -240,6 +240,38 @@ int streaming_process_sse_line(StreamingContext* ctx, const char* line, size_t l
 }
 
 
+static const char TOOL_OPEN[] = "<tool_call>";
+static const char TOOL_CLOSE[] = "</tool_call>";
+
+/* Length of the longest suffix of buf[0..len) that is a proper prefix of tag. */
+static size_t partial_tag_len(const char* buf, size_t len, const char* tag) {
+    size_t max = strlen(tag) - 1;
+    for (size_t k = len < max ? len : max; k > 0; k--) {
+        if (memcmp(buf + len - k, tag, k) == 0) return k;
+    }
+    return 0;
+}
+
+/* Passes new text to on_text_chunk, skipping <tool_call> blocks that a
+ * model wrote as plain text. A possible tag start at the end is held until
+ * more text arrives and released by `final`; an unclosed block stays hidden. */
+static void release_text(StreamingContext* ctx, int final) {
+    while (ctx->text_shown < ctx->text_len) {
+        const char* from = ctx->text_content + ctx->text_shown;
+        const char* hit = strstr(from, ctx->in_tool_markup ? TOOL_CLOSE : TOOL_OPEN);
+        if (ctx->in_tool_markup && hit == NULL && !final) return;
+        size_t end = hit ? (size_t)(hit - ctx->text_content) : ctx->text_len;
+        if (hit == NULL && !final) end -= partial_tag_len(from, ctx->text_len - ctx->text_shown, TOOL_OPEN);
+        if (!ctx->in_tool_markup && end > ctx->text_shown && ctx->on_text_chunk != NULL) {
+            ctx->on_text_chunk(from, end - ctx->text_shown, ctx->user_data);
+        }
+        ctx->text_shown = end;
+        if (hit == NULL) return;
+        ctx->text_shown += strlen(ctx->in_tool_markup ? TOOL_CLOSE : TOOL_OPEN);
+        ctx->in_tool_markup = !ctx->in_tool_markup;
+    }
+}
+
 void streaming_emit_text(StreamingContext* ctx, const char* text, size_t len) {
     if (ctx == NULL || text == NULL || len == 0) {
         return;
@@ -255,9 +287,7 @@ void streaming_emit_text(StreamingContext* ctx, const char* text, size_t len) {
     ctx->text_len += len;
     ctx->text_content[ctx->text_len] = '\0';
 
-    if (ctx->on_text_chunk != NULL) {
-        ctx->on_text_chunk(text, len, ctx->user_data);
-    }
+    release_text(ctx, 0);
 }
 
 void streaming_emit_thinking(StreamingContext* ctx, const char* text, size_t len) {
@@ -410,6 +440,7 @@ void streaming_emit_complete(StreamingContext* ctx, const char* stop_reason) {
      * servers commonly follow the error with a [DONE] sentinel, and callers
      * rely on STREAM_STATE_ERROR to distinguish a failed round from an
      * empty-but-successful one. */
+    release_text(ctx, 1);
     if (ctx->state == STREAM_STATE_ERROR) {
         return;
     }
