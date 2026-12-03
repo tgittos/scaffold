@@ -1,0 +1,83 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "../components/markdown_parse.hpp"
+
+namespace tui::app {
+
+enum class TurnKind { User, Continue, Unsaved };
+enum class Level { Info, Warn, Error };
+enum class ItemKind { UserMessage, Thinking, Answer, ToolGroup, Notice, Error, CommandOutput };
+
+/* A committed piece of the transcript. Answer and Thinking carry blocks;
+ * the rest carry text, one or more lines without a trailing newline. */
+struct TranscriptItem {
+    ItemKind kind;
+    std::vector<MdBlock> blocks;
+    std::string text;
+    Level level = Level::Info;
+    bool err = false;  // belongs on stderr
+};
+
+struct ToolActivity {
+    std::string id, name, args, progress;
+    int64_t started_ms = 0;
+};
+
+struct Status {
+    std::string model;
+    int context_window = 0;
+    int prompt_tokens = 0;
+    int completion_tokens = 0;
+    int last_response_tokens = 0;
+    int mode = 0;
+    std::vector<std::pair<std::string, int>> agents;  // task, elapsed seconds
+    bool context_known = false;
+};
+
+struct AppState {
+    std::vector<TranscriptItem> transcript;
+    MarkdownStream answer;
+    MarkdownStream thinking;
+    std::optional<TurnKind> turn;
+    std::vector<ToolActivity> tools;
+    std::vector<std::string> queued;
+    Status status;
+    std::optional<std::string> open_view;
+    bool busy = false;
+    size_t turn_first_item = 0;  // transcript index where the current turn's items begin
+};
+
+namespace ev {
+struct TurnStart { TurnKind kind; std::string user_text; };
+struct TextDelta { std::string bytes; };
+struct ThinkingDelta { std::string bytes; };
+struct RoundEnd { int input_tokens = 0, output_tokens = 0; };
+struct ToolStart { std::string id, name, args; };  // args: the display summary
+struct ToolProgress { std::string line; };
+struct ToolEnd { std::string id, name; bool ok = true; std::string result; };
+struct TurnEnd { bool ok = true; bool cancelled = false; std::string error; bool context_full = false; };
+struct Notice { Level level = Level::Info; std::string text; };
+struct StatusPatch {
+    std::optional<std::string> model;
+    std::optional<int> context_window, prompt_tokens, completion_tokens, last_response_tokens, mode;
+    std::optional<std::vector<std::pair<std::string, int>>> agents;
+    bool invalidate_context = false;
+};
+struct Print { bool is_err = false; std::string text; };  // one or more complete lines
+struct Queued { std::vector<std::string> pending; };
+struct OpenView { std::string name; std::string args; };
+}  // namespace ev
+
+using Event = std::variant<ev::TurnStart, ev::TextDelta, ev::ThinkingDelta, ev::RoundEnd, ev::ToolStart, ev::ToolProgress,
+                           ev::ToolEnd, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::OpenView>;
+
+void reduce(AppState& s, Event e, int64_t now_ms);
+
+}  // namespace tui::app
