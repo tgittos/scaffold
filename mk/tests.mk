@@ -51,7 +51,7 @@ TUI_RENDER_OBJECTS := $(LIBDIR)/ui/tui/term/tty_backend.o $(LIBDIR)/ui/tui/rende
 TUI_CORE_OBJECTS := $(LIBDIR)/ui/tui/core/element.o $(LIBDIR)/ui/tui/core/scheduler.o $(LIBDIR)/ui/tui/core/reconciler.o $(LIBDIR)/ui/tui/layout/flex.o $(LIBDIR)/ui/tui/core/root.o $(LIBDIR)/ui/tui/render/painter.o $(LIBDIR)/ui/tui/testing.o \
     $(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/input/focus.o $(LIBDIR)/ui/tui/input/keymap.o
 TUI_COMPONENT_OBJECTS := $(LIBDIR)/ui/tui/components/basic.o $(LIBDIR)/ui/tui/components/history.o $(LIBDIR)/ui/tui/components/line_editor.o $(LIBDIR)/ui/tui/components/text_input.o $(LIBDIR)/ui/tui/components/scroll_view.o $(LIBDIR)/ui/tui/components/select_list.o $(LIBDIR)/ui/tui/components/confirm.o $(LIBDIR)/ui/tui/components/table.o $(LIBDIR)/ui/tui/components/highlight.o $(LIBDIR)/ui/tui/components/code_block.o $(LIBDIR)/ui/tui/components/markdown_parse.o $(LIBDIR)/ui/tui/components/markdown.o $(HISTORY_LIB)
-TUI_APP_OBJECTS := $(LIBDIR)/ui/tui/app/reducer.o $(LIBDIR)/ui/tui/app/sinks.o
+TUI_APP_OBJECTS := $(LIBDIR)/ui/tui/app/reducer.o $(LIBDIR)/ui/tui/app/sinks.o $(LIBDIR)/ui/tui/app/view.o
 VT_SCREEN := $(TESTDIR)/ui/tui/vt_screen.o
 
 $(eval $(call def_test_cxx,utf8,ui/tui/test_utf8,$(LIBDIR)/ui/tui/text/utf8.o))
@@ -83,6 +83,7 @@ $(eval $(call def_test_cxx,code_block,ui/tui/test_code_block,$(TUI_COMPONENT_OBJ
 $(eval $(call def_test_cxx,markdown_parse,ui/tui/test_markdown_parse,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,markdown_render,ui/tui/test_markdown_render,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,app_reducer,ui/tui/test_app_reducer,$(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,app_view,ui/tui/test_app_view,$(VT_SCREEN) $(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 
 # C callers of the text module (C test, C++ objects, so linked with cosmoc++)
 $(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))

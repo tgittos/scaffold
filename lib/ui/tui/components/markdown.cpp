@@ -76,7 +76,7 @@ Element gutter(const char* glyph) {
 }
 
 struct BlockElement {
-    Element operator()(const MdParagraph& b) const { return inline_text(b.inlines); }
+    Element operator()(const MdParagraph& b) const { return inline_text(b.inlines, {.color = token}); }
     Element operator()(const MdHeading& b) const {
         TextProps p{.color = "heading"};
         if (b.level == 1) p.underline = true;
@@ -85,7 +85,8 @@ struct BlockElement {
     Element operator()(const MdListItem& b) const {
         const std::string marker = b.ordered ? std::to_string(b.number) + "." : "•";
         return Box({.padding_left = 2 * b.depth},
-                   {Box({.shrink = 0, .padding_right = 1}, {Text({}, marker)}), Box({.grow = 1}, {inline_text(b.inlines)})});
+                   {Box({.shrink = 0, .padding_right = 1}, {Text({.color = token}, marker)}),
+                    Box({.grow = 1}, {inline_text(b.inlines, {.color = token})})});
     }
     Element operator()(const MdCodeLine& b) const {
         switch (b.pos) {
@@ -123,6 +124,7 @@ struct BlockElement {
                    {Text({.dim = true, .wrap = TextWrap::Hard}, line)});
     }
     HighlightState* st;
+    std::string token;
 };
 
 Element markdown_render(const MarkdownProps& p, Hooks&) {
@@ -147,7 +149,9 @@ Element markdown_render(const MarkdownProps& p, Hooks&) {
 
 }  // namespace
 
-Element render_block(const MdBlock& b, HighlightState* st) { return std::visit(BlockElement{st}, b); }
+Element render_block(const MdBlock& b, HighlightState* st, const std::string& token) {
+    return std::visit(BlockElement{st, token}, b);
+}
 
 Element Markdown(MarkdownProps p, Key key) { return create(markdown_render, std::move(p), std::move(key)); }
 

@@ -10,7 +10,8 @@ namespace tui {
 
 /* One parsed block as elements. A code body line highlights with `st`, the
  * state of its fence; without one it starts fresh. */
-Element render_block(const MdBlock& b, HighlightState* st = nullptr);
+/* `token` styles paragraph and list text. */
+Element render_block(const MdBlock& b, HighlightState* st = nullptr, const std::string& token = "text");
 
 struct MarkdownProps {
     std::string source;

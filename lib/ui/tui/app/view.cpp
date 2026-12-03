@@ -1,0 +1,228 @@
+#include "view.hpp"
+
+#include <map>
+#include <memory>
+
+#include "../components/basic.hpp"
+#include "../components/markdown.hpp"
+#include "../components/text_input.hpp"
+#include "../text/text.hpp"
+
+namespace tui::app {
+
+namespace {
+
+bool has_blocks(ItemKind k) { return k == ItemKind::Answer || k == ItemKind::Thinking; }
+
+const char* token_of(ItemKind k) { return k == ItemKind::Thinking ? "thinking" : "text"; }
+
+/* One committed row group of the transcript: a block of an Answer or
+ * Thinking item, or a line of a text item. Items only grow at the end, so
+ * the list of units only grows at the end and Static can commit each once. */
+struct Unit {
+    size_t item;
+    size_t part;
+    size_t offset = 0, length = 0;  // a text line's bytes within the item
+};
+
+std::vector<Unit> units_of(const AppState& s) {
+    std::vector<Unit> out;
+    for (size_t i = 0; i < s.transcript.size(); i++) {
+        const TranscriptItem& it = s.transcript[i];
+        if (has_blocks(it.kind)) {
+            for (size_t k = 0; k < it.blocks.size(); k++) out.push_back({i, k});
+            continue;
+        }
+        size_t start = 0;
+        for (size_t k = 0;; k++) {
+            const size_t nl = it.text.find('\n', start);
+            const size_t end = nl == std::string::npos ? it.text.size() : nl;
+            out.push_back({i, k, start, end - start});
+            if (nl == std::string::npos) break;
+            start = nl + 1;
+        }
+    }
+    return out;
+}
+
+Element text_line(const TranscriptItem& it, const std::string& line) {
+    switch (it.kind) {
+        case ItemKind::UserMessage: return Text({}, {Text({.color = "prompt"}, "> "), Text({}, line)});
+        case ItemKind::Error: return Text({.color = "error"}, line);
+        case ItemKind::Notice:
+            return Text({.color = it.level == Level::Error ? "error" : it.level == Level::Warn ? "warning" : "text"}, line);
+        case ItemKind::ToolGroup: {
+            if (line.rfind("✓", 0) == 0) return Text({}, {Text({.color = "success"}, "✓"), Text({}, line.substr(3))});
+            if (line.rfind("✗", 0) == 0) return Text({}, {Text({.color = "error"}, "✗"), Text({}, line.substr(3))});
+            return Text({.color = "error"}, line);
+        }
+        default: return Text({}, line);
+    }
+}
+
+int margin_between(const AppState& s, const Unit* prev, const Unit& u) {
+    if (!prev) return 0;
+    const TranscriptItem& a = s.transcript[prev->item];
+    const TranscriptItem& b = s.transcript[u.item];
+    if (prev->item != u.item) return gap(a.kind, b.kind);
+    return has_blocks(b.kind) ? markdown_gap(a.blocks[prev->part], b.blocks[u.part]) : 0;
+}
+
+Element with_margin(Element e, int rows) {
+    if (rows <= 0) return e;
+    return Box({.direction = FlexDirection::Column, .margin_top = rows}, {std::move(e)});
+}
+
+/* Highlight state per code fence, keyed by item, carried between units. */
+using Fences = std::map<size_t, HighlightState>;
+
+Element render_unit(const AppState& s, const std::vector<Unit>& units, size_t i, Fences& fences) {
+    const Unit& u = units[i];
+    const TranscriptItem& it = s.transcript[u.item];
+    Element e;
+    if (has_blocks(it.kind)) {
+        const MdBlock& b = it.blocks[u.part];
+        const auto* code = std::get_if<MdCodeLine>(&b);
+        if (code && code->pos == MdCodeLine::Open) fences[u.item] = HighlightState{};
+        e = render_block(b, code ? &fences[u.item] : nullptr, token_of(it.kind));
+    } else {
+        e = text_line(it, it.text.substr(u.offset, u.length));
+    }
+    return with_margin(std::move(e), margin_between(s, i > 0 ? &units[i - 1] : nullptr, u));
+}
+
+std::string tokens(int n) {
+    char buf[16];
+    if (n >= 10000000) snprintf(buf, sizeof(buf), "%dM", (n + 500000) / 1000000);
+    else if (n >= 1000000) snprintf(buf, sizeof(buf), "%.1fM", n / 1000000.0);
+    else if (n >= 10000) snprintf(buf, sizeof(buf), "%dk", (n + 500) / 1000);
+    else if (n >= 1000) snprintf(buf, sizeof(buf), "%.1fk", n / 1000.0);
+    else snprintf(buf, sizeof(buf), "%d", n);
+    return buf;
+}
+
+struct ToolRowProps {
+    ToolActivity tool;
+    bool operator==(const ToolRowProps&) const = default;
+};
+
+Element tool_row(const ToolRowProps& p, Hooks& h) {
+    auto [tick, set_tick] = h.use_state_fn(0);
+    h.use_interval(1000, [set_tick = set_tick] { set_tick([](const int& t) { return t + 1; }); });
+    const int64_t secs = std::max<int64_t>(0, (h.now() - p.tool.started_ms) / 1000);
+    std::vector<Element> spans;
+    if (!p.tool.args.empty()) spans.push_back(Text({.dim = true}, "(" + p.tool.args + ") "));
+    spans.push_back(Text({}, std::to_string(secs) + "s"));
+    if (!p.tool.progress.empty()) spans.push_back(Text({.dim = true}, " " + truncate(p.tool.progress, 60)));
+    return Box({}, {Spinner({.label = p.tool.name}, p.tool.id),
+                    Box({.padding_left = 1}, {Text({.wrap = TextWrap::TruncateEnd}, std::move(spans))})});
+}
+
+Element footer(const AppState& s) {
+    const std::string left = footer_left(s.status, s.busy);
+    const std::string right = footer_right(s.status);
+    if (left.empty() && right.empty()) return nullptr;
+    std::string color = "dim";
+    if (s.status.context_window > 0 && s.status.prompt_tokens > 0) {
+        const double pct = s.status.prompt_tokens * 100.0 / s.status.context_window;
+        if (pct > 90.0) color = "error";
+        else if (pct > 70.0) color = "warning";
+    }
+    /* The right side shrinks first, so the row never wraps. */
+    return Box({.width = Dim::pct(100)},
+               {Box({.shrink = 0}, {Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left)}), Spacer(),
+                Box({.shrink = 1, .min_width = Dim::cells(0)},
+                    {Text({.color = color, .wrap = TextWrap::TruncateStart}, right)})},
+               "footer");
+}
+
+}  // namespace
+
+int gap(ItemKind prev, ItemKind next) {
+    if (prev == ItemKind::ToolGroup && next == ItemKind::ToolGroup) return 0;
+    return 1;
+}
+
+Element render_item(const TranscriptItem& item) {
+    AppState one;
+    one.transcript.push_back(item);
+    const std::vector<Unit> units = units_of(one);
+    Fences fences;
+    std::vector<Element> rows;
+    for (size_t i = 0; i < units.size(); i++) rows.push_back(render_unit(one, units, i, fences));
+    return Box({.direction = FlexDirection::Column}, std::move(rows));
+}
+
+std::string footer_left(const Status& s, bool busy) {
+    const int session = s.prompt_tokens + s.completion_tokens;
+    if (busy) return "  ● Working...";
+    if (!s.agents.empty()) {
+        const size_t n = s.agents.size();
+        std::string line = "  " + std::to_string(n) + (n > 1 ? " agents: " : " agent: ");
+        for (size_t i = 0; i < n && i < 3; i++) {
+            if (i > 0) line += ", ";
+            line += truncate(s.agents[i].first, 20, Truncate::End, "...") + " (" + std::to_string(s.agents[i].second) + "s)";
+        }
+        if (n > 3) line += ", +" + std::to_string(n - 3) + " more";
+        if (session > 0) line += "       " + tokens(session) + " tokens";
+        return line;
+    }
+    if (s.last_response_tokens > 0) {
+        std::string line = "  └ " + tokens(s.last_response_tokens) + " tokens";
+        if (session > 0) line += "       " + tokens(session) + " session";
+        return line;
+    }
+    return "";
+}
+
+std::string footer_right(const Status& s) {
+    std::string ctx;
+    if (s.context_window > 0) {
+        if (s.prompt_tokens > 0) {
+            char pct[32];
+            snprintf(pct, sizeof(pct), "%.1f%%", s.prompt_tokens * 100.0 / s.context_window);
+            ctx = std::string(pct) + "/" + tokens(s.context_window);
+        } else {
+            ctx = "?/" + tokens(s.context_window);
+        }
+    } else if (!s.model.empty()) {
+        ctx = "?";
+    }
+    if (s.model.empty()) return ctx;
+    return ctx + "  " + s.model;
+}
+
+Element App(const AppProps& p, Hooks& h) {
+    h.use_store(*p.store, +[](const AppState& s) { return s.revision; });
+    const AppState& s = p.store->state();
+    auto fences = h.use_ref(std::make_shared<Fences>());
+    auto units = std::make_shared<std::vector<Unit>>(units_of(s));
+    Store<AppState>* store = p.store;
+
+    std::vector<Element> rows;
+    rows.push_back(Static(units->size(), [store, units, fences](size_t i) {
+        return render_unit(store->state(), *units, i, *fences);
+    }, "transcript"));
+
+    const Unit* last = units->empty() ? nullptr : &units->back();
+    for (const MarkdownStream* m : {&s.thinking, &s.answer}) {
+        const std::optional<MdBlock> tail = m->tail();
+        if (!tail) continue;
+        const ItemKind kind = m == &s.answer ? ItemKind::Answer : ItemKind::Thinking;
+        int margin = 0;
+        if (last) {
+            const TranscriptItem& li = s.transcript[last->item];
+            margin = li.kind == kind && last->item >= s.turn_first_item ? markdown_gap(li.blocks[last->part], *tail)
+                                                                        : gap(li.kind, kind);
+        }
+        rows.push_back(with_margin(render_block(*tail, nullptr, token_of(kind)), margin));
+    }
+    for (const ToolActivity& t : s.tools) rows.push_back(create(tool_row, ToolRowProps{t}, t.id));
+    for (const std::string& q : s.queued) rows.push_back(Text({.dim = true}, "(queued) " + q));
+    rows.push_back(footer(s));
+    /* Keyed: the rows above come and go, and the prompt must keep its text. */
+    rows.push_back(TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof}, "prompt"));
+    return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));
+}
+
+}  // namespace tui::app

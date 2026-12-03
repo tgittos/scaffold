@@ -28,6 +28,7 @@ struct TranscriptItem {
 struct ToolActivity {
     std::string id, name, args, progress;
     int64_t started_ms = 0;
+    bool operator==(const ToolActivity&) const = default;
 };
 
 struct Status {
@@ -52,6 +53,7 @@ struct AppState {
     std::optional<std::string> open_view;
     bool busy = false;
     size_t turn_first_item = 0;  // transcript index where the current turn's items begin
+    uint64_t revision = 0;       // bumped by every reduce(); views subscribe to it
 };
 
 namespace ev {

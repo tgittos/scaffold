@@ -270,6 +270,7 @@ public:
 
     const Theme& use_theme();
     Size use_terminal_size();
+    int64_t now() const;  // the scheduler clock, in ms
     Rect use_layout_rect();
     /* Returns a reader of content_height() for this instance's first host on
      * the last laid-out frame, evaluated when called; valid while mounted. */

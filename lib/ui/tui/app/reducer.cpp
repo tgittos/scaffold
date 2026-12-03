@@ -141,6 +141,9 @@ struct Reducer {
 
 }  // namespace
 
-void reduce(AppState& s, Event e, int64_t now_ms) { std::visit(Reducer{s, now_ms}, e); }
+void reduce(AppState& s, Event e, int64_t now_ms) {
+    std::visit(Reducer{s, now_ms}, e);
+    s.revision++;
+}
 
 }  // namespace tui::app

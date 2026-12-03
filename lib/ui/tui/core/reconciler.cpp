@@ -126,6 +126,8 @@ void Hooks::use_interval(int ms, std::function<void()> fn) {
 const Theme& Hooks::use_theme() { return tree_.theme_; }
 Size Hooks::use_terminal_size() { return tree_.size_; }
 
+int64_t Hooks::now() const { return tree_.scheduler().now(); }
+
 Rect Hooks::use_layout_rect() {
     Instance* h = first_host(inst_);
     inst_.watched_rect = h ? h->layout.rect : Rect{};
