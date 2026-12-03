@@ -1,0 +1,48 @@
+#ifndef LIB_UI_TUI_APP_UI_H
+#define LIB_UI_TUI_APP_UI_H
+
+/* The C interface to scaffold's terminal UI. Every function may be called
+ * from any thread and never throws; on an internal failure the text is
+ * written to stderr unformatted. */
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum { UI_SINK_AUTO, UI_SINK_TTY, UI_SINK_PLAIN } UiSinkKind;
+typedef enum { UI_TURN_USER, UI_TURN_CONTINUE, UI_TURN_UNSAVED } UiTurnKind;
+typedef enum { UI_INFO, UI_WARN, UI_ERROR } UiLevel;
+typedef enum { UI_OUT, UI_ERR } UiStream;
+
+/* AUTO picks TTY when stdout is a terminal, TERM is not "dumb", and this is
+ * neither JSON mode nor a child process; otherwise PLAIN. In JSON mode the
+ * plain sink writes to stderr so stdout stays JSONL. */
+int ui_init(UiSinkKind kind, int json_mode, int child_process);
+void ui_shutdown(void);
+UiSinkKind ui_sink(void);
+
+void ui_turn_start(UiTurnKind kind, const char *user_text);
+void ui_turn_end(int ok, int cancelled, int context_full, const char *error);
+void ui_text_delta(const char *bytes, size_t len);
+void ui_thinking_delta(const char *bytes, size_t len);
+void ui_round_end(int input_tokens, int output_tokens);
+void ui_tool_start(const char *id, const char *name, const char *args);
+void ui_tool_progress(const char *line);
+void ui_tool_end(const char *id, const char *name, int ok, const char *result);
+void ui_notice(UiLevel level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void ui_status_model(const char *model, int context_window);
+void ui_status_tokens(int prompt_tokens, int completion_tokens);
+void ui_status_last_response(int tokens);
+void ui_status_mode(int mode);
+void ui_status_agents(int count, const char *const *tasks, const int *elapsed_secs);
+void ui_status_invalidate_context(void);
+void ui_queued(const char *const *pending, int count);
+void ui_flush(void); /* returns once queued events are on the terminal */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

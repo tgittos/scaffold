@@ -1,5 +1,9 @@
 #include "unity.h"
 #include "ui/tui/app/state.hpp"
+#include "ui/tui/app/sinks.hpp"
+
+#include <cstdio>
+#include <cstring>
 
 #include <string>
 
@@ -95,6 +99,79 @@ static void test_status_and_print(void) {
     TEST_ASSERT_EQUAL_STRING("memory", s.open_view->c_str());
 }
 
+static void test_thinking_commits_before_answer(void) {
+    AppState s;
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::ThinkingDelta{"a\n\nb"}, 0);
+    reduce(s, ev::TextDelta{"c\n\nd"}, 0);
+    reduce(s, ev::RoundEnd{1, 1}, 0);
+    TEST_ASSERT_EQUAL(2, s.transcript.size());
+    TEST_ASSERT_EQUAL(ItemKind::Thinking, s.transcript[0].kind);
+    TEST_ASSERT_EQUAL(2, s.transcript[0].blocks.size());
+    TEST_ASSERT_EQUAL(ItemKind::Answer, s.transcript[1].kind);
+    TEST_ASSERT_EQUAL(2, s.transcript[1].blocks.size());
+}
+
+static void test_print_keeps_its_stream(void) {
+    AppState s;
+    reduce(s, ev::Print{false, "out\n"}, 0);
+    reduce(s, ev::Print{true, "warn\n"}, 0);
+    reduce(s, ev::Print{true, "more\n"}, 0);
+    TEST_ASSERT_EQUAL(2, s.transcript.size());
+    TEST_ASSERT_FALSE(s.transcript[0].err);
+    TEST_ASSERT_TRUE(s.transcript[1].err);
+    TEST_ASSERT_EQUAL_STRING("warn\nmore", s.transcript[1].text.c_str());
+}
+
+static void test_invalidate_context_forgets_prompt_tokens(void) {
+    AppState s;
+    reduce(s, ev::StatusPatch{.prompt_tokens = 500}, 0);
+    reduce(s, ev::StatusPatch{.invalidate_context = true}, 0);
+    TEST_ASSERT_EQUAL(0, s.status.prompt_tokens);
+}
+
+static void test_plain_sink_routes_err_items(void) {
+    FILE* out = tmpfile();
+    FILE* err = tmpfile();
+    PlainSink sink(out, err, 80);
+    AppState s;
+    reduce(s, ev::Print{true, "warn\n"}, 0);
+    sink.write(s);
+    reduce(s, ev::Print{false, "out\n"}, 0);
+    sink.write(s);
+    char buf[64] = {0};
+    rewind(out);
+    fread(buf, 1, sizeof(buf) - 1, out);
+    TEST_ASSERT_EQUAL_STRING("out\n", buf);
+    memset(buf, 0, sizeof(buf));
+    rewind(err);
+    fread(buf, 1, sizeof(buf) - 1, err);
+    TEST_ASSERT_EQUAL_STRING("warn\n", buf);
+    fclose(out);
+    fclose(err);
+}
+
+static void test_print_keeps_blank_lines(void) {
+    AppState s;
+    reduce(s, ev::Print{false, "a\n\n"}, 0);
+    reduce(s, ev::Print{false, "b\n"}, 0);
+    TEST_ASSERT_EQUAL_STRING("a\n\nb", s.transcript[0].text.c_str());
+    FILE* out = tmpfile();
+    PlainSink sink(out, out, 80);
+    AppState t;
+    reduce(t, ev::Print{false, "\n"}, 0);
+    sink.write(t);
+    reduce(t, ev::Print{false, "x\n\n"}, 0);
+    sink.write(t);
+    reduce(t, ev::Print{false, "y\n"}, 0);
+    sink.write(t);
+    char buf[64] = {0};
+    rewind(out);
+    fread(buf, 1, sizeof(buf) - 1, out);
+    TEST_ASSERT_EQUAL_STRING("\nx\n\ny\n", buf);
+    fclose(out);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_turn_builds_transcript_and_tokens);
@@ -103,5 +180,10 @@ int main(void) {
     RUN_TEST(test_error_item);
     RUN_TEST(test_tools_group);
     RUN_TEST(test_status_and_print);
+    RUN_TEST(test_thinking_commits_before_answer);
+    RUN_TEST(test_print_keeps_its_stream);
+    RUN_TEST(test_invalidate_context_forgets_prompt_tokens);
+    RUN_TEST(test_plain_sink_routes_err_items);
+    RUN_TEST(test_print_keeps_blank_lines);
     return UNITY_END();
 }
