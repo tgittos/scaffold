@@ -628,19 +628,6 @@ char* extract_arg_summary(const char *tool_name, const char *arguments) {
     return NULL;
 }
 
-void format_batch_label(char *buf, size_t buf_size, const char **names, int count) {
-    if (!buf || buf_size == 0) return;
-    buf[0] = '\0';
-    for (int i = 0; i < count; i++) {
-        if (i > 0) {
-            strncat(buf, ", ", buf_size - strlen(buf) - 1);
-        }
-        if (names[i]) {
-            strncat(buf, names[i], buf_size - strlen(buf) - 1);
-        }
-    }
-}
-
 void log_tool_execution_improved(const char *tool_name, const char *arguments, bool success, const char *result) {
     if (!tool_name) return;
 

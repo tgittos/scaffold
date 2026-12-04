@@ -363,7 +363,7 @@ void ui_tool_start(const char* id, const char* name, const char* args) {
     dispatch(ev::ToolStart{str(id), str(name), str(args)});
 }
 
-void ui_tool_progress(const char* line) { dispatch(ev::ToolProgress{str(line)}); }
+void ui_tool_progress(const char* id, const char* line) { dispatch(ev::ToolProgress{str(id), str(line)}); }
 
 void ui_tool_end(const char* id, const char* name, int ok, const char* result) {
     dispatch(ev::ToolEnd{str(id), str(name), ok != 0, str(result)});

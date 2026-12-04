@@ -37,7 +37,7 @@ void ui_text_delta(const char *bytes, size_t len);
 void ui_thinking_delta(const char *bytes, size_t len);
 void ui_round_end(int input_tokens, int output_tokens);
 void ui_tool_start(const char *id, const char *name, const char *args);
-void ui_tool_progress(const char *line);
+void ui_tool_progress(const char *id, const char *line);
 void ui_tool_end(const char *id, const char *name, int ok, const char *result);
 void ui_notice(UiLevel level, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
 void ui_status_model(const char *model, int context_window);

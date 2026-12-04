@@ -83,7 +83,8 @@ struct Reducer {
         s.tools.push_back({.id = std::move(e.id), .name = std::move(e.name), .args = std::move(e.args), .started_ms = now});
     }
     void operator()(ev::ToolProgress& e) {
-        if (!s.tools.empty()) s.tools.back().progress = std::move(e.line);
+        const auto it = std::find_if(s.tools.begin(), s.tools.end(), [&](const ToolActivity& t) { return t.id == e.id; });
+        if (it != s.tools.end()) it->progress = std::move(e.line);
     }
     void operator()(ev::ToolEnd& e) {
         std::string args;
