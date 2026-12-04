@@ -234,8 +234,20 @@ static int load_complete_conversation_turns(ConversationHistory* history, time_t
             free(tool_name);
         }
     }
-    
-    size_t turns_to_add = (max_turns > 0 && turns_count > max_turns) ? max_turns : turns_count;
+
+    // A turn without a reply would be replayed as an open request.
+    size_t answered = 0;
+    for (size_t t = 0; t < turns_count; t++) {
+        ConversationTurn* turn = &turns[t];
+        if (turn->count > 0 && strcmp(turn->data[turn->count - 1].role, "assistant") == 0) {
+            turns[answered++] = *turn;
+        } else {
+            ConversationTurn_destroy(turn);
+        }
+    }
+    turns_count = answered;
+
+    size_t turns_to_add =(max_turns > 0 && turns_count > max_turns) ? max_turns : turns_count;
     size_t start_turn = (turns_count > turns_to_add) ? turns_count - turns_to_add : 0;
 
     for (size_t t = start_turn; t < turns_count; t++) {
