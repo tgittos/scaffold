@@ -229,10 +229,12 @@ static Element Accumulator(const NoProps&, Hooks& h) {
 static void test_setters_from_threads(void) {
     Env env;
     env.render(create(Accumulator, NoProps{}));
+    /* Each render reassigns g_inc on this thread, so workers call a copy. */
+    const auto inc = g_inc;
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; t++) {
-        threads.emplace_back([] {
-            for (int i = 0; i < 1000; i++) g_inc([](const int& v) { return v + 1; });
+        threads.emplace_back([inc] {
+            for (int i = 0; i < 1000; i++) inc([](const int& v) { return v + 1; });
         });
     }
     for (int i = 0; i < 50; i++) env.settle();
