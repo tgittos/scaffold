@@ -237,8 +237,8 @@ static void test_display_answer_tool_answer(void) {
     ui_turn_start(UI_TURN_USER, NULL);
     display_streaming_text("a", 1);
     display_streaming_complete(1, 1);
-    spinner_start("read_file", "{\"path\":\"x.txt\"}");
-    spinner_stop();
+    spinner_start("1", "read_file", "{\"path\":\"x.txt\"}");
+    spinner_stop("1");
     display_streaming_tool_result("1", "read_file", "{\"path\":\"x.txt\"}", "ok", 1);
     display_streaming_text("b", 1);
     display_streaming_complete(1, 1);

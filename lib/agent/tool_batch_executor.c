@@ -32,6 +32,8 @@ typedef struct {
     ToolCall* call;
     ToolResult* result;
     PreScreenEntry* entry;
+    int cap;
+    int json_mode;
 } WorkerArg;
 
 static void fill_error_result(ToolResult* result, const char* call_id,
@@ -126,9 +128,39 @@ static void execute_single_tool(ToolBatchContext* ctx, ToolCall* call,
                                     ctx->session, call, result);
 }
 
-static void* worker_thread(void* arg) {
-    WorkerArg* w = (WorkerArg*)arg;
+static void show_result(const ToolCall* call, const ToolResult* result) {
+    display_streaming_tool_result(call->id, call->name, call->arguments,
+                                  result->result, result->success);
+
+    if (strcmp(call->name, "subagent") == 0 && result->success) {
+        cJSON *args_json = cJSON_Parse(call->arguments);
+        if (args_json) {
+            cJSON *task_item = cJSON_GetObjectItem(args_json, "task");
+            const char *task_str = (task_item && cJSON_IsString(task_item))
+                                   ? task_item->valuestring : "subagent";
+            display_agents_launched(1, &task_str);
+            cJSON_Delete(args_json);
+        }
+    }
+}
+
+/* Shows the result as soon as this tool finishes, so a slow tool in the
+ * batch does not hold back the results of the others. */
+static void run_tool(WorkerArg* w) {
+    spinner_start(w->call->id, w->call->name, w->call->arguments);
     execute_single_tool(w->ctx, w->call, w->result, w->entry);
+    spinner_stop(w->call->id);
+
+    if (w->cap > 0) {
+        tool_result_apply_cap(w->result, (size_t)w->cap);
+    }
+    if (!w->json_mode) {
+        show_result(w->call, w->result);
+    }
+}
+
+static void* worker_thread(void* arg) {
+    run_tool((WorkerArg*)arg);
     return NULL;
 }
 
@@ -149,7 +181,10 @@ int tool_batch_execute(ToolBatchContext* ctx,
 
     /* Phase 1: Pre-screen (serial) — dedup, subagent limits */
     PreScreenEntry* approved = calloc(call_count, sizeof(PreScreenEntry));
-    if (approved == NULL) {
+    WorkerArg* args = calloc(call_count, sizeof(WorkerArg));
+    if (approved == NULL || args == NULL) {
+        free(approved);
+        free(args);
         *executed_count = 0;
         return -1;
     }
@@ -218,6 +253,7 @@ int tool_batch_execute(ToolBatchContext* ctx,
 
     if (status != 0 || approved_count == 0) {
         free(approved);
+        free(args);
         *executed_count = count;
         return status;
     }
@@ -235,116 +271,61 @@ int tool_batch_execute(ToolBatchContext* ctx,
     LOG_DEBUG("Batch: %d approved tools, all_thread_safe=%d, parallel=%d",
               approved_count, all_thread_safe, use_parallel);
 
-    if (approved_count == 1) {
-        PreScreenEntry* e = &approved[0];
-        spinner_start(calls[e->call_index].name, calls[e->call_index].arguments);
-        execute_single_tool(ctx, &calls[e->call_index], &results[e->slot], e);
-        spinner_stop();
-    } else if (!use_parallel) {
+    int cap = config_get_int("tool_result_max_bytes", DEFAULT_TOOL_RESULT_MAX_BYTES);
+    for (int k = 0; k < approved_count; k++) {
+        PreScreenEntry* e = &approved[k];
+        args[k] = (WorkerArg){
+            .ctx = ctx,
+            .call = &calls[e->call_index],
+            .result = &results[e->slot],
+            .entry = e,
+            .cap = cap,
+            .json_mode = json_mode
+        };
+    }
+
+    pthread_t* threads = use_parallel ? malloc(approved_count * sizeof(pthread_t)) : NULL;
+    int* created = use_parallel ? calloc(approved_count, sizeof(int)) : NULL;
+    if (use_parallel && threads != NULL && created != NULL) {
         for (int k = 0; k < approved_count; k++) {
-            PreScreenEntry* e = &approved[k];
-            if (interrupt_pending()) {
-                fill_error_result(&results[e->slot], calls[e->call_index].id,
-                                  INTERRUPTED_RESULT);
-                continue;
+            if (pthread_create(&threads[k], NULL, worker_thread, &args[k]) != 0) {
+                LOG_WARN("Failed to create thread for tool %s, executing inline",
+                         args[k].call->name);
+                run_tool(&args[k]);
+            } else {
+                created[k] = 1;
             }
-            spinner_start(calls[e->call_index].name, calls[e->call_index].arguments);
-            execute_single_tool(ctx, &calls[e->call_index], &results[e->slot], e);
-            spinner_stop();
+        }
+        for (int k = 0; k < approved_count; k++) {
+            if (created[k]) {
+                pthread_join(threads[k], NULL);
+            }
         }
     } else {
-        char label[256];
-        /* Build a comma-separated list of tool names for the spinner label. */
-        const char **names = malloc(approved_count * sizeof(const char *));
-        if (names) {
-            for (int k = 0; k < approved_count; k++) {
-                names[k] = calls[approved[k].call_index].name;
+        for (int k = 0; k < approved_count; k++) {
+            if (interrupt_pending()) {
+                fill_error_result(args[k].result, args[k].call->id, INTERRUPTED_RESULT);
+                if (!json_mode) show_result(args[k].call, args[k].result);
+                continue;
             }
-            format_batch_label(label, sizeof(label), names, approved_count);
-            free(names);
-        } else {
-            snprintf(label, sizeof(label), "%d tools", approved_count);
+            run_tool(&args[k]);
         }
-        spinner_start(label, NULL);
-
-        pthread_t* threads = malloc(approved_count * sizeof(pthread_t));
-        WorkerArg* args = malloc(approved_count * sizeof(WorkerArg));
-        int* created = calloc(approved_count, sizeof(int));
-        if (threads == NULL || args == NULL || created == NULL) {
-            free(threads);
-            free(args);
-            free(created);
-            for (int k = 0; k < approved_count; k++) {
-                PreScreenEntry* e = &approved[k];
-                execute_single_tool(ctx, &calls[e->call_index], &results[e->slot], e);
-            }
-        } else {
-            for (int k = 0; k < approved_count; k++) {
-                PreScreenEntry* e = &approved[k];
-                args[k] = (WorkerArg){
-                    .ctx = ctx,
-                    .call = &calls[e->call_index],
-                    .result = &results[e->slot],
-                    .entry = e
-                };
-                if (pthread_create(&threads[k], NULL, worker_thread, &args[k]) != 0) {
-                    LOG_WARN("Failed to create thread for tool %s, executing inline",
-                             calls[e->call_index].name);
-                    execute_single_tool(ctx, &calls[e->call_index], &results[e->slot], e);
-                } else {
-                    created[k] = 1;
-                }
-            }
-
-            for (int k = 0; k < approved_count; k++) {
-                if (created[k]) {
-                    pthread_join(threads[k], NULL);
-                }
-            }
-            free(threads);
-            free(args);
-            free(created);
-        }
-
-        spinner_stop();
     }
+    free(threads);
+    free(created);
+    free(args);
 
     if (interrupt_pending()) {
         interrupt_acknowledge();
         status = -2;
     }
 
-    /* Phase 3: Post-process (serial) — log results in original order */
-    int cap = config_get_int("tool_result_max_bytes", DEFAULT_TOOL_RESULT_MAX_BYTES);
-    for (int k = 0; k < approved_count; k++) {
-        PreScreenEntry* e = &approved[k];
-        int i = e->call_index;
-        int slot = e->slot;
-
-        if (cap > 0) {
-            tool_result_apply_cap(&results[slot], (size_t)cap);
-        }
-
-        if (!json_mode) {
-            display_streaming_tool_result(calls[i].id, calls[i].name,
-                                          calls[i].arguments,
-                                          results[slot].result, results[slot].success);
-
-            if (strcmp(calls[i].name, "subagent") == 0 && results[slot].success) {
-                cJSON *args_json = cJSON_Parse(calls[i].arguments);
-                if (args_json) {
-                    cJSON *task_item = cJSON_GetObjectItem(args_json, "task");
-                    const char *task_str = (task_item && cJSON_IsString(task_item))
-                                           ? task_item->valuestring : "subagent";
-                    display_agents_launched(1, &task_str);
-                    cJSON_Delete(args_json);
-                }
-            }
-        }
-
-        if (json_mode) {
-            json_output_tool_result(calls[i].id, results[slot].result,
-                                    !results[slot].success);
+    /* Phase 3: JSON events in original call order */
+    if (json_mode) {
+        for (int k = 0; k < approved_count; k++) {
+            PreScreenEntry* e = &approved[k];
+            json_output_tool_result(calls[e->call_index].id, results[e->slot].result,
+                                    !results[e->slot].success);
         }
     }
 

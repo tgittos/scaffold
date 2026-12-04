@@ -612,14 +612,6 @@ void test_summary_truncates_40(void) {
     terminal_set_columns_for_test(-1);
 }
 
-void test_batch_label_lists_names(void) {
-    printf("\n--- Testing batch label lists tool names ---\n");
-    char buf[128];
-    const char *names[] = { "shell", "write_file" };
-    format_batch_label(buf, sizeof(buf), names, 2);
-    TEST_ASSERT_EQUAL_STRING("shell, write_file", buf);
-}
-
 void test_task_tool_display(void) {
     printf("\n--- Testing task tool display ---\n");
 
@@ -737,7 +729,6 @@ int main(void) {
     // Width-aware display tests
     RUN_TEST(test_summary_fits_terminal_120);
     RUN_TEST(test_summary_truncates_40);
-    RUN_TEST(test_batch_label_lists_names);
 
     return UNITY_END();
 }

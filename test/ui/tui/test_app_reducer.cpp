@@ -68,7 +68,7 @@ static void test_tools_group(void) {
     reduce(s, ev::ToolStart{"1", "shell", "ls"}, 100);
     TEST_ASSERT_EQUAL(1, s.tools.size());
     TEST_ASSERT_EQUAL(100, s.tools[0].started_ms);
-    reduce(s, ev::ToolProgress{"line"}, 0);
+    reduce(s, ev::ToolProgress{"1", "line"}, 0);
     TEST_ASSERT_EQUAL_STRING("line", s.tools[0].progress.c_str());
     reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
     TEST_ASSERT_EQUAL(0, s.tools.size());
@@ -77,6 +77,16 @@ static void test_tools_group(void) {
     TEST_ASSERT_EQUAL(1, s.transcript.size());
     TEST_ASSERT_EQUAL(ItemKind::ToolGroup, s.transcript[0].kind);
     TEST_ASSERT_EQUAL_STRING("✓ shell (ls)\n✗ read (a.txt)\n  └─ Error: no such file", s.transcript[0].text.c_str());
+}
+
+static void test_progress_goes_to_its_tool(void) {
+    AppState s;
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::ToolStart{"1", "shell", "ls"}, 0);
+    reduce(s, ev::ToolStart{"2", "remember", ""}, 0);
+    reduce(s, ev::ToolProgress{"1", "line"}, 0);
+    TEST_ASSERT_EQUAL_STRING("line", s.tools[0].progress.c_str());
+    TEST_ASSERT_EQUAL_STRING("", s.tools[1].progress.c_str());
 }
 
 static void test_status_and_print(void) {
@@ -179,6 +189,7 @@ int main(void) {
     RUN_TEST(test_cancel_appends_one_notice);
     RUN_TEST(test_error_item);
     RUN_TEST(test_tools_group);
+    RUN_TEST(test_progress_goes_to_its_tool);
     RUN_TEST(test_status_and_print);
     RUN_TEST(test_thinking_commits_before_answer);
     RUN_TEST(test_print_keeps_its_stream);

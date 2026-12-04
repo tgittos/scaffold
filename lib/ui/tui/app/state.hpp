@@ -74,7 +74,7 @@ struct TextDelta { std::string bytes; };
 struct ThinkingDelta { std::string bytes; };
 struct RoundEnd { int input_tokens = 0, output_tokens = 0; };
 struct ToolStart { std::string id, name, args; };  // args: the display summary
-struct ToolProgress { std::string line; };
+struct ToolProgress { std::string id, line; };
 struct ToolEnd { std::string id, name; bool ok = true; std::string result; };
 struct ToolStop { std::string id; };     // removes the activity, no transcript line
 struct ToolLine { std::string text; };  // one formatted result line for the tool group

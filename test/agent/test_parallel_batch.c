@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <time.h>
+#include <fcntl.h>
+#include <stdio.h>
 
 static AgentSession session;
 static ToolOrchestrationContext orchestration;
@@ -429,6 +431,94 @@ void test_serial_batch_skips_tools_after_interrupt(void) {
     free_calls(calls, 2);
     free_results(results, 2);
 }
+/* Read end of a pipe standing in for the terminal; the watcher tool scans it
+ * for the instant tool's result line while the batch is still running. */
+static int g_display_fd = -1;
+static int g_watcher_saw_instant = 0;
+
+static int instant_tool_execute(const ToolCall *call, ToolResult *result) {
+    result->tool_call_id = call->id ? strdup(call->id) : NULL;
+    result->result = strdup("{\"ok\": true}");
+    result->success = 1;
+    return 0;
+}
+
+static int watcher_tool_execute(const ToolCall *call, ToolResult *result) {
+    char seen[4096] = {0};
+    size_t len = 0;
+    int64_t deadline = time_ms() + 2000;
+    while (!g_watcher_saw_instant && time_ms() < deadline && len < sizeof(seen) - 1) {
+        ssize_t n = read(g_display_fd, seen + len, sizeof(seen) - 1 - len);
+        if (n > 0) {
+            len += (size_t)n;
+            seen[len] = '\0';
+            g_watcher_saw_instant = strstr(seen, "instant_tool") != NULL;
+        } else {
+            usleep(5000);
+        }
+    }
+    result->tool_call_id = call->id ? strdup(call->id) : NULL;
+    result->result = strdup("{\"ok\": true}");
+    result->success = 1;
+    return 0;
+}
+
+static void register_test_tool(ToolRegistry *reg, const char *name,
+                          int (*fn)(const ToolCall *, ToolResult *), int thread_safe) {
+    ToolFunction func = {0};
+    func.name = strdup(name);
+    func.description = strdup("test tool");
+    func.execute_func = fn;
+    func.thread_safe = thread_safe;
+    ToolFunctionArray_push(&reg->functions, func);
+}
+
+static void assert_instant_result_shown_before_batch_ends(int thread_safe) {
+    register_test_tool(&session.tools, "instant_tool", instant_tool_execute, thread_safe);
+    register_test_tool(&session.tools, "watcher_tool", watcher_tool_execute, thread_safe);
+
+    int fds[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(fds));
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    fflush(stdout);
+    int saved_stdout = dup(STDOUT_FILENO);
+    dup2(fds[1], STDOUT_FILENO);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    g_display_fd = fds[0];
+    g_watcher_saw_instant = 0;
+
+    ToolCall calls[2] = {
+        make_call("c1", "instant_tool", "{}"),
+        make_call("c2", "watcher_tool", "{}")
+    };
+    ToolResult results[2] = {0};
+    int executed = 0;
+    int rc = tool_batch_execute(&batch_ctx, calls, 2, results, NULL, &executed);
+
+    fflush(stdout);
+    dup2(saved_stdout, STDOUT_FILENO);
+    close(saved_stdout);
+    close(fds[0]);
+    close(fds[1]);
+    g_display_fd = -1;
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_INT(2, executed);
+    TEST_ASSERT_TRUE_MESSAGE(g_watcher_saw_instant,
+        "a finished tool's result must show while the rest of its batch runs");
+
+    free_calls(calls, 2);
+    free_results(results, 2);
+}
+
+void test_parallel_result_shown_when_its_tool_finishes(void) {
+    assert_instant_result_shown_before_batch_ends(1);
+}
+
+void test_serial_result_shown_when_its_tool_finishes(void) {
+    assert_instant_result_shown_before_batch_ends(0);
+}
+
 void test_null_context_returns_error(void) {
     int executed = 0;
     ToolResult results[1] = {0};
@@ -450,6 +540,8 @@ int main(void) {
     RUN_TEST(test_formerly_gated_tools_run_without_approval);
     RUN_TEST(test_non_thread_safe_falls_back_to_serial);
     RUN_TEST(test_serial_batch_skips_tools_after_interrupt);
+    RUN_TEST(test_parallel_result_shown_when_its_tool_finishes);
+    RUN_TEST(test_serial_result_shown_when_its_tool_finishes);
     RUN_TEST(test_tool_cache_thread_safety);
     RUN_TEST(test_null_context_returns_error);
     RUN_TEST(test_oversized_result_is_capped);
