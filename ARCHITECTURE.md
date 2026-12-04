@@ -1047,6 +1047,7 @@ graph TB
 - **Model Selection**: Configurable via `embedding_model` setting
 - **Dimension Probing**: at startup (and on reinitialize) the service embeds a short probe text and caches the vector dimension the model actually returns; all index creation uses that value, so models of the same provider (e.g. 384-dim vs 1536-dim OpenAI models) work correctly
 - **Hard Disable on Probe Failure**: if the probe request fails, the embedding feature is disabled for the session — no static-dimension fallback. Consumers get zero embeddings of the default size (1536) and semantic search is unavailable; no crash
+- **Per-Request Failures Are Logged, Not Displayed**: a failed embedding request (e.g. empty text from an empty model reply) is reported through `LOG_ERROR` in the `llm` module, not the terminal, and the text is not stored
 - **Local Models**: Supports Qwen3-Embedding, all-MiniLM, all-mpnet, and others
 
 ## Data Persistence Layer
