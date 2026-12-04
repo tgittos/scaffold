@@ -61,3 +61,20 @@ void interrupt_acknowledge(void) {
 void interrupt_handler_trigger(void) {
     g_interrupt_flag = 1;
 }
+
+static void (*volatile g_winch_fn)(void) = NULL;
+
+static void winch_handler(int sig) {
+    (void)sig;
+    if (g_winch_fn != NULL) g_winch_fn();
+}
+
+void interrupt_set_winch_handler(void (*fn)(void)) {
+    g_winch_fn = fn;
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = winch_handler;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    sigaction(SIGWINCH, &action, NULL);
+}

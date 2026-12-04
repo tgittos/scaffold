@@ -3,16 +3,15 @@
 #include "../util/log.h"
 #include "agent.h"
 #include "repl.h"
-#include "tool_review.h"
+#include "oneshot_wait.h"
 #include "../workflow/workflow.h"
 #include "../session/conversation_tracker.h"
 #include "../util/ansi_codes.h"
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
 #include "../util/app_home.h"
-#include "../ui/spinner.h"
+#include "../ui/tui/app/ui.h"
 #include "../ui/status_line.h"
-#include "../policy/approval_gate.h"
 #include "../tools/subagent_tool.h"
 #include "../tools/tool_extension.h"
 #include "../ui/slash_commands.h"
@@ -28,8 +27,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
-#include <readline/history.h>
 
 static volatile sig_atomic_t g_worker_running = 1;
 
@@ -129,18 +128,6 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     context_retriever_set_services(agent->services);
     session_wire_services(&agent->session);
 
-    /* Wire policy→tools callbacks so the policy layer never imports tools headers */
-    ApprovalGateCallbacks gate_cbs = {
-        .is_extension_tool = tool_extension_is_extension_tool,
-        .get_gate_category = tool_extension_get_gate_category,
-        .get_match_arg     = tool_extension_get_match_arg,
-        .get_approval_channel = subagent_get_approval_channel,
-        .log_approval      = log_subagent_approval,
-        .review_tool_call  = tool_review_run,
-        .review_ctx        = &agent->session,
-    };
-    approval_gate_set_callbacks(&gate_cbs);
-
     if (agent->config.mode == AGENT_MODE_BACKGROUND) {
         agent->session.subagent_manager.is_subagent_process = 1;
     }
@@ -175,30 +162,6 @@ int agent_load_config(Agent* agent) {
         agent->session.session_data.config.system_prompt = dup;
     }
 
-    if (agent->config.yolo) {
-        approval_gate_enable_yolo(&agent->session.gate_config);
-        LOG_INFO("Approval gates disabled (yolo mode)");
-    }
-
-    if (agent->config.auto_mode) {
-        agent->session.gate_config.auto_mode = 1;
-    }
-
-    for (int i = 0; i < agent->config.allow_category_count; i++) {
-        if (approval_gate_set_category_action(&agent->session.gate_config,
-                                              agent->config.allow_categories[i],
-                                              GATE_ACTION_ALLOW) != 0) {
-            LOG_WARN("Warning: Unknown category '%s'", agent->config.allow_categories[i]);
-        }
-    }
-
-    for (int i = 0; i < agent->config.allow_entry_count; i++) {
-        if (approval_gate_add_cli_allow(&agent->session.gate_config,
-                                        agent->config.allow_entries[i]) != 0) {
-            LOG_WARN("Warning: Invalid allow entry '%s'", agent->config.allow_entries[i]);
-        }
-    }
-
     if (agent->config.no_stream) {
         agent->session.session_data.config.enable_streaming = false;
     }
@@ -219,19 +182,44 @@ int agent_run(Agent* agent) {
     }
 
     switch (agent->config.mode) {
-        case AGENT_MODE_SINGLE_SHOT:
+        case AGENT_MODE_SINGLE_SHOT: {
             if (agent->config.initial_message == NULL) {
                 return -1;
             }
             agent->session.polling_config.auto_poll_enabled = 0;
-            return session_process_message(&agent->session, agent->config.initial_message);
+            ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
+            if (ui_sink() == UI_SINK_TTY) ui_start_thread();
+            status_line_init();
+            status_line_set_model(agent->session.session_data.config.model,
+                                  agent->session.session_data.config.context_window);
+            time_t turn_started_at = time(NULL);
+            ui_turn_start(UI_TURN_USER, NULL);
+            int ss_result = session_process_message(&agent->session,
+                                                    agent->config.initial_message);
+            ui_turn_end(ss_result == 0, ss_result == -2, ss_result == SESSION_CONTEXT_FULL, NULL);
+            status_line_cleanup();
+            /* The terminal goes back to plain writes before goal progress and
+             * the change report. */
+            ui_stop_thread();
+            ui_shutdown();
+
+            /* A no-phase goal created by this turn keeps running under a
+             * supervisor after the turn's LLM call returns; wait for it so
+             * `scaffold "build a todo app"` actually finishes instead of
+             * handing control back while the goal is still in flight. Only
+             * done after a successful turn — a turn-level error (e.g.
+             * context full) is reported as-is. */
+            if (ss_result != 0) {
+                return ss_result;
+            }
+            return oneshot_wait_for_goals(&agent->session, goal_project_key(),
+                                          turn_started_at, 500);
+        }
 
         case AGENT_MODE_BACKGROUND: {
             if (agent->config.subagent_task == NULL) {
                 return -1;
             }
-
-            subagent_init_approval_channel();
 
             /* Subagents run with fresh context, not parent conversation history */
             cleanup_conversation_history(&agent->session.session_data.conversation);
@@ -253,20 +241,18 @@ int agent_run(Agent* agent) {
             }
 
             if (message == NULL) {
-                subagent_cleanup_approval_channel();
                 return -1;
             }
 
             int result = session_process_message(&agent->session, message);
 
             free(message);
-            subagent_cleanup_approval_channel();
             return result;
         }
 
         case AGENT_MODE_WORKER: {
             if (agent->config.worker_queue_name == NULL) {
-                fprintf(stderr, "Error: Worker mode requires queue name\n");
+                ui_printf(UI_ERR, "Error: Worker mode requires queue name\n");
                 return -1;
             }
 
@@ -279,7 +265,7 @@ int agent_run(Agent* agent) {
 
             WorkQueue* queue = work_queue_create(agent->config.worker_queue_name);
             if (queue == NULL) {
-                fprintf(stderr, "Error: Failed to open queue '%s'\n",
+                ui_printf(UI_ERR, "Error: Failed to open queue '%s'\n",
                         agent->config.worker_queue_name);
                 return -1;
             }
@@ -361,7 +347,7 @@ int agent_run(Agent* agent) {
 
         case AGENT_MODE_SUPERVISOR: {
             if (agent->config.supervisor_goal_id == NULL) {
-                fprintf(stderr, "Error: Supervisor mode requires goal ID\n");
+                ui_printf(UI_ERR, "Error: Supervisor mode requires goal ID\n");
                 return -1;
             }
 
@@ -396,8 +382,8 @@ int agent_run(Agent* agent) {
         case AGENT_MODE_INTERACTIVE:
         default: {
             if (!agent->config.json_mode) {
-                printf(TERM_BOLD "Scaffold" TERM_RESET " - AI Orchestrator\n");
-                printf("Type /help for commands | quit, exit, Ctrl+D to end\n\n");
+                ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
+                ui_printf(UI_OUT, "Type /help for commands | quit, exit, Ctrl+D to end\n\n");
             }
 
             /* Clear stale supervisor PIDs from previous sessions */
@@ -405,16 +391,16 @@ int agent_run(Agent* agent) {
                 goal_store_t *gs = services_get_goal_store(agent->services);
                 if (gs != NULL) {
                     orchestrator_check_stale(gs);
-                    orchestrator_respawn_dead(gs);
+                    orchestrator_respawn_dead(gs, goal_project_key());
                 }
             }
 
+            ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
             status_line_init();
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);
-            repl_show_greeting(&agent->session, agent->config.json_mode);
+            repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
 
-            using_history();
             slash_commands_init(&agent->session);
 
             session_start_message_polling(&agent->session);
@@ -423,7 +409,7 @@ int agent_run(Agent* agent) {
 
             session_stop_message_polling(&agent->session);
             slash_commands_cleanup();
-            spinner_cleanup();
+            ui_shutdown();
 
             return result;
         }

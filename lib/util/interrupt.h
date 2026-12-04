@@ -50,4 +50,7 @@ void interrupt_acknowledge(void);
  */
 void interrupt_handler_trigger(void);
 
+/* Install fn as the SIGWINCH handler (it must be async-signal-safe). */
+void interrupt_set_winch_handler(void (*fn)(void));
+
 #endif

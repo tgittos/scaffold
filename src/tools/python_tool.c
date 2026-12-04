@@ -1,9 +1,9 @@
 #include "python_tool.h"
 #include "python_tool_files.h"
-#include "verified_file_python.h"
 #include "http_python.h"
 #include "sys_python.h"
 #include "util/app_home.h"
+#include "ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <Python.h>
 #include <stdio.h>
@@ -15,7 +15,6 @@
 #include <unistd.h>
 
 /* Track whether C extension modules were registered (must be before Py_Initialize) */
-static int verified_file_module_registered = 0;
 static int http_module_registered = 0;
 static int sys_module_registered = 0;
 
@@ -77,11 +76,6 @@ int python_interpreter_init(void) {
     }
 
     /* C extension modules must be registered before Py_Initialize() */
-    if (!verified_file_module_registered) {
-        if (verified_file_python_init() == 0) {
-            verified_file_module_registered = 1;
-        }
-    }
     if (!http_module_registered) {
         if (http_python_init() == 0) {
             http_module_registered = 1;
@@ -96,20 +90,20 @@ int python_interpreter_init(void) {
     Py_Initialize();
 
     if (!Py_IsInitialized()) {
-        fprintf(stderr, "Failed to initialize Python interpreter\n");
+        ui_printf(UI_ERR, "Failed to initialize Python interpreter\n");
         return -1;
     }
 
     main_module = PyImport_AddModule("__main__");
     if (main_module == NULL) {
-        fprintf(stderr, "Failed to get Python __main__ module\n");
+        ui_printf(UI_ERR, "Failed to get Python __main__ module\n");
         Py_Finalize();
         return -1;
     }
 
     globals_dict = PyModule_GetDict(main_module);
     if (globals_dict == NULL) {
-        fprintf(stderr, "Failed to get Python globals dict\n");
+        ui_printf(UI_ERR, "Failed to get Python globals dict\n");
         Py_Finalize();
         return -1;
     }
@@ -119,11 +113,11 @@ int python_interpreter_init(void) {
     interpreter_initialized = 1;
 
     if (python_init_tool_files() != 0) {
-        fprintf(stderr, "Warning: Failed to initialize Python tool files\n");
+        ui_printf(UI_ERR, "Warning: Failed to initialize Python tool files\n");
     }
 
     if (python_load_tool_files() != 0) {
-        fprintf(stderr, "Warning: Failed to load Python tool files\n");
+        ui_printf(UI_ERR, "Warning: Failed to load Python tool files\n");
     }
 
     main_tstate = PyEval_SaveThread();
@@ -207,7 +201,7 @@ int register_python_tool(ToolRegistry *registry) {
     }
 
     int result = register_tool(registry, "python",
-        "Execute Python code in a persistent interpreter. Variables, imports, and function definitions persist across calls. Use for calculations, data processing, and scripting tasks.",
+        "Execute Python code in a persistent interpreter. Variables, imports, and function definitions persist across calls. Use for calculations, data processing, and scripting tasks. Long-running code can poll _ralph_sys.cancelled() to stop early when the user cancels the turn; this is best-effort, and code that does not poll runs until its timeout.",
         parameters, 2, execute_python_tool_call);
 
     for (int i = 0; i < 2; i++) {
@@ -484,7 +478,7 @@ static void run_python_code(const PythonExecutionParams *params, PythonExecution
     if (sigaction(SIGALRM, &sa, &old_sigaction) == 0) {
         sigaction_saved = 1;
     } else {
-        fprintf(stderr, "Warning: Failed to set up Python timeout handler\n");
+        ui_printf(UI_ERR, "Warning: Failed to set up Python timeout handler\n");
     }
 
     if (params->timeout_seconds > 0) {

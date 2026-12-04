@@ -1,8 +1,11 @@
+#define LOG_MODULE     LOG_MOD_LLM
+#define LOG_MODULE_STR "llm"
 #include "../embedding_provider.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../util/log.h"
 
 // Forward declarations
 static int local_embedding_detect_provider(const char* api_url);
@@ -40,7 +43,7 @@ static char* local_embedding_build_request_json(const EmbeddingProvider* provide
     (void)provider; // Suppress unused parameter warning
 
     if (model == NULL || text == NULL || strlen(text) == 0) {
-        fprintf(stderr, "Error: model and non-empty text parameters are required for embeddings request\n");
+        LOG_ERROR("model and non-empty text parameters are required for embeddings request");
         return NULL;
     }
 
@@ -94,13 +97,13 @@ static int parse_embedding_array(cJSON* embedding_array, embedding_vector_t* emb
 
     size_t count = (size_t)cJSON_GetArraySize(embedding_array);
     if (count == 0) {
-        fprintf(stderr, "Error: Empty embedding array\n");
+        LOG_ERROR("Empty embedding array");
         return -1;
     }
 
     embedding->data = malloc(count * sizeof(float));
     if (embedding->data == NULL) {
-        fprintf(stderr, "Error: Failed to allocate memory for embedding\n");
+        LOG_ERROR("Failed to allocate memory for embedding");
         return -1;
     }
 
@@ -116,7 +119,7 @@ static int parse_embedding_array(cJSON* embedding_array, embedding_vector_t* emb
     embedding->dimension = i;
 
     if (i == 0) {
-        fprintf(stderr, "Error: No valid numeric values in embedding array\n");
+        LOG_ERROR("No valid numeric values in embedding array");
         free(embedding->data);
         embedding->data = NULL;
         return -1;
@@ -136,7 +139,7 @@ static int local_embedding_parse_response(const EmbeddingProvider* provider,
 
     cJSON* root = cJSON_Parse(json_response);
     if (root == NULL) {
-        fprintf(stderr, "Error: Failed to parse embedding response JSON\n");
+        LOG_ERROR("Failed to parse embedding response JSON");
         return -1;
     }
 
@@ -169,7 +172,7 @@ static int local_embedding_parse_response(const EmbeddingProvider* provider,
         return result;
     }
 
-    fprintf(stderr, "Error: Could not parse embedding response\n");
+    LOG_ERROR("Could not parse embedding response");
     cJSON_Delete(root);
     return -1;
 }

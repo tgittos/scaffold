@@ -7,7 +7,18 @@ Always update docs (AGENTS.md, ARCHITECTURE.md and CODE_OVERVIEW.md) before you 
 
 ## Build & Run
 
-These commands need the devcontainer's Cosmopolitan toolchain. Check with `command -v cosmocc`: if it resolves (devcontainer or Codespace), run them directly; if not (e.g. a macOS host), run them through `docker run` as shown in `docs/building-from-source.md`.
+Run every command in this section through the Docker devcontainer. The Cosmopolitan toolchain exists only inside the container — never search for, download, or install `cosmocc` on the host machine. If it isn't on PATH, that is the expected state; go straight to the docker recipe instead of trying to fix the host. The one exception: if you are already running *inside* the devcontainer (checkout mounted at `/workspaces/ralph`), run the commands directly.
+
+```bash
+docker build -t scaffold-dev .devcontainer/   # once; skip if the image already exists
+docker run --rm --privileged \
+    -v <checkout-path>:/workspaces/ralph \
+    -w /workspaces/ralph \
+    scaffold-dev \
+    ./scripts/build.sh
+```
+
+Full details in `docs/building-from-source.md`.
 
 | Command | Description |
 |---------|-------------|
@@ -36,17 +47,15 @@ set -a && source .env && set +a && out/scaffold
 # One-shot mode (process single message and exit)
 set -a && source .env && set +a && out/scaffold "your message here"
 
-# Pipe input
-set -a && source .env && set +a && echo "your message" | out/scaffold
+# Pipe input (entire stdin is read as one message; combined with arg if given)
+set -a && source .env && set +a && cat SPEC.md | out/scaffold
+set -a && source .env && set +a && echo "extra context" | out/scaffold "summarize this"
 
 # With specific model
 set -a && source .env && set +a && out/scaffold --model gpt-4o "your message"
 
 # With debug HTTP traffic
 set -a && source .env && set +a && out/scaffold --debug "your message"
-
-# Disable approval gates
-set -a && source .env && set +a && out/scaffold --yolo "your message"
 ```
 
 ### CLI flags
@@ -57,12 +66,10 @@ set -a && source .env && set +a && out/scaffold --yolo "your message"
 | `--help`, `-h` | Print help and exit |
 | `--debug` | Enable all debug logging (backward compat: LOG_DEBUG + all modules) |
 | `--log <level>` | Set log level: error, warn, info, debug |
-| `--log-module <mods>` | Filter log modules (comma-separated): agent, tool, llm, http, context, policy, goap, mcp, db, ipc, plugin |
+| `--log-module <mods>` | Filter log modules (comma-separated): agent, tool, llm, http, context, goap, mcp, db, ipc, plugin |
 | `--log-http-body` | Enable raw HTTP body logging (CURLOPT_VERBOSE) |
 | `--no-stream` | Disable response streaming |
 | `--json` | Enable JSON output mode (structured JSONL on stdout) |
-| `--yolo` | Disable all approval gates for this session |
-| `--auto` | Run gated calls that pass auto review without prompting |
 | `--model <name>` | Select model (e.g. `gpt-4o`) |
 | `--context-window <n>` | Override context window size (tokens) |
 | `-p`, `--prompt <text>` | Use custom system prompt (skips default + AGENTS.md) |
@@ -73,15 +80,13 @@ set -a && source .env && set +a && out/scaffold --yolo "your message"
 | `--update` | Self-update the binary |
 | `--check-plugin-updates` | Check for newer plugin versions via GitHub Releases |
 | `--update-plugins` | Download and install latest plugin versions from GitHub Releases |
-| `--allow <entry>` | Allow a specific tool/command pattern |
-| `--allow-category=<cat>` | Allow all tools in a category |
 | `--system-prompt-file <path>` | Load system prompt from file (scaffold reads and deletes it) |
 
 Internal flags used by the orchestrator/subagent system (not for direct user invocation): `--subagent`, `--task`, `--context`, `--worker`, `--queue`, `--supervisor`, `--goal`, `--phase`, `--no-auto-messages`, `--message-poll-interval`.
 
 ## Development Environment
 
-- Docker devcontainer with Cosmopolitan toolchain pre-configured
+- Docker devcontainer with Cosmopolitan toolchain pre-configured (build and test always run through it — see Build & Run)
 - `.env` has API credentials - **never read it**, only source it. Its lines have no `export`, so source it under `set -a` or child processes won't see the values
 - Use `apt` to install tooling only, not libraries (breaks portability)
 - **Python**: ALWAYS use `uv` to run Python. Use `uv run python`, `uv run <script>`, or `uv run <entrypoint>`. **Never use `python3` or `python` directly** — the embedded Python (`PYTHONHOME=/zip`) breaks system Python in subprocesses. Install uv if not present: `curl -LsSf https://astral.sh/uv/install.sh | sh`
@@ -102,13 +107,15 @@ Internal flags used by the orchestrator/subagent system (not for direct user inv
 
 **Fast tests**: Use mocks for external APIs in tests where possible.
 
+**Terminal output**: C code in `lib/` and `src/` writes to the terminal through `ui_printf`/`ui_notice` (`lib/ui/tui/app/ui.h`). `lib/ui/no_stdio.h` is force-included into those C files and poisons `printf`, `puts`, `putchar`, `stdout` and `stderr`; `fprintf` to a caller's `FILE*` still compiles. Format attributes use `format(__printf__, …)`. Only `lib/ui/json_output.c` and the `src/tools` Python translation units are exempt (`NO_STDIO` in `mk/lib.mk`). `make check` runs `scripts/check_no_stdio.sh`. Under the terminal sink fd 1 and fd 2 are pipes, so a raw `write(1, …)` or a child process's output still lands as a transcript line.
+
 **Segfaults are critical**: Fix segfaults immediately using all debugging tools at your disposal.
 
 ## Testing
 
 **TDD workflow**: Write a failing test first, then implement to make it pass.
 
-**Build first**: Always build before running tests. Tests require compiled binaries.
+**Build first**: Always build before running tests. Tests require compiled binaries. As with Build & Run, all of these commands run through the Docker devcontainer.
 
 **Fix flaky tests**: Flaky tests are as bad as segfaults; they completely break the CI/CD system and must be fixed immediately.
 
@@ -140,13 +147,19 @@ valgrind --leak-check=full ./test/test_foo.com.dbg      # x86_64
 
 ## Key Architecture Notes
 
+- Tool calls execute with no approval step: no prompts, allowlists, categories or rate limiting, and no policy layer between the tool registry and the filesystem. The Python file tools resolve and open paths with ordinary file I/O.
+
 - Codex provider uses Responses API (not Chat Completions). Input is a flat array, not messages.
 - The iterative loop passes `user_message=""` for follow-up rounds — providers must handle empty strings correctly.
 - `--json` mode is output-only; does not affect API payloads or conversation structure.
+- A one-shot run (`scaffold "..."` with no `--phase`) blocks until the goal(s) it created finish: `lib/agent/oneshot_wait.c`'s `oneshot_wait_for_goals()` polls those goals (never a pre-existing one — scoped by creation time), respawning a dead supervisor and rendering `goals:<project>` progress the same way the REPL does. Exit code reflects the outcome: 0 completed, 1 failed (`Goal <name> failed: <reason>` plus the supervisor log path on stderr), 130 interrupted (prints a resume hint and leaves the goal running). `main.c` propagates 130 through instead of collapsing every non-zero result to `EXIT_FAILURE`.
+- After a one-shot run in a git repo, scaffold prints a change report to stderr (a `Changed: N files (+A −D)` line plus one `Commits: <hash> <subject>` line per commit made during the run). The diff is taken against the HEAD captured before the run using the working tree, so uncommitted edits to tracked files count; a run with no changes prints nothing. In `--json` mode it is emitted instead as a single-line `change_report` event on stdout with fields `type`, `files`, `insertions`, `deletions`, and `commits` (array of `"<hash> <subject>"` strings). See `lib/agent/change_report.c` and `lib/ui/json_output.c`.
+- HEAD is captured before the run and git is invoked via `process_spawn_capture` (non-shell `fork`/`execvp`); no `popen`/`system` with an interpolated path is used anywhere in change reporting.
 - `shell.py` strips `PYTHONHOME` and `PYTHONDONTWRITEBYTECODE` from subprocesses to prevent the embedded Python from breaking system Python.
 - `apply_patch.py` uses a custom patch format (`*** Begin Patch` / `*** Update File:` / `*** Add File:` / `*** Delete File:` / `*** End Patch`), not standard unified diff.
-- Streaming includes transient error retry with exponential backoff and `response.failed` event detection.
-- Memories and conversation history are per project: `lib/util/project_scope.c` derives index names from the nearest `.git` root of the working directory. `remember` with `scope=user` writes the shared `memory_user` index; recall searches both.
+- Streaming includes transient error retry with exponential backoff and `response.failed` event detection. OpenAI-compatible local servers (splash/omlx, llama.cpp) can also reject a request *mid-stream*: HTTP 200, then a `{"error": {...}}` SSE event with no choices, then `[DONE]` (e.g. `"messages must include a user message"`). The OpenAI/local-AI stream parsers detect that event and set `STREAM_STATE_ERROR` (a later `[DONE]` must not demote it back to COMPLETE), so the server's message is displayed instead of the round misreading as a phantom empty response.
+- Memories, conversation history, and todo lists are per project: `lib/util/project_scope.c` derives index names from the nearest `.git` root of the working directory. The todo list is scoped via `todo_session_key()` which uses the same project identity; todos from one repository are isolated from others. `remember` with `scope=user` writes the shared `memory_user` index; recall searches both. Pre-existing todos stored under the global `todos_global` key (from before scoping was implemented) are intentionally left untouched and no longer read by the application.
+- Session start replays the last 10 answered turns from the past 7 days (`load_conversation_history()` in `lib/session/conversation_tracker.c`). A turn whose last stored message is not an assistant reply is dropped, so an unanswered request from an earlier session is never replayed as an open one.
 - Embedding vector dimension is resolved by probing the configured model at startup (see ARCHITECTURE.md). If the probe fails the embedding feature is hard-disabled — index code must use `embeddings_service_get_dimension()`, never a literal dimension. The endpoint comes from `EMBEDDING_API_URL`/`EMBEDDING_MODEL`, then the `embedding_api_url`/`embedding_model` config keys; a key is required only for providers that need auth (OpenAI).
 
 ## System Prompts

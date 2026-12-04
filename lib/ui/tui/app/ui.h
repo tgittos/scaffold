@@ -1,0 +1,105 @@
+#ifndef LIB_UI_TUI_APP_UI_H
+#define LIB_UI_TUI_APP_UI_H
+
+/* The C interface to scaffold's terminal UI. Every function may be called
+ * from any thread and never throws; on an internal failure the text is
+ * written to stderr unformatted. */
+
+#include <stdarg.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum { UI_SINK_AUTO, UI_SINK_TTY, UI_SINK_PLAIN } UiSinkKind;
+typedef enum { UI_TURN_USER, UI_TURN_CONTINUE, UI_TURN_UNSAVED } UiTurnKind;
+typedef enum { UI_INFO, UI_WARN, UI_ERROR } UiLevel;
+typedef enum { UI_OUT, UI_ERR } UiStream;
+
+/* AUTO picks TTY when stdout is a terminal, TERM is not "dumb", and this is
+ * neither JSON mode nor a child process; otherwise PLAIN. In JSON mode the
+ * plain sink writes to stderr so stdout stays JSONL. */
+int ui_init(UiSinkKind kind, int json_mode, int child_process);
+void ui_shutdown(void);
+UiSinkKind ui_sink(void);
+
+/* Replaces fd 1 and fd 2 with pipes and shows what arrives on them as
+ * transcript lines (stderr's as errors), so a stray write from a tool or
+ * library cannot corrupt the screen. The terminal sink starts it in ui_init;
+ * ui_capture_stop (also run by ui_shutdown) restores both fds. */
+int ui_capture_start(void);
+void ui_capture_stop(void);
+
+void ui_turn_start(UiTurnKind kind, const char *user_text);
+void ui_turn_end(int ok, int cancelled, int context_full, const char *error);
+void ui_text_delta(const char *bytes, size_t len);
+void ui_thinking_delta(const char *bytes, size_t len);
+void ui_round_end(int input_tokens, int output_tokens);
+void ui_tool_start(const char *id, const char *name, const char *args);
+void ui_tool_progress(const char *line);
+void ui_tool_end(const char *id, const char *name, int ok, const char *result);
+void ui_notice(UiLevel level, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
+void ui_status_model(const char *model, int context_window);
+void ui_status_tokens(int prompt_tokens, int completion_tokens);
+void ui_status_last_response(int tokens);
+void ui_status_mode(int mode);
+void ui_status_agents(int count, const char *const *tasks, const int *elapsed_secs);
+void ui_status_invalidate_context(void);
+void ui_queued(const char *const *pending, int count);
+void ui_flush(void); /* writes the calling thread's partial lines and flushes both streams */
+
+/* printf-style output (command views, notices from C). Each thread buffers
+ * its own partial line, so concurrent callers never interleave within a
+ * line; a partial line is held until its newline or a flush. */
+void ui_printf(UiStream s, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
+void ui_vprintf(UiStream s, const char *fmt, va_list ap);
+void ui_print_flush(UiStream s); /* before ui_init, writes go straight to the stream */
+
+/* Tool activity driven from the spinner: stop removes a running tool with no
+ * transcript line; line appends a formatted result line (SGR allowed) to the
+ * turn's tool group. */
+void ui_tool_stop(const char *id);
+void ui_tool_line(const char *line);
+
+/* Commits a table to the transcript: `cells` holds nrows rows of ncols cells,
+ * row by row. Columns shrink and cells wrap to fit the width. */
+void ui_table(const char *const *headers, int ncols, const char *const *cells, int nrows);
+
+typedef struct {
+    const char *label;
+    const char *value;
+} UiChoice;
+
+/* Shows `choices` under `title` in place of the prompt, the one whose value
+ * is `initial` highlighted. Picking one closes the list and runs
+ * on_choose(value, ctx) on the UI thread; Esc or Ctrl-C closes it without a
+ * call. Without the terminal sink it shows nothing and returns -1, and the
+ * caller prints its options instead. */
+int ui_choose(const char *title, const UiChoice *choices, int count, const char *initial,
+              void (*on_choose)(const char *value, void *ctx), void *ctx);
+
+/* The terminal sink's event loop, for the REPL's select(): add ui_input_fd()
+ * (-1 unless input is a terminal) and ui_wake_fd() to the read set, wait at
+ * most ui_timeout_ms() (-1: no timer), then call ui_pump(). All of these are
+ * no-ops returning -1 under the plain sink. */
+int ui_input_fd(void);
+int ui_wake_fd(void);
+int ui_timeout_ms(void);
+void ui_pump(int stdin_ready);
+/* Submitted prompt lines (malloc'd, the handler frees them) and end of input.
+ * Installing a handler puts a terminal stdin in raw mode; NULL restores it. */
+void ui_set_line_handler(void (*on_line)(char *line), void (*on_eof)(void));
+void ui_input_clear(void);
+void ui_resize_pending(void); /* async-signal-safe: for SIGWINCH */
+/* One-shot runs have no REPL loop: a thread pumps the terminal sink. */
+int ui_start_thread(void);
+void ui_stop_thread(void);
+int ui_history_load(const char *path);
+int ui_history_save(const char *path);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

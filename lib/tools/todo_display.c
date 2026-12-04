@@ -1,5 +1,6 @@
 #include "todo_display.h"
 #include "../util/ansi_codes.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,11 +57,11 @@ void todo_display_print_compact(const TodoList* todo_list) {
         return; // Nothing to show
     }
     
-    fprintf(stderr, TERM_DIM TERM_GRAY "[Tasks: %d active", active_count);
+    ui_printf(UI_ERR, TERM_DIM TERM_GRAY "[Tasks: %d active", active_count);
     if (completed_count > 0) {
-        fprintf(stderr, ", %d completed", completed_count);
+        ui_printf(UI_ERR, ", %d completed", completed_count);
     }
-    fprintf(stderr, "]\n" TERM_RESET);
+    ui_printf(UI_ERR, "]\n" TERM_RESET);
     
     int displayed = 0;
     int max_items = (g_display_config.max_display_items > 0) ? 
@@ -96,7 +97,7 @@ void todo_display_print_compact(const TodoList* todo_list) {
             strcpy(truncated_content + sizeof(truncated_content) - 4, "...");
         }
         
-        fprintf(stderr, TERM_DIM TERM_GRAY "  %s %s%s" TERM_RESET TERM_DIM TERM_GRAY "\n",
+        ui_printf(UI_ERR, TERM_DIM TERM_GRAY "  %s %s%s" TERM_RESET TERM_DIM TERM_GRAY "\n",
                 status_symbol, priority_color, truncated_content);
         
         displayed++;
@@ -104,11 +105,11 @@ void todo_display_print_compact(const TodoList* todo_list) {
     
     int remaining = (int)todo_list->count - displayed;
     if (remaining > 0) {
-        fprintf(stderr, TERM_DIM TERM_GRAY "  ... and %d more\n" TERM_RESET, remaining);
+        ui_printf(UI_ERR, TERM_DIM TERM_GRAY "  ... and %d more\n" TERM_RESET, remaining);
     }
     
-    fprintf(stderr, TERM_RESET);
-    fflush(stderr);
+    ui_printf(UI_ERR, TERM_RESET);
+    ui_print_flush(UI_ERR);
 }
 
 void todo_display_update(const TodoList* todo_list) {

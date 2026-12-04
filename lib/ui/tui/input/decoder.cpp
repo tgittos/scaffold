@@ -1,0 +1,261 @@
+#include "decoder.hpp"
+
+#include <charconv>
+
+#include "../text/utf8.hpp"
+
+namespace tui {
+
+namespace {
+
+constexpr std::string_view kPasteEnd = "\x1b[201~";
+
+KeyEvent key(KeyCode c, Mods m = {}) { return KeyEvent{c, 0, m, {}}; }
+
+Mods mods_from(int param) {
+    const int bits = param > 0 ? param - 1 : 0;
+    return {(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0};
+}
+
+std::vector<int> numbers(std::string_view s) {
+    std::vector<int> out;
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t end = s.find(';', start);
+        if (end == std::string_view::npos) end = s.size();
+        std::string_view part = s.substr(start, end - start);
+        const size_t colon = part.find(':');
+        if (colon != std::string_view::npos) part = part.substr(0, colon);
+        int v = 0;
+        std::from_chars(part.data(), part.data() + part.size(), v);
+        out.push_back(v);
+        start = end + 1;
+    }
+    return out;
+}
+
+/* A single byte outside an escape sequence; 0 if it is not a control key. */
+std::optional<KeyEvent> control_key(unsigned char b) {
+    switch (b) {
+        case 0x0D: return key(KeyCode::Enter);
+        case 0x09: return key(KeyCode::Tab);
+        case 0x7F:
+        case 0x08: return key(KeyCode::Backspace);
+        case 0x00: return KeyEvent{KeyCode::Char, U' ', {.ctrl = true}, {}};
+        default: break;
+    }
+    if (b >= 0x01 && b <= 0x1A) return KeyEvent{KeyCode::Char, static_cast<char32_t>(U'a' + b - 1), {.ctrl = true}, {}};
+    if (b >= 0x1C && b <= 0x1F) {
+        static constexpr char32_t kMap[] = {U'\\', U']', U'^', U'_'};
+        return KeyEvent{KeyCode::Char, kMap[b - 0x1C], {.ctrl = true}, {}};
+    }
+    return std::nullopt;
+}
+
+std::optional<InputEvent> csi_event(std::string_view params, char final, bool& paste_start) {
+    if (!params.empty() && params[0] == '<' && (final == 'M' || final == 'm')) {
+        const std::vector<int> n = numbers(params.substr(1));
+        if (n.size() < 3) return std::nullopt;
+        const int b = n[0];
+        MouseEvent m;
+        m.at = {n[1] - 1, n[2] - 1};
+        m.mods = {(b & 4) != 0, (b & 8) != 0, (b & 16) != 0};
+        m.button = b & 3;
+        if (b & 64) m.kind = (b & 1) ? MouseEvent::WheelDown : MouseEvent::WheelUp;
+        else if (b & 32) m.kind = MouseEvent::Move;
+        else m.kind = final == 'm' ? MouseEvent::Release : MouseEvent::Press;
+        return m;
+    }
+    if (params.find_first_not_of("0123456789;:") != std::string_view::npos) return std::nullopt;
+    const std::vector<int> n = numbers(params);
+    const Mods mods = n.size() > 1 ? mods_from(n[1]) : Mods{};
+    switch (final) {
+        case 'A': return key(KeyCode::Up, mods);
+        case 'B': return key(KeyCode::Down, mods);
+        case 'C': return key(KeyCode::Right, mods);
+        case 'D': return key(KeyCode::Left, mods);
+        case 'H': return key(KeyCode::Home, mods);
+        case 'F': return key(KeyCode::End, mods);
+        case 'Z': return key(KeyCode::Tab, {.shift = true});
+        case 'I': return FocusEvent{true};
+        case 'O': return FocusEvent{false};
+        case 'u': {
+            const char32_t cp = static_cast<char32_t>(n[0]);
+            if (cp == 13) return key(KeyCode::Enter, mods);
+            if (cp == 9) return key(KeyCode::Tab, mods);
+            if (cp == 127) return key(KeyCode::Backspace, mods);
+            if (cp == 27) return key(KeyCode::Escape, mods);
+            if (cp < 0x20 || cp > 0x10FFFF) return std::nullopt;
+            return KeyEvent{KeyCode::Char, cp, mods, {}};
+        }
+        case '~':
+            switch (n[0]) {
+                case 1:
+                case 7: return key(KeyCode::Home, mods);
+                case 2: return key(KeyCode::Insert, mods);
+                case 3: return key(KeyCode::Delete, mods);
+                case 4:
+                case 8: return key(KeyCode::End, mods);
+                case 5: return key(KeyCode::PageUp, mods);
+                case 6: return key(KeyCode::PageDown, mods);
+                case 15: return key(KeyCode::F5, mods);
+                case 17: return key(KeyCode::F6, mods);
+                case 18: return key(KeyCode::F7, mods);
+                case 19: return key(KeyCode::F8, mods);
+                case 20: return key(KeyCode::F9, mods);
+                case 21: return key(KeyCode::F10, mods);
+                case 23: return key(KeyCode::F11, mods);
+                case 24: return key(KeyCode::F12, mods);
+                case 200: paste_start = true; return std::nullopt;
+                default: return std::nullopt;
+            }
+        default: return std::nullopt;
+    }
+}
+
+std::optional<KeyEvent> ss3_key(char c) {
+    switch (c) {
+        case 'P': return key(KeyCode::F1);
+        case 'Q': return key(KeyCode::F2);
+        case 'R': return key(KeyCode::F3);
+        case 'S': return key(KeyCode::F4);
+        case 'A': return key(KeyCode::Up);
+        case 'B': return key(KeyCode::Down);
+        case 'C': return key(KeyCode::Right);
+        case 'D': return key(KeyCode::Left);
+        case 'H': return key(KeyCode::Home);
+        case 'F': return key(KeyCode::End);
+        default: return std::nullopt;
+    }
+}
+
+/* Length of a complete UTF-8 sequence at s[pos], 0 if it is cut short. */
+size_t utf8_length(std::string_view s, size_t pos) {
+    const unsigned char b = static_cast<unsigned char>(s[pos]);
+    const size_t want = b < 0x80 ? 1 : (b & 0xE0) == 0xC0 ? 2 : (b & 0xF0) == 0xE0 ? 3 : (b & 0xF8) == 0xF0 ? 4 : 1;
+    if (pos + want > s.size()) {
+        for (size_t i = pos + 1; i < s.size(); i++) {
+            if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) return 1;  // invalid: decode as one byte
+        }
+        return 0;
+    }
+    return want;
+}
+
+}  // namespace
+
+size_t Decoder::parse_one(size_t pos, bool flush) {
+    const std::string_view s(buf_);
+    const unsigned char b = static_cast<unsigned char>(s[pos]);
+
+    if (b == 0x1B) {
+        if (pos + 1 >= s.size()) {
+            if (!flush) return 0;
+            out_.push_back(key(KeyCode::Escape));
+            return 1;
+        }
+        /* ESC ESC is Escape followed by whatever the second ESC starts. */
+        if (s[pos + 1] == 0x1B) {
+            out_.push_back(key(KeyCode::Escape));
+            return 1;
+        }
+        const char kind = s[pos + 1];
+        if (kind == '[') {
+            size_t i = pos + 2;
+            while (i < s.size() && !(s[i] >= 0x40 && s[i] <= 0x7E)) i++;
+            if (i >= s.size()) {
+                if (!flush) return 0;
+                return s.size() - pos;  // never completed: drop it
+            }
+            bool paste_start = false;
+            if (auto ev = csi_event(s.substr(pos + 2, i - pos - 2), s[i], paste_start)) out_.push_back(*ev);
+            if (paste_start) in_paste_ = true;
+            return i + 1 - pos;
+        }
+        if (kind == 'O') {
+            if (pos + 2 >= s.size()) {
+                if (!flush) return 0;
+                out_.push_back(KeyEvent{KeyCode::Char, U'O', {.alt = true}, "O"});
+                return 2;
+            }
+            if (auto k = ss3_key(s[pos + 2])) out_.push_back(*k);
+            return 3;
+        }
+        /* ESC followed by a key is that key with Alt. */
+        const size_t before = out_.size();
+        const size_t n = parse_one(pos + 1, flush);
+        if (n == 0) return 0;
+        if (out_.size() > before) {
+            if (auto* k = std::get_if<KeyEvent>(&out_.back())) k->mods.alt = true;
+        }
+        return n + 1;
+    }
+
+    if (auto k = control_key(b)) {
+        out_.push_back(*k);
+        return 1;
+    }
+    const size_t len = utf8_length(s, pos);
+    if (len == 0) return flush ? s.size() - pos : 0;
+    const Utf8Char u = decode_utf8(s, pos);
+    KeyEvent k{KeyCode::Char, u.cp, {}, std::string(s.substr(pos, u.len))};
+    if (u.cp == 0xFFFD && s.compare(pos, 3, "\xEF\xBF\xBD") != 0) k.text = "\xEF\xBF\xBD";
+    out_.push_back(std::move(k));
+    return u.len;
+}
+
+void Decoder::parse(bool flush) {
+    size_t pos = 0;
+    while (pos < buf_.size()) {
+        if (in_paste_) {
+            const size_t end = buf_.find(kPasteEnd, pos);
+            if (end == std::string::npos) {
+                /* Keep a possible partial terminator for the next feed. */
+                const size_t keep = std::min(buf_.size() - pos, kPasteEnd.size() - 1);
+                paste_ += buf_.substr(pos, buf_.size() - pos - keep);
+                pos = buf_.size() - keep;
+                break;
+            }
+            paste_ += buf_.substr(pos, end - pos);
+            out_.push_back(PasteEvent{std::move(paste_)});
+            paste_.clear();
+            in_paste_ = false;
+            pos = end + kPasteEnd.size();
+            continue;
+        }
+        const size_t n = parse_one(pos, flush);
+        if (n == 0) break;
+        pos += n;
+    }
+    buf_.erase(0, pos);
+}
+
+void Decoder::feed(std::string_view bytes, int64_t now_ms) {
+    if (pending_since_ >= 0 && now_ms >= pending_since_ + timeout_) tick(now_ms);
+    buf_ += bytes;
+    parse(false);
+    if (!buf_.empty() && !in_paste_) {
+        if (pending_since_ < 0) pending_since_ = now_ms;
+    } else {
+        pending_since_ = -1;
+    }
+}
+
+void Decoder::tick(int64_t now_ms) {
+    if (pending_since_ < 0 || now_ms < pending_since_ + timeout_) return;
+    parse(true);
+    pending_since_ = -1;
+}
+
+std::vector<InputEvent> Decoder::take() {
+    std::vector<InputEvent> out;
+    out.swap(out_);
+    return out;
+}
+
+std::optional<int64_t> Decoder::deadline() const {
+    if (pending_since_ < 0) return std::nullopt;
+    return pending_since_ + timeout_;
+}
+
+}  // namespace tui

@@ -1,6 +1,7 @@
 #define LOG_MODULE     LOG_MOD_AGENT
 #define LOG_MODULE_STR "agent"
 #include "../util/log.h"
+#include "../util/interrupt.h"
 
 #include "iterative_loop.h"
 #include "api_round_trip.h"
@@ -15,6 +16,7 @@
 #include "../session/token_manager.h"
 #include "session.h"
 #include "../session/conversation_tracker.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,7 +52,7 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
     while (1) {
         loop_count++;
         if (loop_count > ITERATIVE_LOOP_MAX_ITERATIONS) {
-            fprintf(stderr, "Error: Iterative tool loop exceeded safety limit of %d iterations\n",
+            ui_notice(UI_ERROR, "Error: Iterative tool loop exceeded safety limit of %d iterations",
                     ITERATIVE_LOOP_MAX_ITERATIONS);
             return -1;
         }
@@ -66,7 +68,7 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             return SESSION_CONTEXT_FULL;
         }
         if (token_rc != 0) {
-            fprintf(stderr, "Error: Failed to calculate token allocation for tool loop iteration %d\n", loop_count);
+            ui_notice(UI_ERROR, "Error: Failed to calculate token allocation for tool loop iteration %d", loop_count);
             return -1;
         }
 
@@ -88,6 +90,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             rt_rc = api_round_trip_execute(session, "", iteration_max_tokens, &rt);
         }
         if (rt_rc != 0) {
+            if (interrupt_pending()) {
+                LOG_INFO("iterative_loop: round cancelled, not retrying");
+                return -2;
+            }
             stream_retries++;
             if (stream_retries <= STREAM_RETRY_MAX) {
                 int delay_ms = 1000 * (1 << (stream_retries - 1));
@@ -122,10 +128,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
                 LOG_WARN("Empty model response in tool loop iteration %d, retry %d/%d in %dms",
                          loop_count, empty_retries, EMPTY_RETRY_MAX, delay_ms);
                 if (!session->session_data.config.json_output_mode) {
-                    fprintf(stderr,
-                            "Warning: model returned an empty response; retrying (%d/%d)\n",
+                    ui_notice(UI_WARN,
+                            "Warning: model returned an empty response; retrying (%d/%d)",
                             empty_retries, EMPTY_RETRY_MAX);
-                    fflush(stderr);
+                    ui_print_flush(UI_ERR);
                 }
                 api_round_trip_cleanup(&rt);
                 usleep(delay_ms * 1000);
@@ -134,10 +140,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             LOG_WARN("Empty model response persisted after %d retries; ending turn",
                      empty_retries);
             if (!session->session_data.config.json_output_mode) {
-                fprintf(stderr,
-                        "Warning: the model returned no visible response after %d attempts; ending the turn.\n",
+                ui_notice(UI_WARN,
+                        "Warning: the model returned no visible response after %d attempts; ending the turn.",
                         empty_retries);
-                fflush(stderr);
+                ui_print_flush(UI_ERR);
             }
             /* Do not store a blank assistant message; fall through to the
              * normal (empty) completion display below. */

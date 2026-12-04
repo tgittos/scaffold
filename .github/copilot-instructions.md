@@ -11,11 +11,24 @@ Scaffold is a portable AI-powered development companion built in C using Cosmopo
 - **Build System**: GNU Make with `./scripts/build.sh` wrapper
 - **Testing**: Unity framework (vendored in `test/unity/`)
 - **Dependencies**: All vendored in `deps/` and built with Cosmopolitan
-  - curl 8.4.0, mbedtls 3.5.1, hnswlib 0.8.0, pdfio 1.3.1, zlib 1.3.1, cJSON 1.7.18, readline 8.2, ncurses 6.4, Python 3.12
+  - curl 8.4.0, mbedtls 3.5.1, hnswlib 0.8.0, pdfio 1.3.1, zlib 1.3.1, cJSON 1.7.18, readline 8.2 (history only), Python 3.12
 
 ## Build Commands
 
-Always run these commands from the repository root.
+Always run these commands from the repository root, and always through the Docker devcontainer — the Cosmopolitan toolchain exists only inside the container. Never search for, download, or install `cosmocc` on the host machine; if it isn't on PATH, that is the expected state. The one exception: if you are already running inside the devcontainer (checkout mounted at `/workspaces/ralph`), run the commands directly.
+
+From the host, build the image once and wrap each command:
+
+```bash
+docker build -t scaffold-dev .devcontainer/   # skip if the image already exists
+docker run --rm --privileged \
+    -v <checkout-path>:/workspaces/ralph \
+    -w /workspaces/ralph \
+    scaffold-dev \
+    ./scripts/build.sh
+```
+
+See `docs/building-from-source.md` for details.
 
 | Command | Purpose |
 |---------|---------|
@@ -58,7 +71,6 @@ scaffold/
 │   │   ├── models/         # Model capability implementations
 │   │   └── providers/      # Codex, OpenAI, Anthropic, local AI providers
 │   ├── network/            # HTTP client, streaming, API error handling
-│   ├── policy/             # Approval gates, allowlists, protected files
 │   ├── plugin/             # Plugin system (discovery, JSON-RPC, hooks)
 │   ├── tools/              # Tool registry, built-in tools (memory, PDF, etc.)
 │   ├── mcp/                # Model Context Protocol client
@@ -89,9 +101,10 @@ scaffold/
 | `lib/agent/session.c/h` | Session coordinator |
 | `lib/db/vector_db.c/h` | Vector database operations |
 | `lib/network/http_client.c/h` | HTTP client using libcurl |
-| `lib/policy/approval_gate.c/h` | Approval gate system |
 
 ## Testing
+
+As with Build Commands, these run through the Docker devcontainer.
 
 ```bash
 # Build and run all tests

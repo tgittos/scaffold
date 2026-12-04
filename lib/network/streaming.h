@@ -37,6 +37,8 @@ typedef struct {
     char* text_content;
     size_t text_len;
     size_t text_capacity;
+    size_t text_shown;     // text_content bytes already passed to on_text_chunk or skipped
+    int in_tool_markup;    // inside a <tool_call> block written as plain text
 
     char* thinking_content;
     size_t thinking_len;

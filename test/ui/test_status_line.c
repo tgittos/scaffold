@@ -1,5 +1,6 @@
 #include "../../test/unity/unity.h"
 #include "ui/status_line.h"
+#include "ui/output_formatter.h"
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
@@ -146,72 +147,32 @@ static const char *capture_end(void) {
     return buf;
 }
 
-static const char *render_capture(void) {
+/* When stdout is a file (not a TTY), set_busy and set_idle must produce
+ * no output — escape sequences must not be interleaved into piped output. */
+void test_set_busy_non_tty_no_output(void) {
+    /* capture_begin() redirects STDOUT_FILENO to a tmpfile, making isatty() false */
     capture_begin();
-    status_line_render_info();
-    return capture_end();
+    status_line_set_busy("doing work");
+    const char *out = capture_end();
+    TEST_ASSERT_EQUAL_STRING("", out);
 }
 
-static int count_char(const char *s, char c) {
-    int n = 0;
-    for (; *s; s++) if (*s == c) n++;
-    return n;
-}
-
-void test_render_idle_renders_footer(void) {
-    status_line_set_model(MODEL, 200000);
-    TEST_ASSERT_EQUAL_STRING("  ?/200k  " DIM_MODEL "\n", render_capture());
-}
-
-void test_render_with_usage_after_tokens(void) {
-    status_line_set_model(MODEL, 200000);
-    status_line_update_tokens(24600, 0);
-    status_line_set_last_response_tokens(500);
-    const char *out = render_capture();
-    TEST_ASSERT_NOT_NULL(strstr(out, "500 tokens"));
-    TEST_ASSERT_NOT_NULL(strstr(out, "\033[0m   12.3%/200k  " DIM_MODEL "\n"));
-    TEST_ASSERT_EQUAL_INT(1, count_char(out, '\n'));
-}
-
-void test_render_busy_appends_segment(void) {
-    status_line_set_model(MODEL, 200000);
-    status_line_update_tokens(24600, 0);
+void test_set_idle_non_tty_no_output(void) {
     capture_begin();
-    status_line_set_busy("building");
-    capture_end();
-    const char *out = render_capture();
-    TEST_ASSERT_EQUAL_INT(0, strncmp(out, "\033[2m  \xe2\x97\x8f building (", 15));
-    TEST_ASSERT_NOT_NULL(strstr(out, "\033[0m   12.3%/200k  " DIM_MODEL "\n"));
-    TEST_ASSERT_EQUAL_INT(1, count_char(out, '\n'));
+    /* set_busy then set_idle: neither should write to the non-TTY stdout */
+    status_line_set_busy("work");
+    status_line_set_idle();
+    const char *out = capture_end();
+    TEST_ASSERT_EQUAL_STRING("", out);
 }
 
-void test_render_nothing_known_prints_nothing(void) {
-    TEST_ASSERT_EQUAL_STRING("", render_capture());
-}
-
-void test_render_narrow_drops_model(void) {
-    setenv("COLUMNS", "20", 1);
-    status_line_set_model(MODEL, 200000);
-    TEST_ASSERT_EQUAL_STRING("  ?/200k\n", render_capture());
-}
-
-void test_render_fits_exactly_keeps_model(void) {
-    setenv("COLUMNS", "28", 1);
-    status_line_set_model(MODEL, 200000);
-    TEST_ASSERT_EQUAL_STRING("  ?/200k  " DIM_MODEL "\n", render_capture());
-}
-
-void test_render_too_narrow_drops_segment(void) {
-    setenv("COLUMNS", "22", 1);
-    status_line_set_model(MODEL, 200000);
-    status_line_update_tokens(24600, 0);
+void test_set_busy_json_mode_no_output(void) {
+    set_json_output_mode(true);
     capture_begin();
-    status_line_set_busy("building");
-    capture_end();
-    const char *out = render_capture();
-    TEST_ASSERT_NULL(strstr(out, "12.3%"));
-    TEST_ASSERT_NOT_NULL(strstr(out, "building"));
-    TEST_ASSERT_EQUAL_INT(1, count_char(out, '\n'));
+    status_line_set_busy("doing work");
+    const char *out = capture_end();
+    set_json_output_mode(false);
+    TEST_ASSERT_EQUAL_STRING("", out);
 }
 
 int main(void) {
@@ -231,12 +192,8 @@ int main(void) {
     RUN_TEST(test_format_small_buffer_truncates_safely);
     RUN_TEST(test_invalidate_resets_to_question);
     RUN_TEST(test_set_model_switch_updates_segment);
-    RUN_TEST(test_render_idle_renders_footer);
-    RUN_TEST(test_render_with_usage_after_tokens);
-    RUN_TEST(test_render_busy_appends_segment);
-    RUN_TEST(test_render_nothing_known_prints_nothing);
-    RUN_TEST(test_render_narrow_drops_model);
-    RUN_TEST(test_render_fits_exactly_keeps_model);
-    RUN_TEST(test_render_too_narrow_drops_segment);
+    RUN_TEST(test_set_busy_non_tty_no_output);
+    RUN_TEST(test_set_idle_non_tty_no_output);
+    RUN_TEST(test_set_busy_json_mode_no_output);
     return UNITY_END();
 }

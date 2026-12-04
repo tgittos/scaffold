@@ -13,6 +13,7 @@
 #include "messaging_tool.h"
 #include "goap_tools.h"
 #include "orchestrator_tool.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -41,15 +42,15 @@ int register_builtin_tools(ToolRegistry *registry) {
     const char* is_subagent = getenv("AGENT_IS_SUBAGENT");
     if (is_subagent == NULL || strcmp(is_subagent, "1") != 0) {
         if (register_messaging_tools(registry) != 0) {
-            fprintf(stderr, "Warning: Failed to register messaging tools\n");
+            ui_printf(UI_ERR, "Warning: Failed to register messaging tools\n");
         }
     }
 
     if (register_goap_tools(registry) != 0) {
-        fprintf(stderr, "Warning: Failed to register GOAP tools\n");
+        ui_printf(UI_ERR, "Warning: Failed to register GOAP tools\n");
     }
     if (register_orchestrator_tools(registry) != 0) {
-        fprintf(stderr, "Warning: Failed to register orchestrator tools\n");
+        ui_printf(UI_ERR, "Warning: Failed to register orchestrator tools\n");
     }
 
     /* Note: Python tools are registered via tool_extension_init_all() called from

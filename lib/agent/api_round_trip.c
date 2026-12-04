@@ -8,7 +8,9 @@
 #include "../llm/llm_provider.h"
 #include "../llm/model_capabilities.h"
 #include "../network/http_client.h"
+#include "../tools/tool_format.h"
 #include "../ui/status_line.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,10 +65,10 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
 
         APIError err;
         get_last_api_error(&err);
-        fprintf(stderr, "%s\n", api_error_user_message(&err));
+        ui_printf(UI_ERR, "%s\n", api_error_user_message(&err));
 
         if (err.attempts_made > 1) {
-            fprintf(stderr, "   (Retried %d times)\n", err.attempts_made);
+            ui_printf(UI_ERR, "   (Retried %d times)\n", err.attempts_made);
         }
 
         LOG_DEBUG("HTTP status: %ld, Error: %s",
@@ -82,7 +84,7 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
 
     if (response.data == NULL) {
         status_line_set_idle();
-        fprintf(stderr, "Error: Empty response from API\n");
+        ui_notice(UI_ERROR, "Error: Empty response from API");
         cleanup_response(&response);
         free(post_data);
         return -1;
@@ -101,14 +103,14 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
         if (strstr(response.data, "didn't provide an API key") != NULL ||
             strstr(response.data, "Incorrect API key") != NULL ||
             strstr(response.data, "invalid_api_key") != NULL) {
-            fprintf(stderr, "API key missing or invalid.\n");
-            fprintf(stderr, "   Please set OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable\n");
+            ui_printf(UI_ERR, "API key missing or invalid.\n");
+            ui_printf(UI_ERR, "   Please set OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable\n");
         } else if (strstr(response.data, "\"error\"") != NULL) {
-            fprintf(stderr, "API request failed.\n");
+            ui_printf(UI_ERR, "API request failed.\n");
             LOG_DEBUG("API error response: %s", response.data);
         } else {
-            fprintf(stderr, "Error: Failed to parse API response\n");
-            printf("%s\n", response.data);
+            ui_notice(UI_ERROR, "Error: Failed to parse API response");
+            ui_printf(UI_OUT, "%s\n", response.data);
         }
         cleanup_response(&response);
         free(post_data);
@@ -121,16 +123,16 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
                           result->parsed.response_content :
                           result->parsed.thinking_content;
 
-    int tool_parse_result = parse_model_tool_calls(
-        session->model_registry, session->session_data.config.model,
+    int is_anthropic = (session->session_data.config.api_type == API_TYPE_ANTHROPIC);
+    const ToolFormatStrategy* fmt = is_anthropic ? &tool_format_anthropic : &tool_format_openai;
+
+    int tool_parse_result = fmt->parse_tool_calls(
         response.data, &result->tool_calls, &result->tool_call_count);
 
     if (tool_parse_result != 0 || result->tool_call_count == 0) {
         if (content != NULL &&
-            parse_model_tool_calls(session->model_registry,
-                                   session->session_data.config.model,
-                                   content, &result->tool_calls,
-                                   &result->tool_call_count) == 0 &&
+            fmt->parse_tool_calls(content, &result->tool_calls,
+                                  &result->tool_call_count) == 0 &&
             result->tool_call_count > 0) {
             LOG_DEBUG("Found %d tool calls in message content (custom format)",
                         result->tool_call_count);

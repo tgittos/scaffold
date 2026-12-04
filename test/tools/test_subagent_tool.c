@@ -1,5 +1,7 @@
 #include "../../test/unity/unity.h"
 #include "lib/tools/subagent_tool.h"
+#include "lib/tools/subagent_process.h"
+#include "lib/ui/output_formatter.h"
 #include "lib/tools/messaging_tool.h"
 #include "lib/ipc/message_store.h"
 #include "services/services.h"
@@ -65,8 +67,6 @@ static int spawn_mock_subagent(SubagentManager *manager, const char *mock_output
     sub.status = SUBAGENT_STATUS_RUNNING;
     sub.stdout_pipe[0] = pipefd[0];
     sub.stdout_pipe[1] = -1;
-    sub.approval_channel.request_fd = -1;
-    sub.approval_channel.response_fd = -1;
     sub.task = strdup("mock task");
     sub.start_time = time(NULL);
 
@@ -102,7 +102,7 @@ void test_subagent_manager_init_defaults(void) {
     TEST_ASSERT_EQUAL_INT(0, (int)manager.subagents.count);
     TEST_ASSERT_EQUAL_INT(0, manager.subagents.count);
     TEST_ASSERT_EQUAL_INT(5, manager.max_subagents);  // Default
-    TEST_ASSERT_EQUAL_INT(300, manager.timeout_seconds);  // Default
+    TEST_ASSERT_EQUAL_INT(1800, manager.timeout_seconds);  // Default
     TEST_ASSERT_EQUAL_INT(0, manager.is_subagent_process);
 
     subagent_manager_cleanup(&manager);
@@ -121,6 +121,27 @@ void test_subagent_manager_init_with_config(void) {
     TEST_ASSERT_EQUAL_INT(0, manager.is_subagent_process);
 
     subagent_manager_cleanup(&manager);
+}
+
+void test_subagent_timeout_from_config(void) {
+    agent_config_t *cfg = config_get();
+    TEST_ASSERT_NOT_NULL(cfg);
+    int saved = cfg->subagent_timeout;
+
+    cfg->subagent_timeout = 1800;
+    TEST_ASSERT_EQUAL_INT(1800, subagent_timeout_from_config());
+
+    SubagentManager manager;
+    TEST_ASSERT_EQUAL_INT(0, subagent_manager_init_with_config(
+        &manager, SUBAGENT_MAX_DEFAULT, subagent_timeout_from_config()));
+    TEST_ASSERT_EQUAL_INT(1800, manager.timeout_seconds);
+    subagent_manager_cleanup(&manager);
+
+    /* Out-of-range config values fall back to the compiled-in default. */
+    cfg->subagent_timeout = 0;
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_TIMEOUT_DEFAULT, subagent_timeout_from_config());
+
+    cfg->subagent_timeout = saved;
 }
 
 void test_subagent_manager_init_null_pointer(void) {
@@ -149,7 +170,7 @@ void test_subagent_manager_init_clamps_values(void) {
     // Test clamping timeout (too low)
     result = subagent_manager_init_with_config(&manager, 5, 0);
     TEST_ASSERT_EQUAL_INT(0, result);
-    TEST_ASSERT_EQUAL_INT(300, manager.timeout_seconds);  // Should be clamped to default
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_TIMEOUT_DEFAULT, manager.timeout_seconds);  // Clamped to default
     subagent_manager_cleanup(&manager);
 
     // Test clamping timeout (too high)
@@ -1261,6 +1282,33 @@ void test_subagent_no_notification_without_parent_id(void) {
     subagent_manager_cleanup(&manager);
 }
 
+/* A subagent child never starts the UI, so its streamed answer reaches the
+ * parent through the facade's fallback as the plain text the model wrote. */
+void test_subagent_answer_reaches_parent_as_plain_text(void) {
+    Subagent sub;
+    memset(&sub, 0, sizeof(sub));
+    TEST_ASSERT_EQUAL_INT(0, pipe(sub.stdout_pipe));
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(sub.stdout_pipe[0]);
+        dup2(sub.stdout_pipe[1], STDOUT_FILENO);
+        display_streaming_init();
+        display_streaming_text("Para one.\n\nPara ", 17);
+        display_streaming_text("two.", 4);
+        display_streaming_complete(10, 5);
+        fflush(stdout);
+        _exit(0);
+    }
+    close(sub.stdout_pipe[1]);
+    sub.stdout_pipe[1] = -1;
+    int status = 0;
+    waitpid(pid, &status, 0);
+    subagent_handle_process_exit(&sub, status);
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_COMPLETED, sub.status);
+    TEST_ASSERT_EQUAL_STRING("Para one.\n\nPara two.\n", sub.result);
+    free(sub.result);
+}
+
 int main(int argc, char **argv) {
     (void)argv;
     /* Spawned agents exec this test binary with agent flags; exit as a failed launch. */
@@ -1272,6 +1320,7 @@ int main(int argc, char **argv) {
     // Manager initialization tests
     RUN_TEST(test_subagent_manager_init_defaults);
     RUN_TEST(test_subagent_manager_init_with_config);
+    RUN_TEST(test_subagent_timeout_from_config);
     RUN_TEST(test_subagent_manager_init_null_pointer);
     RUN_TEST(test_subagent_manager_init_clamps_values);
 
@@ -1349,6 +1398,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_subagent_failure_sends_message_to_parent);
     RUN_TEST(test_subagent_timeout_sends_message_to_parent);
     RUN_TEST(test_subagent_no_notification_without_parent_id);
+    RUN_TEST(test_subagent_answer_reaches_parent_as_plain_text);
 
     return UNITY_END();
 }

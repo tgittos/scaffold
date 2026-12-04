@@ -19,18 +19,6 @@ graph TB
     Core --> StreamingHandler[Streaming Handler<br/>streaming_handler.c/h]
     Core --> ToolExecutor[Tool Executor<br/>tool_executor.c/h]
 
-    %% Approval Gate System
-    ToolExecutor --> ApprovalGate[Approval Gate<br/>approval_gate.c/h]
-    ApprovalGate --> RateLimiter[Rate Limiter<br/>rate_limiter.c/h]
-    ApprovalGate --> Allowlist[Allowlist<br/>allowlist.c/h]
-    ApprovalGate --> GatePrompter[Gate Prompter<br/>gate_prompter.c/h]
-    ApprovalGate --> ProtectedFiles[Protected Files<br/>protected_files.c/h]
-    ApprovalGate --> ShellParser[Shell Parser<br/>shell_parser.c/h]
-    ApprovalGate --> AtomicFile[Atomic File<br/>atomic_file.c/h]
-    ApprovalGate --> SubagentApproval[Subagent Approval<br/>subagent_approval.c/h]
-    GatePrompter --> PatternGen[Pattern Generator<br/>pattern_generator.c/h]
-    ProtectedFiles --> PathNormalize[Path Normalize<br/>path_normalize.c/h]
-
     %% MCP Integration
     MCPClient --> MCPServers[MCP Server Connections<br/>STDIO/HTTP/SSE]
     MCPClient --> ToolRegistry
@@ -169,11 +157,9 @@ graph TB
     classDef vectorLayer fill:#e3f2fd
     classDef externalLayer fill:#efebe9
     classDef mcpLayer fill:#fff9c4
-    classDef policyLayer fill:#ffccbc
     classDef authLayer fill:#e8eaf6
 
     class CLI,Core,Session,ConfigSystem,MemoryCommands,ContextEnhancement,RecapModule,StreamingHandler,ToolExecutor coreLayer
-    class ApprovalGate,RateLimiter,Allowlist,GatePrompter,ProtectedFiles,ShellParser,AtomicFile,SubagentApproval,PatternGen,PathNormalize policyLayer
     class LLMProvider,ProviderRegistry,Codex,Anthropic,OpenAI,LocalAI,ModelCaps,ClaudeModel,GPTModel,ModelRegistry llmLayer
     class AuthLogin,OAuthProvider,CallbackServer,JWTDecode,OAuth2Store,FormPost authLayer
     class ToolsSystem,ToolRegistry,PythonTool,PythonFileTools,PythonDefaults,TodoTool,MemoryTool,PDFTool,VectorDBTool,SubagentTool,MessagingTool,GOAPTools,OrchestratorTool,TodoManager,TodoDisplay toolsLayer
@@ -297,12 +283,8 @@ graph TB
     Core --> Utils[Utils Layer]
     Core --> Vector[Vector Layer]
     Core --> MCP[MCP Layer]
-    Core --> Policy[Policy Layer<br/>Approval Gates]
     Core --> Plugin[Plugin Layer<br/>JSON-RPC 2.0]
     Core --> IPC[IPC Layer<br/>Inter-Agent Messaging]
-
-    Tools --> Policy
-    Policy --> Utils
 
     CLI[CLI Layer<br/>main.c] --> Core
     CLI --> Auth[Auth Layer<br/>OAuth2/PKCE]
@@ -348,13 +330,11 @@ graph TB
     classDef external fill:#ffebee,stroke:#d32f2f,stroke-width:2px
     classDef mcpLayer fill:#fff9c4,stroke:#f9a825,stroke-width:2px
     classDef cliLayer fill:#e1f5fe,stroke:#0288d1,stroke-width:2px
-    classDef policyLayer fill:#ffccbc,stroke:#e64a19,stroke-width:2px
     classDef pluginLayer fill:#e8f5e9,stroke:#388e3c,stroke-width:2px
     classDef authLayer fill:#f3e5f5,stroke:#7b1fa2,stroke-width:2px
     classDef orchLayer fill:#fff3e0,stroke:#e65100,stroke-width:2px
 
     class Core,LLM,Tools,Session,Utils,Network layer
-    class Policy policyLayer
     class Vector,Persistence vectorLayer
     class External,FileSystem,Database,Document,CPPRuntime,VectorStorage,JSONStorage external
     class MCP mcpLayer
@@ -573,7 +553,7 @@ Three layers:
 1. **Discovery**: Scan `~/.local/scaffold/plugins/` for executable files (skip hidden files and symlinks)
 2. **Spawn**: Fork/exec each plugin, set up stdin/stdout pipes for bidirectional JSON-RPC
 3. **Handshake**: Send `initialize` request, receive manifest (name, version, hooks, tools, priority). Plugin names are validated: must not contain underscores, forward slashes, or backslashes, must be 1-64 chars. Duplicate names are rejected (second plugin is killed)
-4. **Tool Registration**: Plugin tools registered as `plugin_<pluginname>_<toolname>` in the ToolRegistry as schema-only entries (`execute_func=NULL`). Execution is dispatched explicitly by `tool_batch_executor.c` via `plugin_manager_execute_tool()`, following the same pattern as MCP tools. Classified as `GATE_CATEGORY_PLUGIN` (default: gated, requires approval)
+4. **Tool Registration**: Plugin tools registered as `plugin_<pluginname>_<toolname>` in the ToolRegistry as schema-only entries (`execute_func=NULL`). Execution is dispatched explicitly by `tool_batch_executor.c` via `plugin_manager_execute_tool()`, following the same pattern as MCP tools
 5. **Runtime**: Hook dispatcher routes pipeline events to subscribed plugins via IPC. Crash detection via lazy `waitpid` before each request
 6. **Shutdown**: Send `shutdown` request, SIGTERM, wait, SIGKILL if needed
 
@@ -759,7 +739,7 @@ graph TB
 `format_openai_message()` sends the canonical Chat Completions shape: assistant messages carrying `tool_calls` are emitted verbatim from the stored canonical JSON, and tool results are `{"role":"tool","tool_call_id":...,"content":...}`. Tool results are not rewritten as system messages.
 
 ### Empty-Round Handling
-`iterative_loop_run()` treats a round with no tool calls, no visible text and no reasoning as a degenerate completion: it retries up to `EMPTY_RETRY_MAX` (3) times with exponential backoff, printing a warning to stderr each time. If the model stays empty, the turn ends with a visible warning and no blank assistant message is stored.
+`iterative_loop_run()` treats a round with no tool calls, no visible text and no reasoning as a degenerate completion: it retries up to `EMPTY_RETRY_MAX` (3) times with exponential backoff, printing a warning to stderr each time. If the model stays empty, the turn ends with a visible warning and no blank assistant message is stored. A round whose stream carried an in-band `{"error": ...}` event (OpenAI-compatible local servers answer HTTP 200 and then reject, e.g. "messages must include a user message") is a failed request, not an empty model response: `streaming_round_trip_execute()` returns an error and the round goes through the stream-failure retry path, with the server message displayed. A round that fails while an interrupt is pending (Ctrl+C) is not retried: `iterative_loop_run()` returns `-2` at once, so the cancel notice prints once and no backoff delay follows. `execute_plan`'s `clear_history` seed preserves the most recent user message (`conversation_last_user_text()`) because the re-appended `assistant(tool_calls)` + `tool` pair alone has no user turn, which local servers reject.
 
 ## Subagent System
 
@@ -794,7 +774,7 @@ graph TB
 
 ### Subagent Configuration
 - `max_subagents`: Maximum concurrent subagents (default: 5)
-- `subagent_timeout`: Timeout in seconds (default: 300)
+- `subagent_timeout`: Timeout in seconds (default: 1800, max 3600). Read from config at session startup via `subagent_timeout_from_config()`; out-of-range values fall back to `SUBAGENT_TIMEOUT_DEFAULT`.
 
 ### Subagent Tool Commands
 - `subagent`: Spawn a new subagent with a task
@@ -911,9 +891,53 @@ graph TB
 ### Phase Lifecycle
 
 1. **Orchestrator spawns supervisor** with auto-detected `--phase` flag based on goal status (PLANNING = plan, ACTIVE = execute)
-2. **Plan phase**: Supervisor builds a planner message with goal description and decomposition instructions. The LLM creates actions and optionally saves a plan document via `goap_save_plan_document`. When `plan_is_complete()` detects actions exist, the goal transitions to ACTIVE and the supervisor exits
-3. **Execute phase**: Supervisor builds an executor message with work context and `plan_guidance` (from the goal's `plan_document`). The LLM dispatches actions to workers and updates world state. Goal completion triggers COMPLETED status
-4. **Respawn**: Orchestrator respawns dead supervisors for both PLANNING and ACTIVE goals, re-detecting the appropriate phase
+2. **Plan-skip detection**: `supervisor_resolve_phase()` runs at the top of `supervisor_run`. If the goal is PLANNING but already has actions (plan done in a prior session), it promotes the goal to ACTIVE and returns EXECUTE — preventing redundant re-planning. The same `action_store_has_actions()` check is used by `execute_start_goal` in orchestrator_tool.c.
+3. **Plan phase**: Supervisor builds a planner message with goal description and decomposition instructions. The LLM creates actions and optionally saves a plan document via `goap_save_plan_document`. When `plan_is_complete()` detects actions exist, the goal transitions to ACTIVE and the supervisor loops into execute phase in-process.
+4. **Execute phase**: Supervisor builds an executor message with work context and `plan_guidance` (from the goal's `plan_document`). The LLM dispatches actions to workers and updates world state. Goal completion triggers COMPLETED status
+5. **Respawn**: Orchestrator respawns supervisors for the current project's PLANNING and ACTIVE goals whose supervisor process is gone, re-detecting the appropriate phase. A process that still exists but has stopped heartbeating is left alone so a busy supervisor never gets a twin.
+
+### Supervisor Liveness
+
+- **Heartbeat**: `goals.supervisor_heartbeat_at` (INTEGER column, auto-migrated and backfilled to 0) is written by `goal_store_heartbeat()` on every wake of the supervisor loop. The idle wait uses a 10s `select` timeout, so a running supervisor heartbeats at least that often.
+- **Predicate**: `orchestrator_supervisor_alive(const Goal*, time_t now)` is true when the pid exists (`kill(pid, 0)` succeeding, or failing with EPERM for another user's process), is not a zombie (zombie children are reaped by the check), and `now - supervisor_heartbeat_at < SUPERVISOR_HEARTBEAT_TIMEOUT_SEC` (30s). `goal_store_update_supervisor()` stamps the heartbeat when a pid is recorded and clears it when the pid is cleared.
+- **Logs**: supervisors are spawned with `process_spawn_logged()` (setsid, stdin from /dev/null, stdout+stderr appended) and `--log info`, writing to `~/.local/scaffold/logs/supervisor-<goal_id>.log`. `orchestrator_supervisor_log_path()` builds the path for `/goals <id>`.
+- **Idle re-prompt**: `supervisor_idle_next()` (pure, in `supervisor.c`) tracks idle wakes. Only idle *timeout* wakes count — notification wakes never shorten the window — and after two of them with nothing in flight the supervisor re-prompts the model with the current world state. Re-prompts that produce no work consume the loop's error budget (3), after which the supervisor exits with `SUPERVISOR_EXIT_ERROR` instead of prompting forever. In the plan phase "work in flight" means actions exist; in execute it means an action is RUNNING.
+- **Orphan recovery**: on supervisor start, running actions whose work item is still ASSIGNED belong to workers of a dead supervisor. The item is handed back to the queue via `work_queue_fail()` (action → PENDING), or marked FAILED once its attempts are exhausted.
+
+### Interactive Input Handling
+
+`repl_run_session()` owns one `async_executor_t` (`lib/agent/async_executor.c/h`) for the session's lifetime, created at the start of the function and destroyed (cancelling any in-flight turn first) when the loop exits. This replaces a synchronous `session_process_message()` call that used to block the entire `select()` loop for a turn's full LLM round-trip plus every tool call.
+
+- **Non-blocking submission**: `repl_line_callback()` (registered with `ui_set_line_handler()`) opens the turn with `ui_turn_start()` and calls `async_executor_start()`/`async_executor_continue()` instead of `session_process_message()`/`session_continue()` directly. Turn commands (`slash_command_is_turn()`, e.g. `/recap`) run through `async_executor_run(slash_command_run_turn)`, which opens and closes its own unsaved turn. If the executor is already running a turn, the line is pushed onto `g_pending_queue` (`lib/agent/message_queue.c/h`, a plain single-threaded FIFO — push and pop both run on the REPL thread) and shown with `ui_queued()`. Turn commands typed during a turn are queued the same way. Command handlers print through `ui_printf`, so their output joins the transcript like any other. Raw mode is entered only while a line handler is installed, so one-shot runs leave the terminal cooked.
+- **Draining the queue**: the `select()` loop adds `async_executor_get_notify_fd()` to its `fd_set`. When readable, `async_executor_process_events()` returns one of `ASYNC_EVENT_COMPLETE`/`ASYNC_EVENT_ERROR`/`ASYNC_EVENT_INTERRUPTED`; `repl_handle_executor_event()` ends the turn it opened with `ui_turn_end()` (error text, or — on cancellation — clears the interrupt flag), then pops and starts the next queued message.
+- **Terminal UI pump**: the loop also selects on `ui_input_fd()` (stdin, when the terminal sink is active) and `ui_wake_fd()` (signalled whenever any thread posts a UI event), waits at most `ui_timeout_ms()`, and calls `ui_pump()` every iteration. The prompt is the UI's `TextInput`, so typing during a turn keeps its text; without the terminal sink (stdin not a tty, `--json`) the loop reads stdin lines itself. `SIGWINCH` wakes the pump, which re-reads the terminal size. While the terminal sink runs, fd 1 and fd 2 are pipes (`ui_capture_start`): a stray write from a tool, a child process or a library shows up as a transcript line instead of corrupting the screen.
+- **Theme, colour and keys**: when the terminal sink opens it reads the `color` config into the colour-depth detection, loads the `theme` config (built-in, or `themes/<name>.json` under the scaffold home) into the `Root`, and applies the `keybindings` object over the default bindings (`lib/ui/tui/app/config_bridge.cpp`). It opens before the UI lock is taken, so their warnings print to stderr ahead of the UI.
+- **Ctrl+C is press-sensitive**: raw mode keeps `ISIG`, so Ctrl+C still raises `SIGINT`. The app's own handler (`lib/util/interrupt.c`) stays a single async-signal-safe flag; the `select()` loop checks `interrupt_pending()` right after `select()` returns: a running turn is cancelled, an idle prompt is cleared with `ui_input_clear()`.
+- **History persistence**: `ui_history_load()`/`ui_history_save()` (`tui::History` over libhistory's file format) run against `app_home_path("history")` at REPL start/exit, only with the terminal sink.
+
+### Live Progress (REPL)
+
+Goal work runs out-of-band (supervisor process, possibly across REPL restarts), so progress is surfaced through a pub/sub channel rather than direct calls:
+
+- **Channel**: `lib/orchestrator/goal_progress.c` builds a per-project channel name `goals:<project>` on top of the existing `message_store` channel primitives (`channel_create`/`channel_subscribe`/`channel_publish`/`channel_receive` in `lib/ipc/message_store.c`). The channel is created lazily on first publish or subscribe.
+- **Publish**: `supervisor_run()` calls `goal_progress_publish(store, project, event, goal_name, detail)` on phase transitions (`phase_started`) and action status transitions it observes between LLM turns (`action_started`, `action_finished`, `action_failed`, `action_skipped`), plus `goal_completed` when the goal finishes. Action transitions are detected by diffing each poll's `action_store_list_by_goal()` result against a fixed-size, stack-allocated snapshot of previously-seen statuses (`ProgressSnapshotEntry[SUPERVISOR_PROGRESS_SNAPSHOT_MAX]`, declared in `supervisor.h` so tests can drive the diff directly) — no heap allocation needed across the loop's many return paths.
+- **Restart-safe**: `supervisor_seed_action_snapshot()` runs once, before the phase loop, populating the snapshot with the goal's actions at their CURRENT status without publishing. Without this, every respawn (routine — `orchestrator_respawn_dead` runs on a ~5s timer plus on every supervisor startup) would replay `action_finished`/`action_failed`/`action_started` for every action already terminal from the previous process lifetime.
+- **Format**: `goal_progress_format(json_event)` renders one event into a single display line, e.g. `◆ todo-web-app: ✓ Write tests/conftest.py (3/7)` (✓/✗/●/◦ symbols from `ansi_codes.h`, chosen by the event tag).
+- **Retention**: the `goals:<project>` channel is created non-persistent for hygiene, but growth is actually bounded by `message_cleanup_channel_messages_by_prefix(store, "goals:", max_age_seconds)` (`lib/ipc/message_store.c`), scoped to the `goals:` channel-id prefix. The message store is a single file shared by every project and by generic agent/subagent coordination channels (`lib/tools/messaging_tool.c`), so the plain `message_cleanup_channel_messages()` (unscoped: trims ALL non-persistent channels) must never be used from this path — `goal_progress_cleanup(store, max_age_seconds)` wraps the prefix-scoped variant. `ensure_channel_exists()` also calls `channel_set_persistent(store, channel_name, 0)` to self-heal channels created by an older build that still has `is_persistent=1` (otherwise `channel_create()`'s no-op on an existing id would leave the flag stuck). Both `supervisor_run()` (every loop tick, so headless/no-REPL goals are still bounded) and the REPL's ~5s recovery tick call `goal_progress_cleanup()` with `GOAL_PROGRESS_RETENTION_SECONDS` (1 hour).
+- **Consume**: `repl_run_session()` subscribes to its project's channel at startup (subscriber id `"repl"`) and drains new events once per loop tick and shows each as a `ui_notice()`. In `--json` mode the formatted line goes out as a `goal_progress` JSON system event (`json_output_system`) instead, keeping stdout JSON-only.
+- **Quit warning**: on `quit`/`exit`/EOF, the REPL lists this project's goals with a live supervisor (`orchestrator_supervisor_alive()`) and prints `goal_progress_quit_warning()`'s message to stderr, e.g. `2 goals still running in the background (todo-web-app, api). Run scaffold here and /goals to check on them.`
+- **Known limitation**: the REPL always subscribes as agent id `"repl"`, so two concurrent interactive sessions in the same project would share one subscription cursor and each could steal the other's unread events. Not fixed in this round (low probability under the one-process-one-directory model).
+
+### One-Shot Goal Wait
+
+A no-phase goal created by a one-shot turn (`scaffold "build a todo app"`) keeps running under a supervisor process after `session_process_message()` returns. `lib/agent/oneshot_wait.c`'s `oneshot_wait_for_goals(session, project, started_after, poll_ms)` makes the one-shot invocation block until that goal finishes, so the process doesn't hand control back mid-build.
+
+- **Scope**: called from `agent_run()`'s `AGENT_MODE_SINGLE_SHOT` case only after a successful turn (`ss_result == 0`); a turn-level error is returned as-is. It lists the project's goals (`goal_store_list_by_project`) and tracks only those with `created_at >= started_after` (the timestamp captured just before the turn), so a pre-existing goal from an earlier invocation is never waited on. No tracked goals means an immediate return.
+- **Poll loop**: each tick drains and renders `goals:<project>` progress (subscriber id `"oneshot"`, same `goal_progress_format()` path as the REPL) and re-reads each tracked goal's status. A PLANNING/ACTIVE goal whose supervisor isn't alive (`orchestrator_supervisor_alive()`) triggers `orchestrator_respawn_dead()`. The loop has no independent timeout — it's bounded by the goal's own lifecycle (the supervisor's idle re-prompt/give-up budget), not an arbitrary deadline here.
+- **Signature**: `int oneshot_wait_for_goals(AgentSession*, const char *project, time_t started_after, int poll_ms);`
+- **Outcome**: returns 0 once every tracked goal is COMPLETED, 1 if any is FAILED (printing `Goal <name> failed: <reason>` — the goal's `summary` if set, else a generic message — plus `orchestrator_supervisor_log_path()` to stderr or as a `goal_failed` JSON system event), 130 if interrupted. `main.c` propagates 130 through to the process exit instead of collapsing every non-zero result to `EXIT_FAILURE`.
+- **Interrupt**: the function owns its own `interrupt_init()`/`interrupt_cleanup()` pair (idempotent, so install is a no-op if already installed — tests exploit this to pre-set the pending flag with `interrupt_handler_trigger()` before calling in). On interrupt it reuses `goal_progress_quit_warning()` for the still-running goal names, printing the same "N goals still running in the background... Run scaffold here and /goals to check on them" hint the REPL prints on quit.
+- **`--json` mode**: progress and the final summary go out as `json_output_system()` events on stdout (subtypes `goal_progress`, `goal_completed`, `goal_failed`, `interrupted`); otherwise they're plain lines on stderr. stdout never carries non-JSON text in `--json` mode.
 
 ### Context Pressure Detection
 
@@ -932,116 +956,11 @@ Goals have an optional `plan_document` field (TEXT column in SQLite, `char*` in 
 - **Injected as**: `plan_guidance` in `build_work_context()` during execute phase
 - **Schema migration**: Existing databases auto-migrate to add the `plan_document` column
 
-## Approval Gate System
+## Tool Execution Policy
 
-Ralph implements a comprehensive approval gate system that controls tool execution based on security categories and user preferences.
+Tool calls execute as the model issues them. There is no approval gate: no prompts, allowlists, categories, rate limiting or denial tracking, and no `--yolo`/`--auto`/`--allow` flags. An `approval_gates` section left in `scaffold.config.json` is ignored.
 
-```mermaid
-graph TB
-    ToolExec[Tool Executor] --> CheckGate[check_approval_gate]
-
-    CheckGate --> ProtectedCheck{Protected File?}
-    ProtectedCheck -->|Yes| Deny[Hard Deny]
-    ProtectedCheck -->|No| RateCheck{Rate Limited?}
-
-    RateCheck -->|Yes| RateLimitErr[Rate Limit Error]
-    RateCheck -->|No| AllowlistCheck{Matches Allowlist?}
-
-    AllowlistCheck -->|Yes| Allow[Allow Execution]
-    AllowlistCheck -->|No| CategoryCheck{Category Action}
-
-    CategoryCheck -->|ALLOW| Allow
-    CategoryCheck -->|DENY| Deny
-    CategoryCheck -->|GATE| SubagentCheck{Is Subagent?}
-
-    SubagentCheck -->|Yes| ProxyRequest[Proxy to Parent]
-    SubagentCheck -->|No| AutoCheck{Auto Mode?}
-
-    ProxyRequest --> ParentCheck[Parent runs check_approval_gate]
-    ParentCheck --> ProxyResponse[Response to Subagent]
-
-    AutoCheck -->|Read-only or in-project write| Allow
-    AutoCheck -->|Model review allows| Allow
-    AutoCheck -->|Off or escalated| InteractiveCheck{Interactive?}
-
-    InteractiveCheck -->|No| NonInteractiveDeny[Non-Interactive Deny]
-    InteractiveCheck -->|Yes| UserPrompt[User Prompt]
-
-    UserPrompt --> UserDecision{User Decision}
-    ProxyResponse --> UserDecision
-
-    UserDecision -->|Allow| Allow
-    UserDecision -->|Deny| TrackDenial[Track Denial]
-    UserDecision -->|Allow Always| AddPattern[Add to Allowlist]
-
-    TrackDenial --> Deny
-    AddPattern --> Allow
-
-    classDef check fill:#e3f2fd
-    classDef action fill:#e8f5e8
-    classDef deny fill:#ffcdd2
-    classDef prompt fill:#fff3e0
-
-    class CheckGate,ProtectedCheck,RateCheck,AllowlistCheck,CategoryCheck,InteractiveCheck,SubagentCheck,AutoCheck check
-    class Allow,AddPattern action
-    class Deny,RateLimitErr,NonInteractiveDeny,TrackDenial deny
-    class UserPrompt,ParentCheck,ProxyRequest,ProxyResponse,UserDecision prompt
-```
-
-### Tool Categories
-
-| Category | Default Action | Description |
-|----------|---------------|-------------|
-| `file_read` | ALLOW | File reading operations |
-| `file_write` | GATE | File writing operations |
-| `shell` | GATE | Shell command execution |
-| `network` | GATE | Network requests |
-| `memory` | ALLOW | Memory tool operations |
-| `subagent` | GATE | Spawning subagents |
-| `mcp` | GATE | MCP tool execution |
-| `python` | GATE | Python code execution; fallback for tools with no declared category |
-| `plugin` | GATE | Plugin tool execution |
-
-### Key Components
-
-- **Approval Gate** (`approval_gate.c/h`): Core orchestration logic for gate checking
-- **Rate Limiter** (`rate_limiter.c/h`): Exponential backoff after repeated denials
-- **Allowlist** (`allowlist.c/h`): Regex and shell command pattern matching
-- **Gate Prompter** (`gate_prompter.c/h`): Terminal UI for user approval
-- **Pattern Generator** (`pattern_generator.c/h`): Auto-generate allowlist patterns
-- **Auto Approve** (`auto_approve.c/h`): Auto mode's no-model tier: read-only shell segments and file writes inside the git project
-- **Tool Review** (`lib/agent/tool_review.c/h`): Auto mode's model review, injected as `ApprovalGateCallbacks.review_tool_call`; a one-off request to the session's model carrying user messages and the call, never tool output
-- **Protected Files** (`protected_files.c/h`): Hard-block access to sensitive files
-- **Shell Parser** (`shell_parser.c/h`): Cross-platform shell command parsing (POSIX/CMD/PowerShell); `shell_split_segments()` splits POSIX chains so allowlist matching and "allow always" work per segment
-- **Atomic File** (`atomic_file.c/h`): TOCTOU-safe file operations
-- **Subagent Approval** (`subagent_approval.c/h`): IPC-based approval proxying for child processes
-
-### CLI Flags
-
-- `--yolo`: Disable all approval gates for the session
-- `--auto`: Enable auto mode (also `approval_gates.auto_mode` in config)
-- `--allow "tool:pattern"`: Add entry to session allowlist
-- `--allow-category=<category>`: Set category action to ALLOW
-
-### Configuration
-
-Gates are configured in `scaffold.config.json`:
-```json
-{
-  "approval_gates": {
-    "enabled": true,
-    "auto_mode": false,
-    "categories": {
-      "file_write": "gate",
-      "shell": "gate",
-      "network": "allow"
-    },
-    "allowlist": [
-      {"tool": "shell", "pattern": ["git", "status"]}
-    ]
-  }
-}
-```
+The Python file tools resolve and open paths themselves with ordinary file I/O; there is no separate policy layer between the tool registry and the filesystem.
 
 ## CLI Commands
 
@@ -1128,6 +1047,7 @@ graph TB
 - **Model Selection**: Configurable via `embedding_model` setting
 - **Dimension Probing**: at startup (and on reinitialize) the service embeds a short probe text and caches the vector dimension the model actually returns; all index creation uses that value, so models of the same provider (e.g. 384-dim vs 1536-dim OpenAI models) work correctly
 - **Hard Disable on Probe Failure**: if the probe request fails, the embedding feature is disabled for the session — no static-dimension fallback. Consumers get zero embeddings of the default size (1536) and semantic search is unavailable; no crash
+- **Per-Request Failures Are Logged, Not Displayed**: a failed embedding request (e.g. empty text from an empty model reply) is reported through `LOG_ERROR` in the `llm` module, not the terminal, and the text is not stored
 - **Local Models**: Supports Qwen3-Embedding, all-MiniLM, all-mpnet, and others
 
 ## Data Persistence Layer
@@ -1192,14 +1112,15 @@ graph TB
 | Memory | 100,000 | 16 | 200 | Long-term semantic memory |
 | Documents | 10,000 | 16 | 200 | PDF and document storage |
 
-### Memory Scopes
-Memory and conversation-history indices are per project. `project_scope_index_name()` (`lib/util/project_scope.c`) resolves the nearest ancestor of the working directory containing a `.git` entry, falling back to the working directory, and names the index `<prefix>_<basename>_<fnv1a64(root)>`. The memory tool and conversation tracker resolve their names once, when their services are set. Project memories go to `memory_<…>`; `remember` with `scope=user` writes `memory_user`, which every project shares. `recall_memories` searches both and merges by distance. History is stored in `conversations_<…>`, so the startup recap only covers the current project.
+### Memory and Todo Scopes
+Memory, conversation-history, and todo indices are all per project. `project_scope_index_name()` (`lib/util/project_scope.c`) resolves the nearest ancestor of the working directory containing a `.git` entry, falling back to the working directory, and names the index `<prefix>_<basename>_<fnv1a64(root)>`. The memory tool and conversation tracker resolve their names once, when their services are set. Project memories go to `memory_<…>`; `remember` with `scope=user` writes `memory_user`, which every project shares. `recall_memories` searches both and merges by distance. History is stored in `conversations_<…>`, so the startup recap only covers the current project.
+
+Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls `project_scope_index_name("todos", …)` on each store read/write. The session key is computed from the current working directory at the time of each call, so todos from one project are never visible in another. The `/tasks` slash command (`lib/ui/task_commands.c`) uses the same `todo_session_key()` for consistency.
 
 ## Key Features
 
 - **Multi-Provider Support**: Seamlessly works with Anthropic, OpenAI, and local LLM servers
 - **Extensible Tools**: Plugin architecture for adding new tools and capabilities
-- **Approval Gates**: Category-based tool access control with user prompts, allowlists, and rate limiting
 - **MCP Integration**: Model Context Protocol support for external tool servers (STDIO/HTTP/SSE)
 - **Interactive CLI Commands**: Slash commands for direct memory management (`/memory`)
 - **Conversation Persistence**: Automatic conversation tracking with vector database integration
@@ -1243,8 +1164,8 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`shell`**: Execute shell commands
 - **`web_fetch`**: Fetch web content
 - **`pip`**: Package management (action: "install" or "list") — install pure-Python packages from PyPI or list installed packages
-- **`search_history`**: Search git history with structured output (operations: log, pickaxe, blame, diff). Gate: file_read
-- **`show_structure`**: Analyze code structure without reading full files (operations: outline, imports, hierarchy, exports). Supports Python, JS/TS, Rust, Go, Java, C/C++, Ruby, and more. Gate: file_read
+- **`search_history`**: Search git history with structured output (operations: log, pickaxe, blame, diff)
+- **`show_structure`**: Analyze code structure without reading full files (operations: outline, imports, hierarchy, exports). Supports Python, JS/TS, Rust, Go, Java, C/C++, Ruby, and more
 
 ### Subagent Tools (2 tools)
 - **`subagent`**: Spawn a child scaffold process for parallel task execution
@@ -1283,13 +1204,12 @@ On init, an installed default tool file is replaced with the embedded version wh
 ```
 src/
 ├── scaffold/               # Scaffold CLI (single binary)
-│   └── main.c              # Entry point (REPL, one-shot, --supervisor, --worker, --phase plan|execute, --check-update, --update)
+│   └── main.c              # Entry point (REPL, one-shot, --supervisor, --worker, --phase plan|execute, --check-update, --update); piped stdin → single-shot (8 MiB cap; arg+stdin merged with two newlines; empty stdin exits 2)
 ├── tools/                  # Python tool integration
 │   ├── python_tool.c/h     # Embedded Python interpreter
 │   ├── python_tool_files.c/h # Python file-based tools
 │   ├── python_extension.c/h  # Tool extension interface for Python
 │   ├── http_python.c/h     # Python extension for C HTTP client (_ralph_http module)
-│   ├── verified_file_python.c/h # Python extension for verified I/O
 │   ├── sys_python.c/h      # Python extension for system info (_ralph_sys module)
 │   └── python_defaults/    # Default Python tool files
 │       ├── read_file.py
@@ -1313,13 +1233,13 @@ lib/
 │   ├── message_processor.c/h   # Buffered response handling
 │   ├── api_round_trip.c/h  # Single LLM request-response cycle
 │   ├── conversation_state.c/h  # Conversation history append helpers
-│   ├── tool_batch_executor.c/h # Batch tool execution with approval gates
+│   ├── tool_batch_executor.c/h # Batch tool execution
 │   ├── tool_orchestration.c/h  # Tool call deduplication and tracking
 │   ├── repl.c/h            # Read-Eval-Print-Loop for interactive mode
 │   ├── async_executor.c/h  # Non-blocking message processing thread
+│   ├── message_queue.c/h   # Single-threaded FIFO for messages queued during a turn
 │   ├── context_enhancement.c/h  # Split prompt builder (base + dynamic context)
-│   ├── recap.c/h           # Startup recap and first-run greeting
-│   ├── tool_review.c/h     # Auto mode model review of gated tool calls
+│   ├── recap.c/h           # Conversation recap (via /recap); no LLM call at startup
 │   ├── streaming_handler.c/h   # Streaming orchestration layer
 │   ├── tool_executor.c/h   # Tool execution entry point
 │   ├── iterative_loop.c/h  # Iterative tool-calling loop
@@ -1373,23 +1293,6 @@ lib/
 │   ├── api_error.c/h       # Enhanced error handling with retries
 │   ├── embedded_cacert.c/h # Embedded Mozilla CA certificate bundle
 │   └── image_attachment.c/h # Image attachment parsing (@path to base64)
-├── policy/                 # Approval gate system
-│   ├── approval_gate.c/h   # Core approval orchestration
-│   ├── auto_approve.c/h    # Auto mode read-only and in-project tier
-│   ├── allowlist.c/h       # Pattern matching allowlist
-│   ├── rate_limiter.c/h    # Denial rate limiting
-│   ├── gate_prompter.c/h   # Terminal UI prompts
-│   ├── pattern_generator.c/h # Auto-generate patterns
-│   ├── tool_args.c/h       # Tool argument extraction
-│   ├── protected_files.c/h # Protected file detection
-│   ├── path_normalize.c/h  # Cross-platform path normalization
-│   ├── shell_parser.c/h    # POSIX shell parsing
-│   ├── shell_parser_cmd.c  # cmd.exe parsing
-│   ├── shell_parser_ps.c   # PowerShell parsing
-│   ├── atomic_file.c/h     # TOCTOU-safe file operations
-│   ├── subagent_approval.c/h # Subagent approval proxy
-│   ├── approval_errors.c   # Approval gate error formatting
-│   └── verified_file_context.c/h # Thread-local verified file context
 ├── plugin/                 # Plugin system
 │   ├── plugin_manager.c/h  # Plugin discovery, spawning, lifecycle, IPC
 │   ├── plugin_protocol.c/h # JSON-RPC 2.0 protocol serialization
@@ -1409,20 +1312,30 @@ lib/
 │   ├── message_poller.c/h  # Background message polling
 │   └── notification_formatter.c/h # LLM notification formatting
 ├── ui/                     # User interface components
+│   ├── tui/                # Terminal UI framework (C++20)
+│   │   ├── text/           # UTF-8 decoding, cell width, truncate, wrap
+│   │   ├── style/          # Colours, styles, themes, SGR encoding
+│   │   ├── term/           # Terminal backends
+│   │   ├── render/         # Cell buffer, escape writer, differ, renderers
+│   │   ├── layout/         # Flexbox layout engine
+│   │   ├── core/           # Elements, reconciler, hooks, Root
+│   │   ├── input/          # Key decoder, focus, keymap
+│   │   └── components/     # Built-in components
 │   ├── ui.h                # Public UI API header
 │   ├── output.h            # Output formatting header
 │   ├── terminal.c/h        # Terminal abstraction
-│   ├── spinner.c/h         # Tool execution spinner feedback
+│   ├── spinner.c/h         # Running-tool row (forwards to the terminal UI)
 │   ├── output_formatter.c/h # Response formatting
+│   ├── no_stdio.h          # Force-included into C files: poisons direct stdio
 │   ├── json_output.c/h     # JSON output mode
 │   ├── slash_commands.c/h  # Slash command registry and dispatch
 │   ├── memory_commands.c/h # /memory slash commands
 │   ├── task_commands.c/h   # /tasks slash commands
 │   ├── agent_commands.c/h  # /agents slash commands (subagents + supervisors)
-│   ├── goal_commands.c/h   # /goals slash commands
+│   ├── goal_commands.c/h   # /goals slash commands (project-scoped list, stalled status, log path)
 │   ├── model_commands.c/h  # /model slash commands
 │   ├── mode_commands.c/h   # /mode slash commands
-│   └── status_line.c/h     # Status info line (activity, context %/window, model)
+│   └── status_line.c/h     # Status state (context %/window, model, agents), forwarded to the terminal UI
 ├── tools/                  # Tool system
 │   ├── tools.h             # Public tools API header
 │   ├── tools_system.c/h    # Tool registry and execution
@@ -1463,13 +1376,13 @@ lib/
 │   ├── context_retriever.c/h # Vector context retrieval
 │   ├── ansi_codes.h        # Terminal color codes and box-drawing characters
 │   ├── app_home.c/h        # Centralized home directory management
-│   ├── process_spawn.c/h  # Common fork/exec with stdout/stderr to /dev/null
+│   ├── process_spawn.c/h  # Common fork/exec: to /dev/null, or detached with stdout/stderr appended to a log file
 │   └── executable_path.c/h # Executable path resolution for APE binaries
 ├── updater/               # Self-update system
 │   └── updater.c/h        # GitHub releases check, download, and apply
 ├── orchestrator/          # Scaffold orchestration layer
 │   ├── supervisor.c/h     # Supervisor event loop with phase-aware execution (plan/execute), context pressure exit, orphaned action recovery
-│   ├── orchestrator.c/h   # Supervisor spawning (via process_spawn) with auto-detected --phase flag, monitoring, stale-PID cleanup (dead-only), respawn for PLANNING+ACTIVE goals
+│   ├── orchestrator.c/h   # Supervisor spawning (logged, --log info) with auto-detected --phase flag, heartbeat liveness, stale-PID cleanup (dead-only), per-project respawn for PLANNING+ACTIVE goals with no live process
 │   ├── goap_state.c/h     # Shared GOAP state evaluation (precondition checking, progress tracking)
 │   └── role_prompts.c/h   # Role-based system prompts for workers (file override + built-in defaults)
 └── workflow/               # Task queue

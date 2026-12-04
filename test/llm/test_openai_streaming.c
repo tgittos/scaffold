@@ -353,6 +353,69 @@ void test_local_ai_parse_reasoning_content_delta(void) {
 }
 
 // =============================================================================
+// In-band error event tests
+//
+// OpenAI-compatible servers (splash/omlx, llama.cpp, LM Studio) return HTTP
+// 200 for streams whose request the model runner rejects mid-flight: the
+// stream carries a data: {"error":{...}} event with no choices, then [DONE].
+// The parsers must flag STREAM_STATE_ERROR and capture the message, not drop
+// the event into the void (which the loop misreports as a phantom "empty
+// response").
+// =============================================================================
+
+static const char* kUserlessErrorJson =
+    "{\"error\": {\"message\": \"messages must include a user message\", "
+    "\"type\": \"invalid_request_error\", \"code\": null}}";
+
+void test_local_ai_inband_error_event_sets_error_state(void) {
+    LLMProvider* local_provider = get_local_ai_provider();
+    TEST_ASSERT_NOT_NULL(local_provider);
+
+    int result = local_provider->parse_stream_event(local_provider, test_ctx,
+                                                   kUserlessErrorJson, strlen(kUserlessErrorJson));
+    TEST_ASSERT_EQUAL_INT(0, result);
+    TEST_ASSERT_EQUAL_INT(STREAM_STATE_ERROR, test_ctx->state);
+    TEST_ASSERT_NOT_NULL(test_ctx->error_message);
+    TEST_ASSERT_TRUE(strstr(test_ctx->error_message, "messages must include a user message") != NULL);
+    TEST_ASSERT_EQUAL_STRING("", test_ctx->text_content);
+}
+
+void test_openai_inband_error_event_sets_error_state(void) {
+    int result = openai_provider->parse_stream_event(openai_provider, test_ctx,
+                                                     kUserlessErrorJson, strlen(kUserlessErrorJson));
+    TEST_ASSERT_EQUAL_INT(0, result);
+    TEST_ASSERT_EQUAL_INT(STREAM_STATE_ERROR, test_ctx->state);
+    TEST_ASSERT_NOT_NULL(test_ctx->error_message);
+    TEST_ASSERT_TRUE(strstr(test_ctx->error_message, "messages must include a user message") != NULL);
+}
+
+void test_inband_error_after_text_keeps_text_and_flags_error(void) {
+    LLMProvider* local_provider = get_local_ai_provider();
+    TEST_ASSERT_NOT_NULL(local_provider);
+
+    const char* text = "{\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}";
+    local_provider->parse_stream_event(local_provider, test_ctx, text, strlen(text));
+    local_provider->parse_stream_event(local_provider, test_ctx, kUserlessErrorJson, strlen(kUserlessErrorJson));
+
+    TEST_ASSERT_EQUAL_INT(STREAM_STATE_ERROR, test_ctx->state);
+    TEST_ASSERT_EQUAL_STRING("partial", test_ctx->text_content);
+    TEST_ASSERT_NOT_NULL(test_ctx->error_message);
+}
+
+void test_inband_error_ignores_later_choices(void) {
+    LLMProvider* local_provider = get_local_ai_provider();
+    TEST_ASSERT_NOT_NULL(local_provider);
+
+    local_provider->parse_stream_event(local_provider, test_ctx, kUserlessErrorJson, strlen(kUserlessErrorJson));
+
+    const char* text = "{\"choices\":[{\"delta\":{\"content\":\"ghost\"}}]}";
+    local_provider->parse_stream_event(local_provider, test_ctx, text, strlen(text));
+
+    TEST_ASSERT_EQUAL_INT(STREAM_STATE_ERROR, test_ctx->state);
+    TEST_ASSERT_EQUAL_STRING("", test_ctx->text_content);
+}
+
+// =============================================================================
 // Main
 // =============================================================================
 
@@ -386,6 +449,12 @@ int main(void) {
     RUN_TEST(test_parse_reasoning_content_delta);
     RUN_TEST(test_parse_reasoning_then_content_deltas);
     RUN_TEST(test_local_ai_parse_reasoning_content_delta);
+
+    // In-band error event tests (200 stream carrying a {"error":...} event)
+    RUN_TEST(test_local_ai_inband_error_event_sets_error_state);
+    RUN_TEST(test_openai_inband_error_event_sets_error_state);
+    RUN_TEST(test_inband_error_after_text_keeps_text_and_flags_error);
+    RUN_TEST(test_inband_error_ignores_later_choices);
 
     // Done signal handling tests
     RUN_TEST(test_parse_done_signal);

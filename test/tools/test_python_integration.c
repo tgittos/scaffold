@@ -1,8 +1,10 @@
 #include "unity.h"
 #include "tools/python_tool.h"
 #include "tools/python_tool_files.h"
+#include "tools/sys_python.h"
 #include "lib/tools/tools_system.h"
 #include "util/app_home.h"
+#include "util/interrupt.h"
 #include "../test_fs_utils.h"
 #include <cJSON.h>
 #include <pthread.h>
@@ -248,6 +250,53 @@ void test_python_stdlib_math(void) {
     cleanup_python_result(&result);
 }
 
+/* Capture buffer for the shell progress-hook test. */
+#define MAX_PROGRESS_LINES 16
+static char g_progress_lines[MAX_PROGRESS_LINES][256];
+static int g_progress_count = 0;
+
+static void capture_progress(const char *line) {
+    if (line != NULL && g_progress_count < MAX_PROGRESS_LINES) {
+        strncpy(g_progress_lines[g_progress_count], line, 255);
+        g_progress_lines[g_progress_count][255] = '\0';
+        g_progress_count++;
+    }
+}
+
+// Test that the shell tool streams output lines to the progress hook in order
+void test_shell_reports_progress_lines(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+
+    g_progress_count = 0;
+    sys_python_set_progress_sink_for_test(capture_progress);
+
+    ToolCall call = {
+        .id = "shell-progress",
+        .name = "shell",
+        .arguments = "{\"command\": \"printf 'a\\nb\\n'\"}"
+    };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+
+    sys_python_set_progress_sink_for_test(NULL);
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, g_progress_count,
+        "Shell tool must report exactly two progress lines for printf 'a\\nb\\n'");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("a", g_progress_lines[0],
+        "First progress line must be 'a'");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("b", g_progress_lines[1],
+        "Second progress line must be 'b'");
+
+    TEST_ASSERT_NOT_NULL(result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "a\\nb\\n"),
+        "Returned stdout must remain byte-identical ('a\\nb\\n')");
+
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+}
+
 // Test that shell tool exit_code propagates to result->success
 void test_shell_tool_exit_code_propagates(void) {
     // Initialize tool files
@@ -305,6 +354,95 @@ void test_shell_tool_exit_code_propagates(void) {
     free(result_exit42.result);
 
     cleanup_tool_registry(&shell_registry);
+    python_cleanup_tool_files();
+}
+
+static long elapsed_ms(const struct timespec *t0, const struct timespec *t1) {
+    return (t1->tv_sec - t0->tv_sec) * 1000 + (t1->tv_nsec - t0->tv_nsec) / 1000000;
+}
+
+/* The pipeline's subshell outlives a direct kill of sh and touches the
+ * sentinel when its sleep ends; only a process-group kill prevents that. */
+void test_shell_tool_cancel_kills_process_group(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    unlink("/tmp/sf_cancel");
+
+    interrupt_handler_trigger();
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    ToolCall call = {
+        .id = "sf-cancel",
+        .name = "shell",
+        .arguments = "{\"command\": \"(echo start; sleep 5; touch /tmp/sf_cancel; echo end) | cat\"}"
+    };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    interrupt_clear();
+
+    TEST_ASSERT_LESS_THAN_INT(2000, elapsed_ms(&t0, &t1));
+    TEST_ASSERT_NOT_NULL(result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "\"cancelled\": true"),
+        "cancelled tool result must carry the cancelled marker");
+    sleep(6);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access("/tmp/sf_cancel", F_OK),
+        "cancel must kill the whole process group");
+
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+}
+
+void test_shell_tool_timeout_kills_process_group(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    unlink("/tmp/sf_timeout");
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    ToolCall call = {
+        .id = "sf-timeout",
+        .name = "shell",
+        .arguments = "{\"command\": \"(sleep 5; touch /tmp/sf_timeout) | cat\", \"timeout\": 1}"
+    };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+
+    TEST_ASSERT_LESS_THAN_INT(3000, elapsed_ms(&t0, &t1));
+    TEST_ASSERT_NOT_NULL(result.result);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "\"timed_out\": true"));
+    sleep(6);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access("/tmp/sf_timeout", F_OK),
+        "timeout must kill the whole process group");
+
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+}
+
+void test_shell_tool_ignores_cleared_flag(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+
+    interrupt_handler_trigger();
+    interrupt_clear();
+    ToolCall call = {
+        .id = "sf-cleared",
+        .name = "shell",
+        .arguments = "{\"command\": \"sleep 1\"}"
+    };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_NOT_NULL(result.result);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "\"exit_code\": 0"));
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "\"cancelled\": false"));
+
+    free(result.tool_call_id);
+    free(result.result);
     python_cleanup_tool_files();
 }
 
@@ -962,6 +1100,8 @@ void test_retired_default_tools_removed_only_when_unmodified(void) {
     rmdir_recursive(home);
 }
 
+/* A historical shipped read_file.py, kept verbatim (including the retired
+ * "Gate:" directive) so its SHA-256 still matches SHIPPED_DEFAULT_TOOLS. */
 static const char *SHIPPED_READ_FILE_PY =
     "\"\"\"Read file contents with optional line range.\n"
     "\n"
@@ -1386,7 +1526,7 @@ void test_custom_tool_defaults_serial(void) {
     write_text_file(tool_path,
         "\"\"\"Plain tool.\n"
         "\n"
-        "Gate: file_read\n"
+        "Match: x\n"
         "\"\"\"\n"
         "\n"
         "def plain_tool(x: str) -> dict:\n"
@@ -1430,7 +1570,7 @@ void test_custom_tool_without_module_docstring_is_serial(void) {
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_register_tool_schemas(&registry));
     TEST_ASSERT_EQUAL_INT(0, registry_thread_safe(&registry, "nodoc_tool"));
-    TEST_ASSERT_NULL(python_tool_get_gate_category("nodoc_tool"));
+    TEST_ASSERT_NULL(python_tool_get_match_arg("nodoc_tool"));
 
     python_cleanup_tool_files();
     app_home_cleanup();
@@ -1497,6 +1637,10 @@ int main(void) {
     RUN_TEST(test_python_stdlib_json);
     RUN_TEST(test_python_stdlib_math);
     RUN_TEST(test_shell_tool_exit_code_propagates);
+    RUN_TEST(test_shell_reports_progress_lines);
+    RUN_TEST(test_shell_tool_cancel_kills_process_group);
+    RUN_TEST(test_shell_tool_timeout_kills_process_group);
+    RUN_TEST(test_shell_tool_ignores_cleared_flag);
     RUN_TEST(test_python_tool_docstring_parsing);
     RUN_TEST(test_sys_module_accessible);
     RUN_TEST(test_pip_version_key_ordering);

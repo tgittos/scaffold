@@ -3,12 +3,14 @@
 #include "../util/log.h"
 #include "recap.h"
 #include "../network/api_common.h"
+#include "../network/api_error.h"
 #include "../network/streaming.h"
 #include "../llm/llm_provider.h"
 #include "../llm/llm_client.h"
 #include "../ui/output_formatter.h"
 #include "../ui/status_line.h"
 #include "../session/token_manager.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,6 +103,7 @@ static void recap_text_callback(const char* text, size_t len, void* user_data) {
 
 static void recap_thinking_callback(const char* text, size_t len, void* user_data) {
     (void)user_data;
+    status_line_set_idle();
     display_streaming_thinking(text, len);
 }
 
@@ -191,21 +194,23 @@ int recap_greet(AgentSession* session, const char* name) {
 static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     ProviderRegistry* registry = get_provider_registry();
     if (registry == NULL) {
-        fprintf(stderr, "Error: Failed to get provider registry\n");
+        ui_notice(UI_ERROR, "Error: Failed to get provider registry");
         return -1;
     }
 
     LLMProvider* provider = detect_provider_for_url(registry, session->session_data.config.api_url);
     if (provider == NULL) {
-        fprintf(stderr, "Error: No provider found for URL: %s\n", session->session_data.config.api_url);
+        ui_notice(UI_ERROR, "Error: No provider found for URL: %s", session->session_data.config.api_url);
         return -1;
     }
 
     ConversationHistory empty_history = {0};
     int max_tokens = 300;
 
+    /* No tools are sent, so the session prompt, which describes them, would
+     * invite tool calls nothing can run. */
     SystemPromptParts sys_parts = {
-        .base_prompt = session->session_data.config.system_prompt,
+        .base_prompt = "You are a helpful assistant. Reply in plain text; no tools are available for this reply.",
         .dynamic_context = NULL
     };
 
@@ -220,7 +225,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     );
 
     if (post_data == NULL) {
-        fprintf(stderr, "Error: Failed to build streaming JSON payload\n");
+        ui_notice(UI_ERROR, "Error: Failed to build streaming JSON payload");
         return -1;
     }
 
@@ -230,7 +235,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     StreamingContext* ctx = streaming_context_create();
     if (ctx == NULL) {
         free(post_data);
-        fprintf(stderr, "Error: Failed to create streaming context\n");
+        ui_notice(UI_ERROR, "Error: Failed to create streaming context");
         return -1;
     }
 
@@ -257,6 +262,13 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         .low_speed_time = 30
     };
 
+    /* Refresh credential before building headers, matching the streaming handler. */
+    char refreshed_key[4096];
+    if (llm_client_refresh_credential(refreshed_key, sizeof(refreshed_key)) == 0) {
+        free(session->session_data.config.api_key);
+        session->session_data.config.api_key = strdup(refreshed_key);
+    }
+
     const char* hdrs[8] = {0};
     if (provider->build_headers) {
         provider->build_headers(provider, session->session_data.config.api_key, hdrs, 8);
@@ -277,11 +289,19 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
             provider->cleanup_stream_state(provider);
         }
         streaming_context_free(ctx);
-        fprintf(stderr, "Error: Streaming HTTP request failed\n");
+        if (result == -2) {
+            /* Cancelled: the turn's end reports it. */
+            return -2;
+        }
+        APIError api_err;
+        get_last_api_error(&api_err);
+        ui_notice(UI_ERROR, "Error: %s", api_error_user_message(&api_err));
         return -1;
     }
 
-    display_streaming_complete(ctx->input_tokens, ctx->output_tokens);
+    /* A recap is not part of the conversation: its usage reaches only the
+     * unsaved turn, never the context-window figures. */
+    ui_round_end(ctx->input_tokens, ctx->output_tokens);
     streaming_context_free(ctx);
 
     return 0;

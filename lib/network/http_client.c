@@ -6,6 +6,7 @@
 #define LOG_MODULE     LOG_MOD_HTTP
 #define LOG_MODULE_STR "http"
 #include "../util/log.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,7 @@ size_t http_write_callback(void *contents, size_t size, size_t nmemb, void *user
     char *ptr = realloc(response->data, response->size + realsize + 1);
 
     if (ptr == NULL) {
-        fprintf(stderr, "Error: Failed to allocate memory for response\n");
+        ui_printf(UI_ERR, "Error: Failed to allocate memory for response\n");
         return 0;
     }
 
@@ -122,7 +123,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
     APIError api_err;
 
     if (url == NULL || post_data == NULL || response == NULL || config == NULL) {
-        fprintf(stderr, "Error: Invalid parameters\n");
+        ui_printf(UI_ERR, "Error: Invalid parameters\n");
         return -1;
     }
 
@@ -148,13 +149,13 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
         header_data.retry_after_seconds = 0;
 
         if (response->data == NULL) {
-            fprintf(stderr, "Error: Failed to allocate memory\n");
+            ui_printf(UI_ERR, "Error: Failed to allocate memory\n");
             return -1;
         }
 
         curl = curl_easy_init();
         if (curl == NULL) {
-            fprintf(stderr, "Error: Failed to initialize curl\n");
+            ui_printf(UI_ERR, "Error: Failed to initialize curl\n");
             free(response->data);
             response->data = NULL;
             return -1;
@@ -163,7 +164,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
 
         curl_headers = curl_slist_append(NULL, "Content-Type: application/json");
         if (curl_headers == NULL) {
-            fprintf(stderr, "Error: Failed to set default headers\n");
+            ui_printf(UI_ERR, "Error: Failed to set default headers\n");
             free(response->data);
             response->data = NULL;
             curl_easy_cleanup(curl);
@@ -174,7 +175,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
             for (int i = 0; headers[i] != NULL; i++) {
                 curl_headers = curl_slist_append(curl_headers, headers[i]);
                 if (curl_headers == NULL) {
-                    fprintf(stderr, "Error: Failed to set custom header: %s\n", headers[i]);
+                    ui_printf(UI_ERR, "Error: Failed to set custom header: %s\n", headers[i]);
                     free(response->data);
                     response->data = NULL;
                     curl_easy_cleanup(curl);
@@ -289,7 +290,7 @@ int http_get_with_config(const char *url, const char **headers,
     }
 
     if (url == NULL || response == NULL || config == NULL) {
-        fprintf(stderr, "Error: Invalid parameters\n");
+        ui_printf(UI_ERR, "Error: Invalid parameters\n");
         return -1;
     }
 
@@ -315,13 +316,13 @@ int http_get_with_config(const char *url, const char **headers,
         header_data.retry_after_seconds = 0;
 
         if (response->data == NULL) {
-            fprintf(stderr, "Error: Failed to allocate memory\n");
+            ui_printf(UI_ERR, "Error: Failed to allocate memory\n");
             return -1;
         }
 
         curl = curl_easy_init();
         if (curl == NULL) {
-            fprintf(stderr, "Error: Failed to initialize curl\n");
+            ui_printf(UI_ERR, "Error: Failed to initialize curl\n");
             free(response->data);
             response->data = NULL;
             return -1;
@@ -333,7 +334,7 @@ int http_get_with_config(const char *url, const char **headers,
             for (int i = 0; headers[i] != NULL; i++) {
                 curl_headers = curl_slist_append(curl_headers, headers[i]);
                 if (curl_headers == NULL) {
-                    fprintf(stderr, "Error: Failed to set custom header: %s\n", headers[i]);
+                    ui_printf(UI_ERR, "Error: Failed to set custom header: %s\n", headers[i]);
                     free(response->data);
                     response->data = NULL;
                     curl_easy_cleanup(curl);
@@ -593,8 +594,8 @@ const struct StreamingHTTPConfig DEFAULT_STREAMING_HTTP_CONFIG = {
     .base = {
         .timeout_seconds = 0, // SSE streams have no overall timeout; stall detection uses low_speed_*
         .connect_timeout_seconds = 30,
-        .follow_redirects = 1,
-        .max_redirects = 5
+        .follow_redirects = 0,  // 3xx is a configuration error for an SSE endpoint
+        .max_redirects = 0
     },
     .stream_callback = NULL,
     .callback_data = NULL,
@@ -619,6 +620,7 @@ struct StreamingGateData {
     long http_status;
     int data_forwarded;
     int retry_after_seconds;
+    char error_body[1024];  /* first 1023 bytes of a non-2xx response body + NUL */
 };
 
 static size_t streaming_gate_callback(void *contents, size_t size, size_t nmemb, void *userp)
@@ -627,11 +629,20 @@ static size_t streaming_gate_callback(void *contents, size_t size, size_t nmemb,
     size_t total = size * nmemb;
 
     /* Only forward body data to the user callback on 2xx responses.
-     * On error responses, silently consume the body so the SSE parser
-     * buffer stays clean for a potential retry. */
-    if (gate->http_status >= 200 && gate->http_status < 400) {
+     * 3xx and other non-2xx statuses are failures — capture the body for
+     * the error message instead of forwarding it to the SSE parser. */
+    if (gate->http_status >= 200 && gate->http_status < 300) {
         gate->data_forwarded = 1;
         return streaming_write_callback(contents, size, nmemb, (void *)gate->user_config);
+    }
+
+    /* Capture the error body (capped at 1023 bytes + NUL). */
+    size_t existing = strlen(gate->error_body);
+    if (existing < 1023) {
+        size_t space = 1023 - existing;
+        size_t to_copy = total < space ? total : space;
+        memcpy(gate->error_body + existing, contents, to_copy);
+        gate->error_body[existing + to_copy] = '\0';
     }
 
     return total;
@@ -677,7 +688,7 @@ int http_post_streaming(const char *url, const char *post_data,
     APIError api_err;
 
     if (url == NULL || post_data == NULL || config == NULL) {
-        fprintf(stderr, "Error: Invalid parameters for streaming POST\n");
+        ui_printf(UI_ERR, "Error: Invalid parameters for streaming POST\n");
         return -1;
     }
 
@@ -697,7 +708,8 @@ int http_post_streaming(const char *url, const char *post_data,
         .user_config = config,
         .http_status = 0,
         .data_forwarded = 0,
-        .retry_after_seconds = 0
+        .retry_after_seconds = 0,
+        .error_body = {0}
     };
 
     int attempt = 0;
@@ -705,17 +717,18 @@ int http_post_streaming(const char *url, const char *post_data,
         gate.http_status = 0;
         gate.data_forwarded = 0;
         gate.retry_after_seconds = 0;
+        gate.error_body[0] = '\0';
 
         curl = curl_easy_init();
         if (curl == NULL) {
-            fprintf(stderr, "Error: Failed to initialize curl for streaming\n");
+            ui_printf(UI_ERR, "Error: Failed to initialize curl for streaming\n");
             return -1;
         }
         http_configure_ssl(curl);
 
         curl_headers = curl_slist_append(NULL, "Content-Type: application/json");
         if (curl_headers == NULL) {
-            fprintf(stderr, "Error: Failed to set default headers for streaming\n");
+            ui_printf(UI_ERR, "Error: Failed to set default headers for streaming\n");
             curl_easy_cleanup(curl);
             return -1;
         }
@@ -724,7 +737,7 @@ int http_post_streaming(const char *url, const char *post_data,
             for (int i = 0; headers[i] != NULL; i++) {
                 curl_headers = curl_slist_append(curl_headers, headers[i]);
                 if (curl_headers == NULL) {
-                    fprintf(stderr, "Error: Failed to set custom header: %s\n", headers[i]);
+                    ui_printf(UI_ERR, "Error: Failed to set custom header: %s\n", headers[i]);
                     curl_easy_cleanup(curl);
                     return -1;
                 }
@@ -770,7 +783,7 @@ int http_post_streaming(const char *url, const char *post_data,
         curl_easy_cleanup(curl);
         curl = NULL;
 
-        if (res == CURLE_OK && http_status >= 200 && http_status < 400) {
+        if (res == CURLE_OK && http_status >= 200 && http_status < 300) {
             return_code = 0;
             break;
         }
@@ -785,6 +798,8 @@ int http_post_streaming(const char *url, const char *post_data,
          * the SSE parser state cannot be rewound. */
         if (gate.data_forwarded) {
             api_error_set(&api_err, http_status, res, attempt + 1);
+            strncpy(api_err.provider_body, gate.error_body, sizeof(api_err.provider_body) - 1);
+            api_err.provider_body[sizeof(api_err.provider_body) - 1] = '\0';
             set_last_api_error(&api_err);
             if (res != CURLE_OK) {
                 LOG_ERROR("Streaming request failed mid-stream: %s", curl_easy_strerror(res));
@@ -799,6 +814,8 @@ int http_post_streaming(const char *url, const char *post_data,
 
         if (!is_retryable || attempt == max_retries) {
             api_error_set(&api_err, http_status, res, attempt + 1);
+            strncpy(api_err.provider_body, gate.error_body, sizeof(api_err.provider_body) - 1);
+            api_err.provider_body[sizeof(api_err.provider_body) - 1] = '\0';
             set_last_api_error(&api_err);
 
             if (res != CURLE_OK) {

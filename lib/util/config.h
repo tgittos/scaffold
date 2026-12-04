@@ -33,6 +33,9 @@ typedef struct {
     char *model_simple;         // "simple" tier model ID
     char *model_standard;       // "standard" tier model ID
     char *model_high;           // "high" tier model ID
+    char *theme;                // built-in theme name, or themes/<name>.json under the app home
+    char *color;                // "auto", "never", "16", "256" or "truecolor"
+    char *keybindings_json;     // unformatted JSON of the "keybindings" object
 
     char *config_file_path;
     bool config_loaded;
@@ -94,6 +97,9 @@ int config_set(const char *key, const char *value);
  * @return Configuration value or NULL if not found
  */
 const char* config_get_string(const char *key);
+
+/* The unformatted JSON of an object-valued key ("keybindings"), or NULL. */
+const char* config_get_json(const char *key);
 
 /**
  * Get an integer configuration value by key

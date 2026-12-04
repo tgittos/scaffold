@@ -39,7 +39,9 @@ struct async_executor {
     atomic_int running;
     atomic_int cancel_requested;
     atomic_int thread_started;  /* Set when thread has been created */
-    char* current_message;
+    async_turn_fn turn_fn;
+    void* turn_arg;
+    void (*turn_free)(void*);
     int last_result;
     char* last_error;
 };
@@ -54,27 +56,14 @@ static void send_event(async_executor_t* executor, AsyncEventType event) {
 static void* executor_thread_func(void* arg) {
     async_executor_t* executor = (async_executor_t*)arg;
 
-    LOG_INFO("async_executor: Thread started for message: %.50s...",
-                 executor->current_message ? executor->current_message : "(null)");
-
-    if (executor->current_message == NULL) {
-        pthread_mutex_lock(&executor->mutex);
-        executor->last_result = -1;
-        executor->last_error = strdup("No message to process");
-        pthread_mutex_unlock(&executor->mutex);
-        send_event(executor, ASYNC_EVENT_ERROR);
-        atomic_store(&executor->running, 0);
-        return NULL;
-    }
-
-    int result = session_process_message(executor->session, executor->current_message);
+    int result = executor->turn_fn(executor->session, executor->turn_arg);
+    if (executor->turn_free != NULL) executor->turn_free(executor->turn_arg);
+    executor->turn_arg = NULL;
 
     pthread_mutex_lock(&executor->mutex);
     executor->last_result = result;
-    if (executor->last_error != NULL) {
-        free(executor->last_error);
-        executor->last_error = NULL;
-    }
+    free(executor->last_error);
+    executor->last_error = NULL;
 
     if (atomic_load(&executor->cancel_requested) || result == -2) {
         LOG_INFO("async_executor: Execution was cancelled");
@@ -89,41 +78,6 @@ static void* executor_thread_func(void* arg) {
         send_event(executor, ASYNC_EVENT_ERROR);
     } else {
         LOG_INFO("async_executor: Execution completed successfully");
-        send_event(executor, ASYNC_EVENT_COMPLETE);
-    }
-
-    free(executor->current_message);
-    executor->current_message = NULL;
-    atomic_store(&executor->running, 0);
-    pthread_cond_broadcast(&executor->cond);
-    pthread_mutex_unlock(&executor->mutex);
-
-    return NULL;
-}
-
-static void* executor_continue_func(void* arg) {
-    async_executor_t* executor = (async_executor_t*)arg;
-
-    LOG_INFO("async_executor: Continue thread started");
-
-    int result = session_continue(executor->session);
-
-    pthread_mutex_lock(&executor->mutex);
-    executor->last_result = result;
-    if (executor->last_error != NULL) {
-        free(executor->last_error);
-        executor->last_error = NULL;
-    }
-
-    if (atomic_load(&executor->cancel_requested) || result == -2) {
-        LOG_INFO("async_executor: Continue was cancelled");
-        send_event(executor, ASYNC_EVENT_INTERRUPTED);
-    } else if (result != 0) {
-        LOG_ERROR("async_executor: Continue failed with result %d", result);
-        executor->last_error = strdup("Session continue failed");
-        send_event(executor, ASYNC_EVENT_ERROR);
-    } else {
-        LOG_INFO("async_executor: Continue completed successfully");
         send_event(executor, ASYNC_EVENT_COMPLETE);
     }
 
@@ -150,7 +104,6 @@ async_executor_t* async_executor_create(AgentSession* session) {
     atomic_store(&executor->running, 0);
     atomic_store(&executor->cancel_requested, 0);
     atomic_store(&executor->thread_started, 0);
-    executor->current_message = NULL;
     executor->last_result = 0;
     executor->last_error = NULL;
 
@@ -207,20 +160,15 @@ void async_executor_destroy(async_executor_t* executor) {
     pthread_cond_destroy(&executor->cond);
     pthread_mutex_destroy(&executor->mutex);
 
-    free(executor->current_message);
     free(executor->last_error);
     free(executor);
 
     LOG_DEBUG("async_executor: Destroyed");
 }
 
-int async_executor_start(async_executor_t* executor, const char* message) {
-    if (executor == NULL || message == NULL) {
-        return -1;
-    }
-
-    if (atomic_load(&executor->running)) {
-        LOG_DEBUG("async_executor: Cannot start, already running");
+int async_executor_run(async_executor_t* executor, async_turn_fn fn, void* arg, void (*free_arg)(void*)) {
+    if (executor == NULL || fn == NULL || atomic_load(&executor->running)) {
+        if (free_arg != NULL) free_arg(arg);
         return -1;
     }
 
@@ -231,72 +179,45 @@ int async_executor_start(async_executor_t* executor, const char* message) {
     }
 
     pthread_mutex_lock(&executor->mutex);
-
-    free(executor->current_message);
-    executor->current_message = strdup(message);
-    if (executor->current_message == NULL) {
-        pthread_mutex_unlock(&executor->mutex);
-        return -1;
-    }
-
+    executor->turn_fn = fn;
+    executor->turn_arg = arg;
+    executor->turn_free = free_arg;
     free(executor->last_error);
     executor->last_error = NULL;
     executor->last_result = 0;
     atomic_store(&executor->cancel_requested, 0);
     atomic_store(&executor->running, 1);
-
     pthread_mutex_unlock(&executor->mutex);
 
     if (pthread_create(&executor->thread, NULL, executor_thread_func, executor) != 0) {
-        pthread_mutex_lock(&executor->mutex);
-        free(executor->current_message);
-        executor->current_message = NULL;
+        if (free_arg != NULL) free_arg(arg);
+        executor->turn_arg = NULL;
         atomic_store(&executor->running, 0);
-        pthread_mutex_unlock(&executor->mutex);
         return -1;
     }
 
     atomic_store(&executor->thread_started, 1);
-
-    LOG_INFO("async_executor: Started processing message");
     return 0;
 }
 
+static int process_message_turn(AgentSession* session, void* message) {
+    return session_process_message(session, (const char*)message);
+}
+
+static int continue_turn(AgentSession* session, void* arg) {
+    (void)arg;
+    return session_continue(session);
+}
+
+int async_executor_start(async_executor_t* executor, const char* message) {
+    if (executor == NULL || message == NULL) return -1;
+    char* copy = strdup(message);
+    if (copy == NULL) return -1;
+    return async_executor_run(executor, process_message_turn, copy, free);
+}
+
 int async_executor_continue(async_executor_t* executor) {
-    if (executor == NULL) {
-        return -1;
-    }
-
-    if (atomic_load(&executor->running)) {
-        LOG_DEBUG("async_executor: Cannot continue, already running");
-        return -1;
-    }
-
-    /* Avoid thread leak before reusing executor->thread */
-    if (atomic_load(&executor->thread_started)) {
-        pthread_join(executor->thread, NULL);
-        atomic_store(&executor->thread_started, 0);
-    }
-
-    pthread_mutex_lock(&executor->mutex);
-
-    free(executor->last_error);
-    executor->last_error = NULL;
-    executor->last_result = 0;
-    atomic_store(&executor->cancel_requested, 0);
-    atomic_store(&executor->running, 1);
-
-    pthread_mutex_unlock(&executor->mutex);
-
-    if (pthread_create(&executor->thread, NULL, executor_continue_func, executor) != 0) {
-        atomic_store(&executor->running, 0);
-        return -1;
-    }
-
-    atomic_store(&executor->thread_started, 1);
-
-    LOG_INFO("async_executor: Started continue processing");
-    return 0;
+    return async_executor_run(executor, continue_turn, NULL, NULL);
 }
 
 int async_executor_get_notify_fd(async_executor_t* executor) {
@@ -388,20 +309,6 @@ int async_executor_get_result(async_executor_t* executor) {
         return -1;
     }
     return executor->last_result;
-}
-
-void async_executor_notify_subagent_spawned(async_executor_t* executor) {
-    if (executor == NULL) {
-        return;
-    }
-
-    /* Only notify if executor is currently running, otherwise the main
-     * thread isn't blocked in select() waiting for events */
-    if (!atomic_load(&executor->running)) {
-        return;
-    }
-
-    send_event(executor, ASYNC_EVENT_SUBAGENT_SPAWNED);
 }
 
 async_executor_t* async_executor_get_active(void) {

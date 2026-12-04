@@ -232,6 +232,20 @@ void test_probe_success_resolves_model_dimension(void) {
     embeddings_service_destroy(service);
 }
 
+void test_empty_text_yields_no_embedding(void) {
+    set_local_model_env();
+
+    embeddings_service_t* service = embeddings_service_create();
+    TEST_ASSERT_NOT_NULL(service);
+    TEST_ASSERT_EQUAL_INT(1, embeddings_service_is_configured(service));
+
+    embedding_vector_t embedding = {0};
+    TEST_ASSERT_EQUAL_INT(-1, embeddings_service_get_vector(service, "", &embedding));
+    TEST_ASSERT_NULL(embedding.data);
+
+    embeddings_service_destroy(service);
+}
+
 void test_probe_success_openai_provider(void) {
     /* OpenAI-provider URL (path contains api.openai.com); model serves 1536 */
     mock_responses[0] = mock_openai_embeddings_dynamic(dim_embedding_callback, (void*)(uintptr_t)1536);
@@ -384,6 +398,7 @@ int main(int argc, char* argv[]) {
     UNITY_BEGIN();
 
     RUN_TEST(test_probe_success_resolves_model_dimension);
+    RUN_TEST(test_empty_text_yields_no_embedding);
     RUN_TEST(test_probe_success_openai_provider);
     RUN_TEST(test_probe_failure_disables_feature);
     RUN_TEST(test_no_api_key_local_url_configured);

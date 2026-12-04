@@ -8,6 +8,7 @@
 #include "../../session/conversation_tracker.h"
 #include "../../tools/tools_system.h"
 #include "../../ui/output_formatter.h"
+#include "../../ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -203,7 +204,7 @@ static int codex_parse_response(const LLMProvider *provider,
     (void)provider;
     if (!json_response || !result) return -1;
 
-    fprintf(stderr, "Warning: codex_parse_response called in non-streaming mode; "
+    ui_printf(UI_ERR, "Warning: codex_parse_response called in non-streaming mode; "
             "tool calls will be ignored\n");
 
     cJSON *root = cJSON_Parse(json_response);

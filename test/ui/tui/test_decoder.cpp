@@ -1,0 +1,163 @@
+#include "unity.h"
+#include "ui/tui/input/decoder.hpp"
+
+extern "C" void setUp(void) {}
+extern "C" void tearDown(void) {}
+
+using namespace tui;
+
+static std::vector<InputEvent> decode(std::string_view bytes) {
+    Decoder d;
+    d.feed(bytes, 0);
+    return d.take();
+}
+
+static KeyEvent only_key(std::string_view bytes) {
+    std::vector<InputEvent> ev = decode(bytes);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, ev.size(), std::string(bytes).c_str());
+    TEST_ASSERT_TRUE(std::holds_alternative<KeyEvent>(ev[0]));
+    return std::get<KeyEvent>(ev[0]);
+}
+
+static void assert_key(KeyCode code, char32_t ch, Mods mods, const KeyEvent& k) {
+    TEST_ASSERT_EQUAL_INT((int)code, (int)k.code);
+    TEST_ASSERT_EQUAL_HEX32(ch, k.ch);
+    TEST_ASSERT_TRUE(mods == k.mods);
+}
+
+static void test_plain_and_control_keys(void) {
+    KeyEvent a = only_key("a");
+    assert_key(KeyCode::Char, U'a', {}, a);
+    TEST_ASSERT_EQUAL_STRING("a", a.text.c_str());
+    assert_key(KeyCode::Char, U'a', {.ctrl = true}, only_key("\x01"));
+    assert_key(KeyCode::Char, U'_', {.ctrl = true}, only_key("\x1f"));
+    assert_key(KeyCode::Char, U' ', {.ctrl = true}, only_key(std::string_view("\0", 1)));
+    assert_key(KeyCode::Enter, 0, {}, only_key("\r"));
+    assert_key(KeyCode::Tab, 0, {}, only_key("\t"));
+    assert_key(KeyCode::Backspace, 0, {}, only_key("\x7f"));
+    assert_key(KeyCode::Char, U'b', {.alt = true}, only_key("\x1b" "b"));
+    assert_key(KeyCode::Backspace, 0, {.alt = true}, only_key("\x1b\x7f"));
+    assert_key(KeyCode::Enter, 0, {.alt = true}, only_key("\x1b\r"));
+    assert_key(KeyCode::Char, 0x4E2D, {}, only_key("\xE4\xB8\xAD"));
+}
+
+static void test_csi_and_ss3(void) {
+    assert_key(KeyCode::Up, 0, {}, only_key("\x1b[A"));
+    assert_key(KeyCode::Right, 0, {.ctrl = true}, only_key("\x1b[1;5C"));
+    assert_key(KeyCode::Delete, 0, {}, only_key("\x1b[3~"));
+    assert_key(KeyCode::PageDown, 0, {}, only_key("\x1b[6~"));
+    assert_key(KeyCode::F5, 0, {}, only_key("\x1b[15~"));
+    assert_key(KeyCode::F1, 0, {}, only_key("\x1bOP"));
+    assert_key(KeyCode::Home, 0, {}, only_key("\x1bOH"));
+    assert_key(KeyCode::Tab, 0, {.shift = true}, only_key("\x1b[Z"));
+    assert_key(KeyCode::Char, U'a', {.ctrl = true}, only_key("\x1b[97;5u"));
+}
+
+static void test_paste_is_one_event(void) {
+    std::vector<InputEvent> ev = decode("\x1b[200~a\nb\x1b[A\x1b[201~");
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("a\nb\x1b[A", std::get<PasteEvent>(ev[0]).text.c_str());
+}
+
+static void test_paste_split_across_feeds(void) {
+    Decoder d;
+    d.feed("\x1b[200~hel", 0);
+    d.feed("lo\x1b[20", 1);
+    d.feed("1~x", 2);
+    std::vector<InputEvent> ev = d.take();
+    TEST_ASSERT_EQUAL_UINT(2, ev.size());
+    TEST_ASSERT_EQUAL_STRING("hello", std::get<PasteEvent>(ev[0]).text.c_str());
+    TEST_ASSERT_EQUAL_STRING("x", std::get<KeyEvent>(ev[1]).text.c_str());
+}
+
+static void test_mouse_and_focus(void) {
+    std::vector<InputEvent> ev = decode("\x1b[<0;5;3M\x1b[<64;1;1M\x1b[I\x1b[O");
+    TEST_ASSERT_EQUAL_UINT(4, ev.size());
+    const MouseEvent& m = std::get<MouseEvent>(ev[0]);
+    TEST_ASSERT_EQUAL_INT(MouseEvent::Press, m.kind);
+    TEST_ASSERT_TRUE((m.at == Point{4, 2}));
+    TEST_ASSERT_EQUAL_INT(MouseEvent::WheelUp, std::get<MouseEvent>(ev[1]).kind);
+    TEST_ASSERT_TRUE(std::get<FocusEvent>(ev[2]).gained);
+    TEST_ASSERT_FALSE(std::get<FocusEvent>(ev[3]).gained);
+}
+
+static void test_unknown_sequences_dropped(void) {
+    TEST_ASSERT_EQUAL_UINT(0, decode("\x1b[99X").size());
+    std::vector<InputEvent> ev = decode("\x1b[99Xq");
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("q", std::get<KeyEvent>(ev[0]).text.c_str());
+}
+
+static void test_lone_escape_after_timeout(void) {
+    Decoder d;
+    d.feed("\x1b", 0);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+    TEST_ASSERT_TRUE(d.deadline().has_value());
+    TEST_ASSERT_EQUAL_INT64(500, *d.deadline());
+    d.tick(499);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+    d.tick(500);
+    std::vector<InputEvent> ev = d.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_INT((int)KeyCode::Escape, (int)std::get<KeyEvent>(ev[0]).code);
+    TEST_ASSERT_FALSE(d.deadline().has_value());
+}
+
+static void test_split_escape_sequence_is_one_key(void) {
+    Decoder d;
+    d.feed("\x1b", 0);
+    d.feed("[A", 5);
+    std::vector<InputEvent> ev = d.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_INT((int)KeyCode::Up, (int)std::get<KeyEvent>(ev[0]).code);
+}
+
+static void test_split_utf8_waits(void) {
+    Decoder d;
+    d.feed("\xE4\xB8", 0);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+    d.feed("\xAD", 1);
+    std::vector<InputEvent> ev = d.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_HEX32(0x4E2D, std::get<KeyEvent>(ev[0]).ch);
+}
+
+static void test_repeated_escape(void) {
+    Decoder d;
+    d.feed("\x1b\x1b", 0);
+    d.tick(500);
+    std::vector<InputEvent> ev = d.take();
+    TEST_ASSERT_EQUAL_UINT(2, ev.size());
+    TEST_ASSERT_TRUE((std::get<KeyEvent>(ev[0]) == KeyEvent{KeyCode::Escape, 0, {}, {}}));
+    TEST_ASSERT_TRUE((std::get<KeyEvent>(ev[1]) == KeyEvent{KeyCode::Escape, 0, {}, {}}));
+    std::vector<InputEvent> two = decode("\x1b\x1b" "a");
+    TEST_ASSERT_EQUAL_UINT(2, two.size());
+    TEST_ASSERT_EQUAL_INT((int)KeyCode::Escape, (int)std::get<KeyEvent>(two[0]).code);
+    assert_key(KeyCode::Char, U'a', {.alt = true}, std::get<KeyEvent>(two[1]));
+    std::string many(100000, '\x1b');
+    Decoder big;
+    big.feed(many, 0);
+    big.tick(500);
+    TEST_ASSERT_EQUAL_UINT(100000, big.take().size());
+}
+
+static void test_invalid_utf8_becomes_replacement(void) {
+    KeyEvent k = only_key("\xFF");
+    TEST_ASSERT_EQUAL_HEX32(0xFFFD, k.ch);
+}
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_plain_and_control_keys);
+    RUN_TEST(test_csi_and_ss3);
+    RUN_TEST(test_paste_is_one_event);
+    RUN_TEST(test_paste_split_across_feeds);
+    RUN_TEST(test_mouse_and_focus);
+    RUN_TEST(test_unknown_sequences_dropped);
+    RUN_TEST(test_lone_escape_after_timeout);
+    RUN_TEST(test_split_escape_sequence_is_one_key);
+    RUN_TEST(test_split_utf8_waits);
+    RUN_TEST(test_invalid_utf8_becomes_replacement);
+    RUN_TEST(test_repeated_escape);
+    return UNITY_END();
+}

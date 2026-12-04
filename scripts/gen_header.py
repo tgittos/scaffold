@@ -136,7 +136,7 @@ def main():
     lib_headers = sorted(
         h.resolve()
         for h in (root / "lib").rglob("*.h")
-        if h.name != "hnswlib_wrapper.h"
+        if h.name not in ("hnswlib_wrapper.h", "no_stdio.h")
     )
     for h in lib_headers:
         body.extend(expand(h))

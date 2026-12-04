@@ -6,6 +6,7 @@
 #include "context_enhancement.h"
 #include "message_dispatcher.h"
 #include "../network/api_common.h"
+#include "../network/api_error.h"
 #include "../util/interrupt.h"
 #include "tool_executor.h"
 #include "conversation_state.h"
@@ -15,6 +16,7 @@
 #include "../llm/llm_client.h"
 #include "../ui/status_line.h"
 #include "../plugin/hook_dispatcher.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +54,7 @@ static void streaming_text_callback(const char* text, size_t len, void* user_dat
 
 static void streaming_thinking_callback(const char* text, size_t len, void* user_data) {
     (void)user_data;
+    status_line_set_idle();
     display_streaming_thinking(text, len);
 }
 
@@ -128,7 +131,7 @@ static StreamingContext* streaming_send_request(AgentSession* session,
     free_enhanced_prompt_parts(&parts);
 
     if (post_data == NULL) {
-        fprintf(stderr, "Error: Failed to build streaming JSON payload\n");
+        ui_notice(UI_ERROR, "Error: Failed to build streaming JSON payload");
         return NULL;
     }
 
@@ -137,7 +140,7 @@ static StreamingContext* streaming_send_request(AgentSession* session,
     StreamingContext* ctx = streaming_context_create();
     if (ctx == NULL) {
         free(post_data);
-        fprintf(stderr, "Error: Failed to create streaming context\n");
+        ui_notice(UI_ERROR, "Error: Failed to create streaming context");
         return NULL;
     }
 
@@ -191,7 +194,18 @@ static StreamingContext* streaming_send_request(AgentSession* session,
             provider->cleanup_stream_state(provider);
         }
         streaming_context_free(ctx);
-        fprintf(stderr, "Error: Streaming HTTP request failed\n");
+        if (rc == -2) {
+            /* Distinct from an error: the turn was deliberately cancelled
+             * (Ctrl+C) and nothing is committed to history. Outside JSON mode
+             * the turn's end reports it, once. */
+            if (get_json_output_mode()) {
+                json_output_system("cancelled", "Turn cancelled - nothing saved to history.");
+            }
+        } else {
+            APIError api_err;
+            get_last_api_error(&api_err);
+            ui_notice(UI_ERROR, "Error: %s", api_error_user_message(&api_err));
+        }
         return NULL;
     }
 
@@ -208,6 +222,16 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
     StreamingContext* ctx = streaming_send_request(session, provider, user_message,
                                                     max_tokens, &sse_user_data);
     if (ctx == NULL) {
+        return -1;
+    }
+
+    if (ctx->state == STREAM_STATE_ERROR) {
+        /* The stream carried an in-band server error (already displayed via
+         * the on_error callback). Do not commit the empty exchange to the
+         * conversation and do not treat the round as a success. */
+        LOG_ERROR("Streaming round failed: %s",
+                  ctx->error_message ? ctx->error_message : "unknown error");
+        streaming_context_free(ctx);
         return -1;
     }
 
@@ -257,7 +281,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
     if (user_message != NULL && strlen(user_message) > 0) {
         if (append_conversation_message(&session->session_data.conversation, "user", user_message) != 0) {
-            fprintf(stderr, "Warning: Failed to save user message to conversation history\n");
+            ui_notice(UI_WARN, "Warning: Failed to save user message to conversation history");
         }
     }
 
@@ -266,7 +290,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
         /* Safe narrowing: size_t→int; checked against INT_MAX above */
         if (ctx->tool_uses.count > INT_MAX) {
-            fprintf(stderr, "Error: Too many tool calls (%zu exceeds INT_MAX)\n", ctx->tool_uses.count);
+            ui_notice(UI_ERROR, "Error: Too many tool calls (%zu exceeds INT_MAX)", ctx->tool_uses.count);
             streaming_context_free(ctx);
             return -1;
         }
@@ -339,7 +363,7 @@ int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
                                         ? strdup(ctx->thinking_content) : NULL;
 
     if (ctx->tool_uses.count > (size_t)INT_MAX) {
-        fprintf(stderr, "Error: Too many tool calls (%zu exceeds INT_MAX)\n", ctx->tool_uses.count);
+        ui_notice(UI_ERROR, "Error: Too many tool calls (%zu exceeds INT_MAX)", ctx->tool_uses.count);
         free(result->parsed.response_content);
         free(result->parsed.thinking_content);
         result->parsed.response_content = NULL;

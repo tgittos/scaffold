@@ -73,11 +73,10 @@ $(PDFIO_LIB): $(ZLIB_LIB) | $(DEPDIR)
 			LDFLAGS="-L$$(pwd)/../zlib-$(ZLIB_VERSION)" \
 			./configure --disable-shared --enable-static; \
 	fi && \
-	sed -i 's|^AR[[:space:]]*=.*|AR\t\t=\t$(AR)|' Makefile && \
-	CC="$(CC)" AR="$(AR)" RANLIB="cosmoranlib" \
+	$(MAKE) CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)" \
 		CFLAGS="-O2 -I$$(pwd)/../zlib-$(ZLIB_VERSION)" \
 		LDFLAGS="-L$$(pwd)/../zlib-$(ZLIB_VERSION)" \
-		$(MAKE) libpdfio.a
+		libpdfio.a
 
 # cJSON
 $(CJSON_LIB): | $(DEPDIR)
@@ -86,19 +85,9 @@ $(CJSON_LIB): | $(DEPDIR)
 	cd $(CJSON_DIR) && \
 	$(MAKE) CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)" CFLAGS="-O2 -fno-stack-protector" libcjson.a
 
-# ncurses
-$(NCURSES_LIB): | $(DEPDIR)
-	@echo "Building ncurses..."
-	$(call download_extract,ncurses,$(NCURSES_VERSION),https://ftp.gnu.org/gnu/ncurses/ncurses-$(NCURSES_VERSION).tar.gz)
-	cd $(NCURSES_DIR) && \
-	CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)" CFLAGS="-O2 -fno-stack-protector" \
-		./configure --disable-shared --enable-static --without-progs --without-tests \
-		--without-cxx-binding --without-ada && \
-	$(MAKE) CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)"
-
-# readline (depends on ncurses; stamp file prevents double-build race with -j)
-$(READLINE_DIR)/.built: $(NCURSES_LIB)
-	@echo "Building Readline..."
+# readline: only its history library is built (stamp file prevents double-build race with -j)
+$(READLINE_DIR)/.built: | $(DEPDIR)
+	@echo "Building readline history..."
 	$(call download_extract,readline,$(READLINE_VERSION),https://ftp.gnu.org/gnu/readline/readline-$(READLINE_VERSION).tar.gz)
 	cd $(READLINE_DIR) && \
 	if [ ! -f doc/Makefile.in ]; then \
@@ -108,17 +97,15 @@ $(READLINE_DIR)/.built: $(NCURSES_LIB)
 		echo "clean:" >> doc/Makefile.in; \
 	fi && \
 	CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)" \
-		CFLAGS="-O2 -fno-stack-protector -I$$(pwd)/../ncurses-$(NCURSES_VERSION)/include" \
-		LDFLAGS="-L$$(pwd)/../ncurses-$(NCURSES_VERSION)/lib" \
+		CFLAGS="-O2 -fno-stack-protector" \
 		./configure --disable-shared --enable-static && \
-	$(MAKE) CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)" \
-		CFLAGS="-O2 -fno-stack-protector -I$$(pwd)/../ncurses-$(NCURSES_VERSION)/include" && \
+	$(MAKE) CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)" CFLAGS="-O2 -fno-stack-protector" libhistory.a && \
 	mkdir -p readline && \
 	cd readline && \
 	for f in ../*.h; do ln -sf "$$f" $$(basename "$$f"); done
 	@touch $@
 
-$(READLINE_LIB) $(HISTORY_LIB): $(READLINE_DIR)/.built
+$(HISTORY_LIB): $(READLINE_DIR)/.built
 
 # SQLite
 $(SQLITE_LIB): | $(DEPDIR)

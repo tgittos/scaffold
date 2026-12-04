@@ -442,6 +442,27 @@ void test_config_shell_max_timeout(void) {
     TEST_ASSERT_EQUAL(1800, config_get_int("shell_max_timeout", -1));
 }
 
+void test_config_theme_color_keybindings(void) {
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_NULL(config_get_json("keybindings"));
+
+    FILE *f = fopen("test_config.json", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"theme\":\"mine\",\"color\":\"256\",\"keybindings\":{\"input\":{\"ctrl+j\":\"input.newline\"}}}", f);
+    fclose(f);
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL_STRING("mine", config_get_string("theme"));
+    TEST_ASSERT_EQUAL_STRING("256", config_get_string("color"));
+    TEST_ASSERT_EQUAL_STRING("{\"input\":{\"ctrl+j\":\"input.newline\"}}", config_get_json("keybindings"));
+
+    TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL_STRING("mine", config_get_string("theme"));
+    TEST_ASSERT_EQUAL_STRING("{\"input\":{\"ctrl+j\":\"input.newline\"}}", config_get_json("keybindings"));
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -469,6 +490,7 @@ int main(void) {
     RUN_TEST(test_config_resolve_model_raw_id);
     RUN_TEST(test_config_resolve_model_null);
     RUN_TEST(test_config_shell_max_timeout);
+    RUN_TEST(test_config_theme_color_keybindings);
 
     return UNITY_END();
 }
