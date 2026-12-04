@@ -215,10 +215,34 @@ void test_loading_history_does_not_create_index(void) {
     cleanup_conversation_history(&history);
 }
 
+/* A replayed user message with no reply reads to the model as an open request. */
+void test_load_skips_unanswered_user_turns(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+
+    append_conversation_message(&history, "user", "interrupted request");
+    append_conversation_message(&history, "user", "answered request");
+    append_conversation_message(&history, "assistant", "answer");
+    append_conversation_message(&history, "user", "dangling request");
+    cleanup_conversation_history(&history);
+
+    ConversationHistory loaded;
+    TEST_ASSERT_EQUAL(0, load_conversation_history(&loaded));
+
+    TEST_ASSERT_EQUAL(2, loaded.count);
+    TEST_ASSERT_EQUAL_STRING("user", loaded.data[0].role);
+    TEST_ASSERT_EQUAL_STRING("answered request", loaded.data[0].content);
+    TEST_ASSERT_EQUAL_STRING("assistant", loaded.data[1].role);
+    TEST_ASSERT_EQUAL_STRING("answer", loaded.data[1].content);
+
+    cleanup_conversation_history(&loaded);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
     RUN_TEST(test_loading_history_does_not_create_index);
+    RUN_TEST(test_load_skips_unanswered_user_turns);
 
     RUN_TEST(test_conversation_stored_in_vector_db);
     RUN_TEST(test_extended_conversation_history);
