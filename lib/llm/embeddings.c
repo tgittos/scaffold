@@ -98,28 +98,28 @@ int embeddings_get_vector(const embeddings_config_t *config, const char *text,
     }
 
     if (config->provider == NULL) {
-        ui_printf(UI_ERR, "Error: No embedding provider configured\n");
+        LOG_ERROR("No embedding provider configured");
         return -1;
     }
 
     EmbeddingProvider *provider = config->provider;
 
     if (provider->build_request_json == NULL) {
-        ui_printf(UI_ERR, "Error: Provider missing build_request_json implementation\n");
+        LOG_ERROR("Provider missing build_request_json implementation");
         return -1;
     }
     if (provider->build_headers == NULL) {
-        ui_printf(UI_ERR, "Error: Provider missing build_headers implementation\n");
+        LOG_ERROR("Provider missing build_headers implementation");
         return -1;
     }
     if (provider->parse_response == NULL) {
-        ui_printf(UI_ERR, "Error: Provider missing parse_response implementation\n");
+        LOG_ERROR("Provider missing parse_response implementation");
         return -1;
     }
 
     char *request_json = provider->build_request_json(provider, config->model, text);
     if (request_json == NULL) {
-        ui_printf(UI_ERR, "Error: Failed to build embeddings request\n");
+        LOG_ERROR("Failed to build embeddings request");
         return -1;
     }
 
@@ -129,7 +129,7 @@ int embeddings_get_vector(const embeddings_config_t *config, const char *text,
     const int max_headers = 10;
     int header_count = provider->build_headers(provider, config->api_key, headers, max_headers);
     if (header_count < 0 || header_count > max_headers) {
-        ui_printf(UI_ERR, "Error: Invalid header count from provider\n");
+        LOG_ERROR("Invalid header count from provider");
         free(request_json);
         return -1;
     }
@@ -142,7 +142,7 @@ int embeddings_get_vector(const embeddings_config_t *config, const char *text,
     free(request_json);
 
     if (result != 0 || response.data == NULL) {
-        ui_printf(UI_ERR, "Error: Failed to get embeddings from API\n");
+        LOG_ERROR("Failed to get embeddings from API");
         cleanup_response(&response);
         return -1;
     }
