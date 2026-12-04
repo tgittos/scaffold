@@ -13,6 +13,7 @@
 #include "db/goal_store.h"
 #include "db/action_store.h"
 #include "services/services.h"
+#include "../ui/tui/app/ui.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -732,7 +733,7 @@ int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase p
             : build_executor_message(session, goal_id);
 
         if (initial_msg == NULL) {
-            fprintf(stderr, "Supervisor: failed to build initial message for goal %s\n", goal_id);
+            ui_printf(UI_ERR, "Supervisor: failed to build initial message for goal %s\n", goal_id);
             supervisor_mark_goal_failed(session, goal_id,
                                          "Supervisor failed to build the initial message");
             return SUPERVISOR_EXIT_ERROR;
@@ -746,7 +747,7 @@ int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase p
         }
 
         if (rc != 0) {
-            fprintf(stderr, "Supervisor: initial session_process_message failed (%d)\n", rc);
+            ui_printf(UI_ERR, "Supervisor: initial session_process_message failed (%d)\n", rc);
             supervisor_mark_goal_failed(session, goal_id,
                                          "Supervisor failed on the initial message");
             return SUPERVISOR_EXIT_ERROR;
@@ -822,7 +823,7 @@ int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase p
             if (rc != 0) {
                 consecutive_errors++;
                 if (consecutive_errors >= max_consecutive_errors) {
-                    fprintf(stderr, "Supervisor: too many consecutive errors, exiting\n");
+                    ui_printf(UI_ERR, "Supervisor: too many consecutive errors, exiting\n");
                     supervisor_mark_goal_failed(session, goal_id,
                                                  "Supervisor gave up: too many consecutive errors");
                     return SUPERVISOR_EXIT_ERROR;
@@ -840,7 +841,7 @@ int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase p
                 max_consecutive_errors);
 
             if (idle_action == SUPERVISOR_IDLE_GIVE_UP) {
-                fprintf(stderr, "Supervisor: no progress after %d re-prompts for goal %s, "
+                ui_printf(UI_ERR, "Supervisor: no progress after %d re-prompts for goal %s, "
                                 "exiting\n", max_consecutive_errors, goal_id);
                 supervisor_mark_goal_failed(session, goal_id,
                                              "Supervisor gave up: no progress after re-prompt budget");
@@ -855,7 +856,7 @@ int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase p
                 if (reprompt_rc != 0) {
                     consecutive_errors++;
                     if (consecutive_errors >= max_consecutive_errors) {
-                        fprintf(stderr, "Supervisor: too many consecutive errors, exiting\n");
+                        ui_printf(UI_ERR, "Supervisor: too many consecutive errors, exiting\n");
                         supervisor_mark_goal_failed(session, goal_id,
                                                      "Supervisor gave up: too many consecutive errors");
                         return SUPERVISOR_EXIT_ERROR;

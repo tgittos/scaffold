@@ -4,6 +4,7 @@
 #include "python_tool_files.h"
 #include "python_tool.h"
 #include "util/app_home.h"
+#include "ui/tui/app/ui.h"
 #include <Python.h>
 #include <cJSON.h>
 #include <mbedtls/sha256.h>
@@ -279,7 +280,7 @@ static int extract_default_tools(const char *tools_dir) {
 
         char *content = read_embedded_file(embedded_name);
         if (content == NULL) {
-            fprintf(stderr, "Warning: Could not read embedded file: %s\n", embedded_name);
+            ui_printf(UI_ERR, "Warning: Could not read embedded file: %s\n", embedded_name);
             continue;
         }
 
@@ -295,7 +296,7 @@ static int extract_default_tools(const char *tools_dir) {
         if (write_file(dest_path, content) == 0) {
             extracted++;
         } else {
-            fprintf(stderr, "Warning: Could not write tool file: %s\n", dest_path);
+            ui_printf(UI_ERR, "Warning: Could not write tool file: %s\n", dest_path);
         }
 
         free(content);
@@ -313,13 +314,13 @@ int python_init_tool_files(void) {
 
     char *tools_dir = get_tools_dir_path();
     if (tools_dir == NULL) {
-        fprintf(stderr, "Error: Could not determine tools directory path\n");
+        ui_printf(UI_ERR, "Error: Could not determine tools directory path\n");
         return -1;
     }
 
     if (!file_exists(tools_dir)) {
         if (mkdir_recursive(tools_dir) != 0) {
-            fprintf(stderr, "Error: Could not create tools directory: %s\n", tools_dir);
+            ui_printf(UI_ERR, "Error: Could not create tools directory: %s\n", tools_dir);
             free(tools_dir);
             return -1;
         }
@@ -593,12 +594,12 @@ static const char *INVOKE_HELPER_CODE =
 
 int python_load_tool_files(void) {
     if (!tool_files_initialized || python_tool_registry.tools_dir == NULL) {
-        fprintf(stderr, "Error: Tool files not initialized\n");
+        ui_printf(UI_ERR, "Error: Tool files not initialized\n");
         return -1;
     }
 
     if (!python_interpreter_is_initialized()) {
-        fprintf(stderr, "Error: Python interpreter not initialized\n");
+        ui_printf(UI_ERR, "Error: Python interpreter not initialized\n");
         return -1;
     }
 
@@ -627,7 +628,7 @@ int python_load_tool_files(void) {
 
     DIR *dir = opendir(python_tool_registry.tools_dir);
     if (dir == NULL) {
-        fprintf(stderr, "Error: Could not open tools directory: %s\n",
+        ui_printf(UI_ERR, "Error: Could not open tools directory: %s\n",
                 python_tool_registry.tools_dir);
         return -1;
     }
@@ -651,7 +652,7 @@ int python_load_tool_files(void) {
         }
 
         if (python_tool_registry.count >= MAX_PYTHON_TOOLS) {
-            fprintf(stderr, "Warning: Maximum number of Python tools reached\n");
+            ui_printf(UI_ERR, "Warning: Maximum number of Python tools reached\n");
             break;
         }
 
@@ -661,7 +662,7 @@ int python_load_tool_files(void) {
 
         FILE *f = fopen(full_path, "r");
         if (f == NULL) {
-            fprintf(stderr, "Warning: Could not read tool file: %s\n", full_path);
+            ui_printf(UI_ERR, "Warning: Could not read tool file: %s\n", full_path);
             continue;
         }
 
@@ -778,7 +779,7 @@ int python_register_tool_schemas(ToolRegistry *registry) {
         }
 
         if (result != 0) {
-            fprintf(stderr, "Warning: Failed to register Python tool: %s\n", tool->name);
+            ui_printf(UI_ERR, "Warning: Failed to register Python tool: %s\n", tool->name);
         } else if (tool->thread_safe) {
             tool_set_thread_safe(registry, tool->name, 1);
         }

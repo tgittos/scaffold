@@ -252,6 +252,8 @@ void test_thinking_clears_busy(void) {
     session.session_data.config.max_tokens = 300;
 
     status_line_init();
+    status_line_set_model("gpt-4o", 1000);
+    status_line_update_tokens(500, 0);
 
     /* Suppress streaming output during the call */
     int devnull = open("/dev/null", O_WRONLY);
@@ -268,6 +270,11 @@ void test_thinking_clears_busy(void) {
 
     /* After a thinking callback fires, the status line must be idle */
     TEST_ASSERT_FALSE(status_line_is_busy());
+
+    /* A recap is not part of the conversation, so context usage is unchanged. */
+    char ctx[64];
+    status_line_format_context(ctx, sizeof(ctx));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(ctx, "50.0%"), ctx);
 
     status_line_cleanup();
     mock_api_server_stop(&server);

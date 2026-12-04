@@ -5,6 +5,7 @@
 #include "embedding_provider.h"
 #include "../network/http_client.h"
 #include "util/common_utils.h"
+#include "../ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,7 +61,7 @@ int embeddings_init(embeddings_config_t *config, const char *model,
 
     EmbeddingProvider *provider = detect_embedding_provider_for_url(&g_embedding_registry, url);
     if (provider == NULL) {
-        fprintf(stderr, "Error: No suitable embedding provider found for URL: %s\n", url);
+        ui_printf(UI_ERR, "Error: No suitable embedding provider found for URL: %s\n", url);
         return -1;
     }
 
@@ -97,28 +98,28 @@ int embeddings_get_vector(const embeddings_config_t *config, const char *text,
     }
 
     if (config->provider == NULL) {
-        fprintf(stderr, "Error: No embedding provider configured\n");
+        ui_printf(UI_ERR, "Error: No embedding provider configured\n");
         return -1;
     }
 
     EmbeddingProvider *provider = config->provider;
 
     if (provider->build_request_json == NULL) {
-        fprintf(stderr, "Error: Provider missing build_request_json implementation\n");
+        ui_printf(UI_ERR, "Error: Provider missing build_request_json implementation\n");
         return -1;
     }
     if (provider->build_headers == NULL) {
-        fprintf(stderr, "Error: Provider missing build_headers implementation\n");
+        ui_printf(UI_ERR, "Error: Provider missing build_headers implementation\n");
         return -1;
     }
     if (provider->parse_response == NULL) {
-        fprintf(stderr, "Error: Provider missing parse_response implementation\n");
+        ui_printf(UI_ERR, "Error: Provider missing parse_response implementation\n");
         return -1;
     }
 
     char *request_json = provider->build_request_json(provider, config->model, text);
     if (request_json == NULL) {
-        fprintf(stderr, "Error: Failed to build embeddings request\n");
+        ui_printf(UI_ERR, "Error: Failed to build embeddings request\n");
         return -1;
     }
 
@@ -128,7 +129,7 @@ int embeddings_get_vector(const embeddings_config_t *config, const char *text,
     const int max_headers = 10;
     int header_count = provider->build_headers(provider, config->api_key, headers, max_headers);
     if (header_count < 0 || header_count > max_headers) {
-        fprintf(stderr, "Error: Invalid header count from provider\n");
+        ui_printf(UI_ERR, "Error: Invalid header count from provider\n");
         free(request_json);
         return -1;
     }
@@ -141,7 +142,7 @@ int embeddings_get_vector(const embeddings_config_t *config, const char *text,
     free(request_json);
 
     if (result != 0 || response.data == NULL) {
-        fprintf(stderr, "Error: Failed to get embeddings from API\n");
+        ui_printf(UI_ERR, "Error: Failed to get embeddings from API\n");
         cleanup_response(&response);
         return -1;
     }

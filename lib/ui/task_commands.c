@@ -1,10 +1,13 @@
 #include "task_commands.h"
 #include "terminal.h"
+#include "tui/text/text_c.h"
 #include "../agent/session.h"
 #include "../services/services.h"
 #include "../db/task_store.h"
 #include "../tools/todo_tool.h"
+#include "tui/app/ui.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -26,54 +29,69 @@ static const char *priority_label(TaskPriority p) {
     }
 }
 
-static void truncate_display(const char *text, char *buf, size_t buf_size, size_t max_chars) {
-    if (text == NULL) {
-        buf[0] = '\0';
-        return;
-    }
-    size_t len = strlen(text);
-    if (len <= max_chars) {
-        snprintf(buf, buf_size, "%s", text);
+enum { TASK_ID_LEN = 9, TASK_CELL_LEN = 64, TASK_CONTENT_LEN = 50 * 4 + 1 };
+
+/* Table rows for tasks, in display order; `with_status` adds the Status
+ * column. The ID, Status and Content cells carry the status colour. */
+static void print_task_table(Task **tasks, size_t count, const TaskStatus *order, int groups, int with_status) {
+    static const char *with[] = {"ID", "Status", "Priority", "Content"};
+    static const char *without[] = {"ID", "Priority", "Content"};
+    const int cols = with_status ? 4 : 3;
+    const char **cells = calloc(count * (size_t)cols, sizeof(*cells));
+    char (*ids)[TASK_CELL_LEN] = calloc(count, sizeof(*ids));
+    char (*statuses)[TASK_CELL_LEN] = calloc(count, sizeof(*statuses));
+    char (*contents)[TASK_CONTENT_LEN + TASK_CELL_LEN] = calloc(count, sizeof(*contents));
+    if (!cells || !ids || !statuses || !contents) {
+        ui_printf(UI_OUT, "  Memory allocation failed\n");
     } else {
-        snprintf(buf, buf_size, "%.*s...", (int)(max_chars - 3), text);
+        size_t row = 0;
+        for (int g = 0; g < groups; g++) {
+            for (size_t i = 0; i < count; i++) {
+                const Task *t = tasks[i];
+                if (order && t->status != order[g]) continue;
+                const char *color = status_color(t->status);
+                char trunc[TASK_CONTENT_LEN];
+                ui_text_truncate(trunc, sizeof(trunc), t->content ? t->content : "", 50, "...");
+                snprintf(ids[row], sizeof(ids[row]), "%s%.8s" TERM_RESET, color, t->id);
+                snprintf(statuses[row], sizeof(statuses[row]), "%s%s" TERM_RESET, color, task_status_to_string(t->status));
+                snprintf(contents[row], sizeof(contents[row]), "%s%s" TERM_RESET, with_status ? color : "", trunc);
+                const char **r = &cells[row * (size_t)cols];
+                int c = 0;
+                r[c++] = ids[row];
+                if (with_status) r[c++] = statuses[row];
+                r[c++] = priority_label(t->priority);
+                r[c++] = contents[row];
+                row++;
+            }
+        }
+        ui_table(with_status ? with : without, cols, cells, (int)row);
     }
+    free(cells);
+    free(ids);
+    free(statuses);
+    free(contents);
 }
 
 static int cmd_tasks_list(AgentSession *session) {
     task_store_t *store = services_get_task_store(session->services);
     if (store == NULL) {
-        printf(TERM_DIM "  No task store available.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No task store available.\n" TERM_RESET);
         return 0;
     }
 
     size_t count = 0;
     Task **tasks = task_store_list_by_session(store, todo_session_key(), -1, &count);
     if (tasks == NULL || count == 0) {
-        printf(TERM_DIM "  No tasks.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No tasks.\n" TERM_RESET);
         if (tasks) task_free_list(tasks, count);
         return 0;
     }
 
-    printf("\n" TERM_BOLD "Tasks" TERM_RESET " (%zu)\n", count);
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Tasks" TERM_RESET " (%zu)\n", count);
 
-    /* Display grouped by status: in_progress, pending, completed */
-    TaskStatus order[] = { TASK_STATUS_IN_PROGRESS, TASK_STATUS_PENDING, TASK_STATUS_COMPLETED };
-    for (int g = 0; g < 3; g++) {
-        for (size_t i = 0; i < count; i++) {
-            if (tasks[i]->status != order[g]) continue;
-
-            char trunc[60];
-            truncate_display(tasks[i]->content, trunc, sizeof(trunc), 50);
-
-            printf("  %s%.8s" TERM_RESET "  %s%-12s" TERM_RESET "  [%s]  %s\n",
-                   status_color(tasks[i]->status), tasks[i]->id,
-                   status_color(tasks[i]->status), task_status_to_string(tasks[i]->status),
-                   priority_label(tasks[i]->priority),
-                   trunc);
-        }
-    }
-    printf("\n");
+    /* Grouped by status: in_progress, pending, completed */
+    const TaskStatus order[] = { TASK_STATUS_IN_PROGRESS, TASK_STATUS_PENDING, TASK_STATUS_COMPLETED };
+    print_task_table(tasks, count, order, 3, 1);
 
     task_free_list(tasks, count);
     return 0;
@@ -82,28 +100,21 @@ static int cmd_tasks_list(AgentSession *session) {
 static int cmd_tasks_ready(AgentSession *session) {
     task_store_t *store = services_get_task_store(session->services);
     if (store == NULL) {
-        printf(TERM_DIM "  No task store available.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No task store available.\n" TERM_RESET);
         return 0;
     }
 
     size_t count = 0;
     Task **tasks = task_store_list_ready(store, todo_session_key(), &count);
     if (tasks == NULL || count == 0) {
-        printf(TERM_DIM "  No ready tasks.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No ready tasks.\n" TERM_RESET);
         if (tasks) task_free_list(tasks, count);
         return 0;
     }
 
-    printf("\n" TERM_BOLD "Ready Tasks" TERM_RESET " (%zu)\n", count);
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Ready Tasks" TERM_RESET " (%zu)\n", count);
 
-    for (size_t i = 0; i < count; i++) {
-        char trunc[60];
-        truncate_display(tasks[i]->content, trunc, sizeof(trunc), 50);
-        printf("  %.8s  [%s]  %s\n",
-               tasks[i]->id, priority_label(tasks[i]->priority), trunc);
-    }
-    printf("\n");
+    print_task_table(tasks, count, NULL, 1, 0);
 
     task_free_list(tasks, count);
     return 0;
@@ -112,7 +123,7 @@ static int cmd_tasks_ready(AgentSession *session) {
 static int cmd_tasks_show(const char *id_prefix, AgentSession *session) {
     task_store_t *store = services_get_task_store(session->services);
     if (store == NULL) {
-        printf(TERM_DIM "  No task store available.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No task store available.\n" TERM_RESET);
         return 0;
     }
 
@@ -134,57 +145,57 @@ static int cmd_tasks_show(const char *id_prefix, AgentSession *session) {
     }
 
     if (task == NULL) {
-        printf("  Task not found: %s\n", id_prefix);
+        ui_printf(UI_OUT, "  Task not found: %s\n", id_prefix);
         return 0;
     }
 
-    printf("\n" TERM_BOLD "Task %.8s" TERM_RESET "\n", task->id);
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf("  " TERM_BOLD "ID:       " TERM_RESET "%s\n", task->id);
-    printf("  " TERM_BOLD "Status:   " TERM_RESET "%s%s" TERM_RESET "\n",
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Task %.8s" TERM_RESET "\n", task->id);
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "ID:       " TERM_RESET "%s\n", task->id);
+    ui_printf(UI_OUT, "  " TERM_BOLD "Status:   " TERM_RESET "%s%s" TERM_RESET "\n",
            status_color(task->status), task_status_to_string(task->status));
-    printf("  " TERM_BOLD "Priority: " TERM_RESET "%s\n", priority_label(task->priority));
+    ui_printf(UI_OUT, "  " TERM_BOLD "Priority: " TERM_RESET "%s\n", priority_label(task->priority));
     if (task->content) {
-        printf("  " TERM_BOLD "Content:  " TERM_RESET "%s\n", task->content);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Content:  " TERM_RESET "%s\n", task->content);
     }
     if (task->parent_id[0]) {
-        printf("  " TERM_BOLD "Parent:   " TERM_RESET "%.8s\n", task->parent_id);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Parent:   " TERM_RESET "%.8s\n", task->parent_id);
     }
 
     size_t blocker_count = 0;
     char **blockers = task_store_get_blockers(store, task->id, &blocker_count);
     if (blockers != NULL && blocker_count > 0) {
-        printf("  " TERM_BOLD "Blocked by:" TERM_RESET);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Blocked by:" TERM_RESET);
         for (size_t i = 0; i < blocker_count; i++) {
-            printf(" %.8s", blockers[i]);
+            ui_printf(UI_OUT, " %.8s", blockers[i]);
         }
-        printf("\n");
+        ui_printf(UI_OUT, "\n");
     }
     if (blockers) task_free_id_list(blockers, blocker_count);
 
     size_t blocking_count = 0;
     char **blocking = task_store_get_blocking(store, task->id, &blocking_count);
     if (blocking != NULL && blocking_count > 0) {
-        printf("  " TERM_BOLD "Blocks:   " TERM_RESET);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Blocks:   " TERM_RESET);
         for (size_t i = 0; i < blocking_count; i++) {
-            printf(" %.8s", blocking[i]);
+            ui_printf(UI_OUT, " %.8s", blocking[i]);
         }
-        printf("\n");
+        ui_printf(UI_OUT, "\n");
     }
     if (blocking) task_free_id_list(blocking, blocking_count);
 
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     task_free(task);
     return 0;
 }
 
 static void print_task_help(void) {
-    printf("\n" TERM_BOLD "Task Commands" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf("  " TERM_BOLD "/tasks" TERM_RESET "              List all tasks\n");
-    printf("  " TERM_BOLD "/tasks ready" TERM_RESET "        Show unblocked pending tasks\n");
-    printf("  " TERM_BOLD "/tasks show <id>" TERM_RESET "    Show task details (prefix match)\n");
-    printf("  " TERM_BOLD "/tasks help" TERM_RESET "         Show this help\n\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Task Commands" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/tasks" TERM_RESET "              List all tasks\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/tasks ready" TERM_RESET "        Show unblocked pending tasks\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/tasks show <id>" TERM_RESET "    Show task details (prefix match)\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/tasks help" TERM_RESET "         Show this help\n\n");
 }
 
 int process_task_command(const char *args, AgentSession *session) {
@@ -202,12 +213,12 @@ int process_task_command(const char *args, AgentSession *session) {
         const char *id = args + 5;
         while (*id == ' ') id++;
         if (*id == '\0') {
-            printf("  Usage: /tasks show <id>\n");
+            ui_printf(UI_OUT, "  Usage: /tasks show <id>\n");
             return 0;
         }
         return cmd_tasks_show(id, session);
     }
-    printf("  Unknown subcommand: %s\n", args);
+    ui_printf(UI_OUT, "  Unknown subcommand: %s\n", args);
     print_task_help();
     return 0;
 }

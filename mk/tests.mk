@@ -29,18 +29,80 @@ TEST_$(1)_TARGET := $$(TESTDIR)/test_$(1)
 ALL_TEST_TARGETS += $$(TEST_$(1)_TARGET)
 endef
 
+# Template for a C++ test linked with cosmoc++ (no libagent)
+# $(1) = test name
+# $(2) = test file path (relative to TESTDIR, no .cpp)
+# $(3) = extra objects (tui modules under test)
+define def_test_cxx
+TEST_$(1)_OBJECTS := $$(TESTDIR)/$(2).o $(3) $$(UNITY:.c=.o)
+TEST_$(1)_TARGET := $$(TESTDIR)/test_$(1)
+ALL_TEST_TARGETS += $$(TEST_$(1)_TARGET)
+$$(TEST_$(1)_TARGET): $$(TEST_$(1)_OBJECTS)
+	$$(CXX) -o $$@ $$(TEST_$(1)_OBJECTS) -lpthread
+endef
+
+# =============================================================================
+# TUI FRAMEWORK TESTS (C++20)
+# =============================================================================
+
+TUI_TEXT_OBJECTS := $(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o $(LIBDIR)/ui/tui/text/text.o $(LIBDIR)/ui/tui/text/text_c.o $(LIBDIR)/ui/tui/text/ansi.o
+TUI_STYLE_OBJECTS := $(LIBDIR)/ui/tui/style/style.o $(LIBDIR)/ui/tui/style/theme.o
+TUI_RENDER_OBJECTS := $(LIBDIR)/ui/tui/term/tty_backend.o $(LIBDIR)/ui/tui/render/cell_buffer.o $(LIBDIR)/ui/tui/render/writer.o $(LIBDIR)/ui/tui/render/differ.o $(LIBDIR)/ui/tui/render/inline_renderer.o $(LIBDIR)/ui/tui/render/fullscreen_renderer.o
+TUI_CORE_OBJECTS := $(LIBDIR)/ui/tui/core/element.o $(LIBDIR)/ui/tui/core/scheduler.o $(LIBDIR)/ui/tui/core/reconciler.o $(LIBDIR)/ui/tui/layout/flex.o $(LIBDIR)/ui/tui/core/root.o $(LIBDIR)/ui/tui/render/painter.o $(LIBDIR)/ui/tui/testing.o \
+    $(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/input/focus.o $(LIBDIR)/ui/tui/input/keymap.o
+TUI_COMPONENT_OBJECTS := $(LIBDIR)/ui/tui/components/basic.o $(LIBDIR)/ui/tui/components/history.o $(LIBDIR)/ui/tui/components/line_editor.o $(LIBDIR)/ui/tui/components/text_input.o $(LIBDIR)/ui/tui/components/scroll_view.o $(LIBDIR)/ui/tui/components/select_list.o $(LIBDIR)/ui/tui/components/confirm.o $(LIBDIR)/ui/tui/components/table.o $(LIBDIR)/ui/tui/components/highlight.o $(LIBDIR)/ui/tui/components/code_block.o $(LIBDIR)/ui/tui/components/markdown_parse.o $(LIBDIR)/ui/tui/components/markdown.o $(HISTORY_LIB)
+TUI_APP_OBJECTS := $(LIBDIR)/ui/tui/app/reducer.o $(LIBDIR)/ui/tui/app/sinks.o $(LIBDIR)/ui/tui/app/view.o
+VT_SCREEN := $(TESTDIR)/ui/tui/vt_screen.o
+
+$(eval $(call def_test_cxx,utf8,ui/tui/test_utf8,$(LIBDIR)/ui/tui/text/utf8.o))
+$(eval $(call def_test_cxx,width,ui/tui/test_width,$(LIBDIR)/ui/tui/text/width.o))
+$(eval $(call def_test_cxx,cluster,ui/tui/test_cluster,$(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o))
+$(eval $(call def_test_cxx,text,ui/tui/test_text,$(TUI_TEXT_OBJECTS)))
+$(eval $(call def_test_cxx,style,ui/tui/test_style,$(LIBDIR)/ui/tui/style/style.o))
+$(eval $(call def_test_cxx,theme,ui/tui/test_theme,$(LIBDIR)/ui/tui/style/style.o $(LIBDIR)/ui/tui/style/theme.o))
+$(eval $(call def_test_cxx,theme_load,ui/tui/test_theme_load,$(LIBDIR)/ui/tui/app/config_bridge.o $(TUI_STYLE_OBJECTS) $(LIBDIR)/ui/tui/input/keymap.o $(LIBDIR)/ui/tui/input/decoder.o $(TUI_TEXT_OBJECTS) $(CJSON_LIB)))
+$(eval $(call def_test_cxx,ansi,ui/tui/test_ansi,$(TUI_TEXT_OBJECTS)))
+$(eval $(call def_test_cxx,vt_screen,ui/tui/test_vt_screen,$(VT_SCREEN) $(TUI_TEXT_OBJECTS)))
+$(eval $(call def_test_cxx,cell_buffer,ui/tui/test_cell_buffer,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,differ,ui/tui/test_differ,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,renderers,ui/tui/test_renderers,$(VT_SCREEN) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,flex,ui/tui/test_flex,$(LIBDIR)/ui/tui/layout/flex.o))
+$(eval $(call def_test_cxx,element,ui/tui/test_element,$(LIBDIR)/ui/tui/core/element.o))
+$(eval $(call def_test_cxx,reconciler,ui/tui/test_reconciler,$(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,paint,ui/tui/test_paint,$(VT_SCREEN) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,decoder,ui/tui/test_decoder,$(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/text/utf8.o))
+$(eval $(call def_test_cxx,focus,ui/tui/test_focus,$(VT_SCREEN) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,basic_components,ui/tui/test_basic_components,$(VT_SCREEN) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,history,ui/tui/test_history,$(LIBDIR)/ui/tui/components/history.o $(HISTORY_LIB)))
+$(eval $(call def_test_cxx,line_editor,ui/tui/test_line_editor,$(LIBDIR)/ui/tui/components/line_editor.o $(LIBDIR)/ui/tui/components/history.o $(LIBDIR)/ui/tui/input/keymap.o $(TUI_TEXT_OBJECTS) $(HISTORY_LIB)))
+$(eval $(call def_test_cxx,text_input,ui/tui/test_text_input,$(VT_SCREEN) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,scroll_view,ui/tui/test_scroll_view,$(VT_SCREEN) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,select_list,ui/tui/test_select_list,$(VT_SCREEN) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,confirm,ui/tui/test_confirm,$(VT_SCREEN) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,table,ui/tui/test_table,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,code_block,ui/tui/test_code_block,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,markdown_parse,ui/tui/test_markdown_parse,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,markdown_render,ui/tui/test_markdown_render,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,app_reducer,ui/tui/test_app_reducer,$(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,app_view,ui/tui/test_app_view,$(VT_SCREEN) $(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+
+# C callers of the text module (C test, C++ objects, so linked with cosmoc++)
+$(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))
+$(TEST_text_c_TARGET): $(TEST_text_c_OBJECTS)
+	$(CXX) -o $@ $(TEST_text_c_OBJECTS)
+
 # =============================================================================
 # MINIMAL TESTS (no external libraries)
 # =============================================================================
 
 $(eval $(call def_test,cli_flags,ralph/test_cli_flags,))
 $(eval $(call def_test,interrupt,ralph/test_interrupt,$(LIBDIR)/util/interrupt.c))
-$(eval $(call def_test,async_executor,ralph/test_async_executor,$(LIBDIR)/agent/async_executor.c $(LIBDIR)/util/interrupt.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(LIBDIR)/ipc/pipe_notifier.c $(TESTDIR)/stubs/ralph_stub.c))
+$(eval $(call def_test,async_executor,ralph/test_async_executor,$(LIBDIR)/agent/async_executor.c $(LIBDIR)/util/interrupt.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(LIBDIR)/ipc/pipe_notifier.c $(TESTDIR)/stubs/ralph_stub.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,message_queue,ralph/test_message_queue,$(LIBDIR)/agent/message_queue.c))
 $(eval $(call def_test,pipe_notifier,utils/test_pipe_notifier,$(LIBDIR)/ipc/pipe_notifier.c))
 $(eval $(call def_test,stdin_reader,utils/test_stdin_reader,$(LIBDIR)/util/stdin_reader.c))
 $(eval $(call def_test,agent_identity,ralph/test_agent_identity,$(LIBDIR)/ipc/agent_identity.c))
-$(eval $(call def_test,prompt,utils/test_prompt_loader,$(LIBDIR)/util/prompt_loader.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/config.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c))
+$(eval $(call def_test,prompt,utils/test_prompt_loader,$(LIBDIR)/util/prompt_loader.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/config.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,app_home,utils/test_app_home,$(LIBDIR)/util/app_home.c))
 $(eval $(call def_test,project_scope,utils/test_project_scope,$(LIBDIR)/util/project_scope.c))
 $(eval $(call def_test,executable_path,utils/test_executable_path,$(LIBDIR)/util/executable_path.c))
@@ -52,7 +114,7 @@ $(eval $(call def_test,ptrarray,test_ptrarray,))
 $(eval $(call def_test,tool_cache,tools/test_tool_cache,$(LIBDIR)/tools/tool_cache.c))
 $(eval $(call def_test,prompt_mode,agent/test_prompt_mode,$(LIBDIR)/agent/prompt_mode.c))
 $(eval $(call def_test,change_report,agent/test_change_report,$(LIBDIR)/agent/change_report.c $(LIBDIR)/util/process_spawn.c))
-$(eval $(call def_test,oauth_callback_server,auth/test_oauth_callback_server,$(LIBDIR)/auth/oauth_callback_server.c))
+$(eval $(call def_test,oauth_callback_server,auth/test_oauth_callback_server,$(LIBDIR)/auth/oauth_callback_server.c $(TESTDIR)/stubs/ui_stub.c))
 
 
 $(TEST_cli_flags_TARGET): $(TEST_cli_flags_OBJECTS) $(BUILDDIR)/.scaffold-linked
@@ -60,6 +122,9 @@ $(TEST_cli_flags_TARGET): $(TEST_cli_flags_OBJECTS) $(BUILDDIR)/.scaffold-linked
 
 $(TEST_interrupt_TARGET): $(TEST_interrupt_OBJECTS)
 	$(CC) -o $@ $(TEST_interrupt_OBJECTS)
+
+$(TEST_message_queue_TARGET): $(TEST_message_queue_OBJECTS)
+	$(CC) -o $@ $(TEST_message_queue_OBJECTS)
 
 $(TEST_async_executor_TARGET): $(TEST_async_executor_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_async_executor_OBJECTS) $(CJSON_LIB) -lpthread
@@ -134,10 +199,9 @@ $(TEST_plugin_updater_TARGET): $(TEST_plugin_updater_OBJECTS) $(CJSON_LIB)
 # CJSON TESTS
 # =============================================================================
 
-$(eval $(call def_test,config,utils/test_config,$(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c))
+$(eval $(call def_test,config,utils/test_config,$(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,debug_output,utils/test_debug_output,$(LIBDIR)/util/debug_output.c))
-$(eval $(call def_test,log,utils/test_log,$(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c))
-$(eval $(call def_test,spinner,utils/test_spinner,$(LIBDIR)/ui/terminal.c $(LIBDIR)/ui/terminal_width.c $(LIBDIR)/ui/spinner.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
+$(eval $(call def_test,log,utils/test_log,$(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,terminal,utils/test_terminal,$(LIBDIR)/ui/terminal.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
 $(eval $(call def_test_lib,slash_commands,ui/test_slash_commands,))
 
@@ -150,8 +214,6 @@ $(TEST_debug_output_TARGET): $(TEST_debug_output_OBJECTS) $(CJSON_LIB)
 $(TEST_log_TARGET): $(TEST_log_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_log_OBJECTS) $(CJSON_LIB) -lpthread
 
-$(TEST_spinner_TARGET): $(TEST_spinner_OBJECTS) $(CJSON_LIB)
-	$(CC) -o $@ $(TEST_spinner_OBJECTS) $(CJSON_LIB) -lpthread
 
 $(TEST_terminal_TARGET): $(TEST_terminal_OBJECTS)
 	$(CC) -o $@ $(TEST_terminal_OBJECTS)
@@ -169,7 +231,7 @@ $(TEST_pdf_extractor_TARGET): $(TEST_pdf_extractor_OBJECTS) $(PDFIO_LIB) $(ZLIB_
 # HTTP RETRY TEST
 # =============================================================================
 
-$(eval $(call def_test,http_retry,network/test_http_retry,$(LIBDIR)/network/api_error.c $(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c))
+$(eval $(call def_test,http_retry,network/test_http_retry,$(LIBDIR)/network/api_error.c $(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 
 $(TEST_http_retry_TARGET): $(TEST_http_retry_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS)
 	$(CC) -o $@ $(TEST_http_retry_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) -lm -lpthread
@@ -219,13 +281,13 @@ $(TEST_action_store_TARGET): $(TEST_action_store_OBJECTS) $(SQLITE_LIB) $(OSSP_U
 	$(CC) -o $@ $(TEST_action_store_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB) -lpthread -lm
 
 $(eval $(call def_test,oauth2_store,db/test_oauth2_store,\
-    $(LIBDIR)/db/oauth2_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/app_home.c))
+    $(LIBDIR)/db/oauth2_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/app_home.c $(TESTDIR)/stubs/ui_stub.c))
 
 $(TEST_oauth2_store_TARGET): $(TEST_oauth2_store_OBJECTS) $(SQLITE_LIB) $(LIBS_MBEDTLS)
 	$(CC) -o $@ $(TEST_oauth2_store_OBJECTS) $(SQLITE_LIB) $(LIBS_MBEDTLS) -lpthread -lm
 
 $(eval $(call def_test,oauth2_refresh_rotate,db/test_oauth2_refresh_rotate,\
-    $(LIBDIR)/db/oauth2_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/app_home.c))
+    $(LIBDIR)/db/oauth2_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/app_home.c $(TESTDIR)/stubs/ui_stub.c))
 
 $(TEST_oauth2_refresh_rotate_TARGET): $(TEST_oauth2_refresh_rotate_OBJECTS) $(SQLITE_LIB) $(LIBS_MBEDTLS)
 	$(CC) -o $@ $(TEST_oauth2_refresh_rotate_OBJECTS) $(SQLITE_LIB) $(LIBS_MBEDTLS) -lpthread -lm
@@ -241,7 +303,7 @@ $(eval $(call def_test,jwt_decode,auth/test_jwt_decode,$(LIBDIR)/auth/jwt_decode
 $(TEST_jwt_decode_TARGET): $(TEST_jwt_decode_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS)
 	$(CC) -o $@ $(TEST_jwt_decode_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) -lm
 
-$(eval $(call def_test,orchestrator,orchestrator/test_orchestrator,$(LIBDIR)/orchestrator/orchestrator.c $(LIBDIR)/db/goal_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/uuid_utils.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/executable_path.c $(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/project_scope.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c))
+$(eval $(call def_test,orchestrator,orchestrator/test_orchestrator,$(LIBDIR)/orchestrator/orchestrator.c $(LIBDIR)/db/goal_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/uuid_utils.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/executable_path.c $(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/project_scope.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 
 $(TEST_orchestrator_TARGET): $(TEST_orchestrator_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_orchestrator_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB) -lpthread -lm
@@ -321,6 +383,7 @@ $(eval $(call def_test_lib,document_store,db/test_document_store,))
 $(eval $(call def_test_lib,http,network/test_http_client,))
 $(eval $(call def_test_lib,ralph,ralph/test_ralph,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,iterative_loop_empty,ralph/test_iterative_loop_empty,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_cancel,ralph/test_iterative_loop_cancel,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,message_dispatcher,ralph/test_message_dispatcher,))
 $(eval $(call def_test_lib,message_processor,ralph/test_message_processor,))
 $(eval $(call def_test_lib,recap,ralph/test_recap,$(TESTDIR)/mock_api_server.c))
@@ -350,6 +413,8 @@ $(eval $(call def_test,plugin_protocol,plugin/test_plugin_protocol,$(LIBDIR)/plu
 $(eval $(call def_test_lib,plugin_manager,plugin/test_plugin_manager,))
 $(eval $(call def_test_lib,hook_dispatcher,plugin/test_hook_dispatcher,))
 $(eval $(call def_test_lib,plugin_integration,plugin/test_plugin_integration,))
+$(eval $(call def_test_lib,ui_sinks,ui/test_ui_sinks,))
+$(eval $(call def_test_lib,ui_capture,ui/test_ui_capture,))
 
 $(TEST_plugin_protocol_TARGET): $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
@@ -360,10 +425,10 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client subagent_tool \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands \
-    iterative_loop_empty \
+    iterative_loop_empty iterative_loop_cancel \
     slash_commands task_commands agent_commands goal_commands mode_tool mode_commands status_line \
     context_mode_injection repo_context image_attachment goap_tools orchestrator_tool goap_lifecycle \
-    goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait
+    goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
@@ -376,10 +441,6 @@ $(TEST_http_TARGET): $(TEST_http_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
 # ralph test needs LDFLAGS and mock_api_server
 $(TEST_ralph_TARGET): $(TEST_ralph_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
 	$(CXX) $(LDFLAGS) -o $@ $(TEST_ralph_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
-
-# recap test calls repl_show_greeting which pulls in readline
-$(TEST_recap_TARGET): $(TEST_recap_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
-	$(CXX) $(LDFLAGS) -o $@ $(TEST_recap_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
 
 # =============================================================================
 # PYTHON TESTS (need stdlib embedding)
@@ -449,7 +510,10 @@ test: all
 # Build tests without running them (for when you need to rebuild tests only)
 build-tests: $(ALL_TEST_TARGETS)
 
-check: test
+check: test check-no-stdio
+
+check-no-stdio:
+	@CC="$(CC)" ./scripts/check_no_stdio.sh $(CFLAGS) $(NO_STDIO)
 
 # =============================================================================
 # VALGRIND
@@ -476,3 +540,10 @@ check-valgrind: $(ALL_TEST_TARGETS)
 	@echo "Valgrind tests completed"
 
 .PHONY: test check check-valgrind build-tests
+
+# Interactive REPL driven over a pty (C++: reads the screen through VtScreen)
+TEST_repl_tty_OBJECTS := $(TESTDIR)/ui/test_repl_tty.o $(TESTDIR)/ui/repl_tty_child.o $(VT_SCREEN) $(TESTDIR)/mock_api_server.o $(UNITY:.c=.o)
+TEST_repl_tty_TARGET := $(TESTDIR)/test_repl_tty
+ALL_TEST_TARGETS += $(TEST_repl_tty_TARGET)
+$(TEST_repl_tty_TARGET): $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
+	$(CXX) $(LDFLAGS) -o $@ $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread

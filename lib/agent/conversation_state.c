@@ -1,6 +1,7 @@
 #include "conversation_state.h"
 #include "../session/conversation_tracker.h"
 #include "../llm/model_capabilities.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +34,7 @@ int conversation_append_assistant(AgentSession* session,
                 &session->session_data.conversation, "assistant", formatted);
             free(formatted);
             if (rc != 0) {
-                fprintf(stderr, "Warning: Failed to save assistant response with tool calls to conversation history\n");
+                ui_printf(UI_ERR, "Warning: Failed to save assistant response with tool calls to conversation history\n");
                 return -1;
             }
             return 0;
@@ -49,7 +50,7 @@ int conversation_append_assistant(AgentSession* session,
                     sizeof(summary) - strlen(summary) - 1);
         }
         if (append_conversation_message(&session->session_data.conversation, "assistant", summary) != 0) {
-            fprintf(stderr, "Warning: Failed to save assistant response to conversation history\n");
+            ui_printf(UI_ERR, "Warning: Failed to save assistant response to conversation history\n");
             return -1;
         }
         return 0;
@@ -57,7 +58,7 @@ int conversation_append_assistant(AgentSession* session,
 
     if (content != NULL) {
         if (append_conversation_message(&session->session_data.conversation, "assistant", content) != 0) {
-            fprintf(stderr, "Warning: Failed to save assistant response to conversation history\n");
+            ui_printf(UI_ERR, "Warning: Failed to save assistant response to conversation history\n");
             return -1;
         }
     }
@@ -95,7 +96,7 @@ int conversation_append_tool_results(AgentSession* session,
         if (append_tool_message(&session->session_data.conversation,
                                results[i].result, source_calls[ci].id,
                                source_calls[ci].name) != 0) {
-            fprintf(stderr, "Warning: Failed to save tool result to conversation history\n");
+            ui_printf(UI_ERR, "Warning: Failed to save tool result to conversation history\n");
         }
     }
     return 0;

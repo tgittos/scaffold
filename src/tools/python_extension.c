@@ -9,11 +9,12 @@
 #include "lib/tools/tool_extension.h"
 #include "python_tool.h"
 #include "python_tool_files.h"
+#include "ui/tui/app/ui.h"
 #include <stdio.h>
 
 static int python_extension_init(void) {
     if (python_interpreter_init() != 0) {
-        fprintf(stderr, "Warning: Failed to initialize Python interpreter\n");
+        ui_printf(UI_ERR, "Warning: Failed to initialize Python interpreter\n");
         return -1;
     }
     return 0;
@@ -25,12 +26,12 @@ static int python_extension_register_tools(ToolRegistry *registry) {
     }
 
     if (register_python_tool(registry) != 0) {
-        fprintf(stderr, "Warning: Failed to register Python tool\n");
+        ui_printf(UI_ERR, "Warning: Failed to register Python tool\n");
         return -1;
     }
 
     if (python_register_tool_schemas(registry) != 0) {
-        fprintf(stderr, "Warning: Failed to register Python file tools\n");
+        ui_printf(UI_ERR, "Warning: Failed to register Python file tools\n");
         /* Non-fatal: core Python tool still works */
     }
 

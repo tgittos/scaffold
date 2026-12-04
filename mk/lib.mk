@@ -196,7 +196,22 @@ LIB_C_SOURCES := $(LIB_IPC_SOURCES) $(LIB_UI_SOURCES) $(LIB_TOOLS_SOURCES) \
     $(LIB_NETWORK_SOURCES) $(LIB_MCP_SOURCES) $(LIB_PLUGIN_SOURCES) \
     $(LIB_UPDATER_SOURCES) $(LIB_ORCHESTRATOR_SOURCES) $(LIB_AUTH_SOURCES)
 
-LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES)
+LIB_TUI_SOURCES := $(LIBDIR)/ui/tui/text/utf8.cpp $(LIBDIR)/ui/tui/text/width.cpp $(LIBDIR)/ui/tui/text/cluster.cpp $(LIBDIR)/ui/tui/text/text.cpp $(LIBDIR)/ui/tui/text/text_c.cpp $(LIBDIR)/ui/tui/text/ansi.cpp \
+    $(LIBDIR)/ui/tui/style/style.cpp $(LIBDIR)/ui/tui/style/theme.cpp \
+    $(LIBDIR)/ui/tui/term/tty_backend.cpp \
+    $(LIBDIR)/ui/tui/render/cell_buffer.cpp $(LIBDIR)/ui/tui/render/writer.cpp $(LIBDIR)/ui/tui/render/differ.cpp \
+    $(LIBDIR)/ui/tui/render/inline_renderer.cpp $(LIBDIR)/ui/tui/render/fullscreen_renderer.cpp \
+    $(LIBDIR)/ui/tui/layout/flex.cpp \
+    $(LIBDIR)/ui/tui/core/element.cpp $(LIBDIR)/ui/tui/core/scheduler.cpp $(LIBDIR)/ui/tui/core/reconciler.cpp \
+    $(LIBDIR)/ui/tui/core/root.cpp $(LIBDIR)/ui/tui/render/painter.cpp $(LIBDIR)/ui/tui/testing.cpp \
+    $(LIBDIR)/ui/tui/input/decoder.cpp $(LIBDIR)/ui/tui/term/raw_mode.cpp \
+    $(LIBDIR)/ui/tui/input/focus.cpp $(LIBDIR)/ui/tui/input/keymap.cpp \
+    $(LIBDIR)/ui/tui/components/basic.cpp \
+    $(LIBDIR)/ui/tui/components/history.cpp $(LIBDIR)/ui/tui/components/line_editor.cpp $(LIBDIR)/ui/tui/components/text_input.cpp $(LIBDIR)/ui/tui/components/scroll_view.cpp $(LIBDIR)/ui/tui/components/select_list.cpp $(LIBDIR)/ui/tui/components/confirm.cpp $(LIBDIR)/ui/tui/components/table.cpp $(LIBDIR)/ui/tui/components/highlight.cpp $(LIBDIR)/ui/tui/components/code_block.cpp $(LIBDIR)/ui/tui/components/markdown_parse.cpp $(LIBDIR)/ui/tui/components/markdown.cpp \
+    $(LIBDIR)/ui/tui/app/reducer.cpp $(LIBDIR)/ui/tui/app/ui.cpp $(LIBDIR)/ui/tui/app/sinks.cpp $(LIBDIR)/ui/tui/app/view.cpp \
+    $(LIBDIR)/ui/tui/app/capture.cpp $(LIBDIR)/ui/tui/app/config_bridge.cpp
+
+LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES) $(LIB_TUI_SOURCES)
 
 LIB_SOURCES := $(LIB_C_SOURCES) $(LIB_CPP_SOURCES)
 LIB_OBJECTS := $(LIB_C_SOURCES:.c=.o) $(LIB_CPP_SOURCES:.cpp=.o)
@@ -207,13 +222,25 @@ LIB_OBJECTS := $(LIB_C_SOURCES:.c=.o) $(LIB_CPP_SOURCES:.cpp=.o)
 # Library include path (for src/ to use lib/)
 LIB_INCLUDES := -I$(LIBDIR)
 
+# C sources may not write to the terminal directly (lib/ui/no_stdio.h).
+# json_output.c owns the JSONL stream on stdout; the Python headers declare
+# format(printf) attributes.
+NO_STDIO := -include $(LIBDIR)/ui/no_stdio.h
+$(LIBDIR)/ui/json_output.o \
+$(SRCDIR)/tools/python_tool.o $(SRCDIR)/tools/python_tool_files.o \
+$(SRCDIR)/tools/http_python.o $(SRCDIR)/tools/sys_python.o: NO_STDIO :=
+
 # Compile library C files
 $(LIBDIR)/%.o: $(LIBDIR)/%.c | $(COMPILE_DEPS)
-	$(CC) $(CFLAGS) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
+	$(CC) $(CFLAGS) $(NO_STDIO) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
 
 # Compile library C++ files
 $(LIBDIR)/%.o: $(LIBDIR)/%.cpp | $(COMPILE_DEPS)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
+
+# Compile the tui framework (C++20); the shorter stem wins over the rule above
+$(LIBDIR)/ui/tui/%.o: $(LIBDIR)/ui/tui/%.cpp | $(COMPILE_DEPS)
+	$(CXX) $(CXXFLAGS_TUI) $(INCLUDES) $(LIB_INCLUDES) -c $< -o $@
 
 # Thin archive (lib/ objects only) — intermediate for fat archive
 LIBAGENT_THIN := $(BUILDDIR)/libagent-thin.a

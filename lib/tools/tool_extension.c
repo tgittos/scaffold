@@ -5,6 +5,7 @@
  */
 
 #include "tool_extension.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,7 @@ int tool_extension_register(const ToolExtension *extension) {
     }
 
     if (g_extension_count >= MAX_EXTENSIONS) {
-        fprintf(stderr, "Warning: Maximum tool extensions (%d) reached, cannot register '%s'\n",
+        ui_printf(UI_ERR, "Warning: Maximum tool extensions (%d) reached, cannot register '%s'\n",
                 MAX_EXTENSIONS, extension->name ? extension->name : "unknown");
         return -1;
     }
@@ -53,7 +54,7 @@ int tool_extension_init_all(ToolRegistry *registry) {
 
         if (ext->init != NULL) {
             if (ext->init() != 0) {
-                fprintf(stderr, "Warning: Failed to initialize extension '%s'\n",
+                ui_printf(UI_ERR, "Warning: Failed to initialize extension '%s'\n",
                         ext->name ? ext->name : "unknown");
                 any_failed = 1;
                 continue;
@@ -62,7 +63,7 @@ int tool_extension_init_all(ToolRegistry *registry) {
 
         if (ext->register_tools != NULL) {
             if (ext->register_tools(registry) != 0) {
-                fprintf(stderr, "Warning: Failed to register tools for extension '%s'\n",
+                ui_printf(UI_ERR, "Warning: Failed to register tools for extension '%s'\n",
                         ext->name ? ext->name : "unknown");
                 any_failed = 1;
             }

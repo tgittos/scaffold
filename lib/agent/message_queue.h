@@ -54,4 +54,8 @@ char* message_queue_pop(message_queue_t* queue);
  */
 size_t message_queue_count(const message_queue_t* queue);
 
+/* Points out[0..n) at the queued messages, oldest first, n <= max; the
+ * pointers are valid until the queue next changes. Returns n. */
+size_t message_queue_peek_all(const message_queue_t* queue, const char** out, size_t max);
+
 #endif /* LIB_AGENT_MESSAGE_QUEUE_H */

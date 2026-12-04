@@ -1,0 +1,392 @@
+/* The interactive REPL on a real pty: a child process runs repl_run_session()
+ * with the pty slave as its terminal; the test types into the master and
+ * reads the screen back through VtScreen. */
+#include "unity.h"
+#include "ui/tui/vt_screen.hpp"
+
+extern "C" {
+#include "mock_api_server.h"
+int repl_tty_child_main(void);
+}
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstring>
+#include <poll.h>
+#include <pty.h>
+#include <string>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+using tui::test::VtScreen;
+
+
+namespace {
+
+std::string sse_text(const std::string& text) {
+    return "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+           "{\"role\":\"assistant\",\"content\":\"" + text + "\"},\"finish_reason\":null}]}\n\n"
+           "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+           "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+           "data: [DONE]\n\n";
+}
+
+const char* kToolCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"vector_db\",\"arguments\":\"{\\\"operation\\\":\\\"list_indices\\\"}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
+/* Replies with `reply` after `delay_ms`; with `tool_first`, the first request
+ * gets a tool call and only the follow-up round is delayed. */
+struct Script {
+    std::string reply = "Hello there";
+    int delay_ms = 0;
+    bool tool_first = false;
+    std::atomic<int> calls{0};
+};
+
+char* respond(const char*, void* data) {
+    Script* s = static_cast<Script*>(data);
+    const int n = s->calls++;
+    if (s->tool_first && n == 0) return strdup(kToolCall);
+    std::this_thread::sleep_for(std::chrono::milliseconds(s->delay_ms));
+    return strdup(sse_text(s->reply).c_str());
+}
+
+struct Tty {
+    pid_t pid = -1;
+    int master = -1;
+    VtScreen vt{80, 24};
+    MockAPIServer server{};
+    MockAPIResponse response{};
+
+    explicit Tty(Script& script, const char* child_env = nullptr) {
+        response.endpoint = "/v1/chat/completions";
+        response.method = "POST";
+        response.response_code = 200;
+        response.callback = respond;
+        response.callback_data = &script;
+        server.port = MOCK_SERVER_DEFAULT_PORT;
+        server.responses = &response;
+        server.response_count = 1;
+        TEST_ASSERT_EQUAL(0, mock_api_server_start(&server));
+        TEST_ASSERT_EQUAL(0, mock_api_server_wait_ready(&server, 1000));
+
+        winsize ws{24, 80, 0, 0};
+        int slave = -1;
+        TEST_ASSERT_EQUAL(0, openpty(&master, &slave, nullptr, nullptr, &ws));
+        pid = fork();
+        if (pid == 0) {
+            close(master);
+            setsid();
+            ioctl(slave, TIOCSCTTY, 0);
+            dup2(slave, STDIN_FILENO);
+            dup2(slave, STDOUT_FILENO);
+            dup2(slave, STDERR_FILENO);
+            close(slave);
+            setenv("TERM", "xterm-256color", 1);
+            if (child_env) setenv(child_env, "1", 1);
+            setenv("API_URL", "http://127.0.0.1:8888/v1/chat/completions", 1);
+            setenv("MODEL", "test-model", 1);
+            _exit(repl_tty_child_main());
+        }
+        close(slave);
+    }
+
+    ~Tty() {
+        if (pid > 0) {
+            kill(-pid, SIGKILL);  /* the child is a session leader: take its children too */
+            waitpid(pid, nullptr, 0);
+        }
+        if (master >= 0) close(master);
+        mock_api_server_stop(&server);
+    }
+
+    void pump(int ms) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        char buf[4096];
+        while (std::chrono::steady_clock::now() < end) {
+            pollfd p{master, POLLIN, 0};
+            if (poll(&p, 1, 20) > 0) {
+                const ssize_t n = read(master, buf, sizeof(buf));
+                if (n > 0) vt.feed(std::string_view(buf, static_cast<size_t>(n)));
+            }
+        }
+    }
+
+    std::string screen() const {
+        std::string out;
+        for (int y = 0; y < 24; y++) out += vt.row(y) + "\n";
+        return out;
+    }
+
+    bool wait_for(const std::string& needle, int timeout_ms = 5000) {
+        for (int waited = 0; waited < timeout_ms; waited += 50) {
+            pump(50);
+            if (screen().find(needle) != std::string::npos) return true;
+        }
+        return false;
+    }
+
+    void type(const std::string& s) { TEST_ASSERT_EQUAL((ssize_t)s.size(), write(master, s.data(), s.size())); }
+
+    std::string prompt_row() const {
+        for (int y = 23; y >= 0; y--) {
+            if (vt.row(y).rfind(">", 0) == 0) return vt.row(y);
+        }
+        return "";
+    }
+
+    int last_row() const {
+        for (int y = 23; y >= 0; y--) {
+            if (!vt.row(y).empty()) return y;
+        }
+        return -1;
+    }
+
+    /* The prompt is the last row and the footer sits right above it. */
+    void assert_prompt_and_footer_at_bottom() {
+        const int y = last_row();
+        TEST_ASSERT_TRUE_MESSAGE(y >= 1, screen().c_str());
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(">", vt.row(y).c_str(), screen().c_str());
+        TEST_ASSERT_TRUE_MESSAGE(vt.row(y - 1).find("test-model") != std::string::npos, screen().c_str());
+    }
+
+    int count(const std::string& needle) const {
+        int n = 0;
+        std::string all;
+        for (const std::string& l : vt.scrollback()) all += l + "\n";
+        all += screen();
+        for (size_t at = all.find(needle); at != std::string::npos; at = all.find(needle, at + 1)) n++;
+        return n;
+    }
+};
+
+/* Unity fails by longjmp, past destructors, so the child, the mock server
+ * and the script they share are owned here and torn down in tearDown(). */
+Tty* g_tty = nullptr;
+Script* g_script = nullptr;
+
+Tty& open_tty(int delay_ms = 0, bool tool_first = false, const char* reply = "Hello there",
+              const char* child_env = nullptr) {
+    g_script = new Script;
+    g_script->delay_ms = delay_ms;
+    g_script->tool_first = tool_first;
+    g_script->reply = reply;
+    g_tty = new Tty(*g_script, child_env);
+    return *g_tty;
+}
+
+}  // namespace
+
+extern "C" void setUp(void) {}
+extern "C" void tearDown(void) {
+    delete g_tty;
+    g_tty = nullptr;
+    delete g_script;
+    g_script = nullptr;
+}
+
+static void test_typing_during_reply_survives(void) {
+    Tty& t = open_tty(800);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    t.pump(200);
+    t.type("hel");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("> hel", t.prompt_row().c_str(), t.screen().c_str());
+}
+
+static void test_footer_after_recap(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    TEST_ASSERT_TRUE(t.wait_for("Hello there"));
+    t.type("/recap\r");
+    for (int i = 0; i < 60 && t.count("Hello there") < 2; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_MESSAGE(2, t.count("Hello there"), t.screen().c_str());
+    t.pump(200);
+    t.assert_prompt_and_footer_at_bottom();
+}
+
+static void test_cancel_mid_follow_up_round(void) {
+    Tty& t = open_tty(2000, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("vector_db"), t.screen().c_str());
+    t.type("\x03");
+    t.pump(1500);
+    TEST_ASSERT_EQUAL_MESSAGE(1, t.count("Cancelled"), t.screen().c_str());
+}
+
+static void test_tool_then_reply(void) {
+    Tty& t = open_tty(500, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 6000), t.screen().c_str());
+}
+
+static void test_slash_command_output_above_prompt(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/help\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Available Commands"), t.screen().c_str());
+    t.pump(300);
+    t.assert_prompt_and_footer_at_bottom();
+}
+
+/* A bare /mode opens a list in place of the prompt; picking switches mode
+ * and brings the prompt back. */
+static void test_mode_choice(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/mode\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(active)"), t.screen().c_str());
+    t.type("\x1b[B\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Switched to plan"), t.screen().c_str());
+    t.pump(300);
+    t.assert_prompt_and_footer_at_bottom();
+}
+
+/* The list opens on the active mode, and Esc or Ctrl-C closes it and gives
+ * the prompt back. */
+static void test_mode_choice_keeps_and_closes(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/mode\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(active)"), t.screen().c_str());
+    t.type("\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Switched to default"), t.screen().c_str());
+    t.type("/mode\r");
+    TEST_ASSERT_TRUE(t.wait_for("(active)"));
+    t.type("\x1b");
+    t.pump(600);
+    t.type("hello");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> hello"), t.screen().c_str());
+    t.type("\x15/mode\r");
+    t.pump(300);
+    t.type("\x03");
+    t.pump(300);
+    t.type("again");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> again"), t.screen().c_str());
+}
+
+static void test_cancel_recap(void) {
+    Tty& t = open_tty(800);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    TEST_ASSERT_TRUE(t.wait_for("Hello there"));
+    t.pump(200);
+    t.type("/recap\r");
+    t.pump(400);
+    t.type("\x03");
+    t.pump(1500);
+    TEST_ASSERT_EQUAL_MESSAGE(1, t.count("Cancelled"), t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom();
+}
+
+static void test_recap_queued_during_turn(void) {
+    Tty& t = open_tty(800);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    t.pump(200);
+    t.type("/recap\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(queued) /recap"), t.screen().c_str());
+}
+
+static void test_one_shot_leaves_terminal_cooked(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_ONESHOT");
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(t.pid, &status, WNOHANG) == 0; i++) t.pump(30);
+    t.pid = -1;
+    TEST_ASSERT_TRUE(WIFEXITED(status));
+    TEST_ASSERT_EQUAL_MESSAGE(0, WEXITSTATUS(status), "stdin left in raw mode");
+}
+
+static void test_hangup_ends_repl(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_IGNORE_HUP");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    close(t.master);
+    t.master = -1;
+    int status = -1;
+    pid_t done = 0;
+    for (int i = 0; i < 60 && (done = waitpid(t.pid, &status, WNOHANG)) == 0; i++) usleep(50000);
+    TEST_ASSERT_EQUAL_MESSAGE(t.pid, done, "REPL kept running after its terminal hung up");
+    t.pid = -1;
+}
+
+static void test_idle_ctrl_c_clears_input(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    for (int i = 0; i < 2; i++) {
+        t.type("abc");
+        TEST_ASSERT_TRUE(t.wait_for("> abc"));
+        t.type("\x03");
+        t.pump(300);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(">", t.prompt_row().c_str(), t.screen().c_str());
+    }
+    TEST_ASSERT_EQUAL(0, g_script->calls.load());
+}
+
+static void test_resize_mid_stream(void) {
+    std::string reply;
+    for (int i = 1; i <= 30; i++) reply += "line " + std::to_string(i) + "\\n\\n";
+    Tty& t = open_tty(600, false, reply.c_str());
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("first\r");
+    TEST_ASSERT_TRUE(t.wait_for("line 30"));
+    t.pump(200);
+    TEST_ASSERT_TRUE_MESSAGE(!t.vt.scrollback().empty(), t.screen().c_str());
+    const std::vector<std::string> before = t.vt.scrollback();
+    t.type("second\r");
+    t.pump(200);
+    winsize ws{24, 60, 0, 0};
+    ioctl(t.master, TIOCSWINSZ, &ws);
+    t.vt.resize(60, 24);
+    t.pump(1500);
+    for (int y = 0; y < 24; y++) TEST_ASSERT_TRUE_MESSAGE(t.vt.row(y).size() <= 60 * 4, t.vt.row(y).c_str());
+    for (int y = 0; y < 24; y++) {
+        int cells = 0;
+        for (unsigned char c : t.vt.row(y)) cells += (c & 0xC0) != 0x80;
+        TEST_ASSERT_TRUE_MESSAGE(cells <= 60, t.vt.row(y).c_str());
+    }
+    for (size_t i = 0; i < before.size(); i++) TEST_ASSERT_EQUAL_STRING(before[i].c_str(), t.vt.scrollback()[i].c_str());
+    /* The footer is repainted at the new width: its right side ends at 60. */
+    const int y = t.last_row();
+    const std::string footer = t.vt.row(y - 1);
+    int cells = 0;
+    for (unsigned char c : footer) cells += (c & 0xC0) != 0x80;
+    TEST_ASSERT_TRUE_MESSAGE(footer.find("test-model") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(60, cells, footer.c_str());
+}
+
+int main(void) {
+    /* The mock server writes replies to clients the tests kill. */
+    signal(SIGPIPE, SIG_IGN);
+    /* Handing the pty to the child as its controlling terminal can hang up
+     * this process. */
+    signal(SIGHUP, SIG_IGN);
+    UNITY_BEGIN();
+    RUN_TEST(test_typing_during_reply_survives);
+    RUN_TEST(test_footer_after_recap);
+    RUN_TEST(test_tool_then_reply);
+    RUN_TEST(test_cancel_mid_follow_up_round);
+    RUN_TEST(test_slash_command_output_above_prompt);
+    RUN_TEST(test_mode_choice);
+    RUN_TEST(test_mode_choice_keeps_and_closes);
+    RUN_TEST(test_cancel_recap);
+    RUN_TEST(test_recap_queued_during_turn);
+    RUN_TEST(test_one_shot_leaves_terminal_cooked);
+    RUN_TEST(test_hangup_ends_repl);
+    RUN_TEST(test_idle_ctrl_c_clears_input);
+    RUN_TEST(test_resize_mid_stream);
+    return UNITY_END();
+}

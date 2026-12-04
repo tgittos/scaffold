@@ -1,6 +1,8 @@
 #include "status_line.h"
 #include "output_formatter.h"
+#include "tui/app/ui.h"
 #include "terminal_width.h"
+#include "tui/text/text_c.h"
 #include "../agent/prompt_mode.h"
 #include "../util/ansi_codes.h"
 #include <stdio.h>
@@ -35,7 +37,6 @@ typedef struct {
     int session_prompt_tokens;
     int session_completion_tokens;
     int last_response_tokens;
-    bool busy_rendered;
 
     int current_mode;
 
@@ -47,20 +48,17 @@ static StatusLineState g_status = {0};
 
 /* Main-thread-only flag — render_info() and clear_rendered() are
  * only called from the REPL main thread. */
-static bool g_info_rendered = false;
 
 void status_line_init(void) {
     memset(&g_status, 0, sizeof(g_status));
     pthread_mutex_init(&g_status.mutex, NULL);
     g_status.initialized = true;
-    g_info_rendered = false;
 }
 
 void status_line_cleanup(void) {
     if (!g_status.initialized) return;
     pthread_mutex_destroy(&g_status.mutex);
     g_status.initialized = false;
-    g_info_rendered = false;
 }
 
 void status_line_update_agents(int count, const StatusAgentInfo *agents) {
@@ -86,6 +84,15 @@ void status_line_update_agents(int count, const StatusAgentInfo *agents) {
     }
     g_status.active_agent_count = n;
 
+    const char *tasks[STATUS_MAX_AGENTS];
+    int elapsed[STATUS_MAX_AGENTS];
+    const time_t now = time(NULL);
+    for (int i = 0; i < n; i++) {
+        tasks[i] = g_status.agents[i].task;
+        elapsed[i] = (int)(now - g_status.agents[i].start_time);
+    }
+    ui_status_agents(n, tasks, elapsed);
+
     pthread_mutex_unlock(&g_status.mutex);
 }
 
@@ -99,16 +106,7 @@ void status_line_set_busy(const char *label) {
         g_status.activity_label[0] = '\0';
     }
     g_status.activity_start_time = time(NULL);
-    bool should_render = !get_json_output_mode() && isatty(STDOUT_FILENO);
-    if (should_render) {
-        g_status.busy_rendered = true;
-    }
     pthread_mutex_unlock(&g_status.mutex);
-
-    if (should_render) {
-        fprintf(stdout, TERM_CYAN TERM_SYM_ACTIVE TERM_RESET " ");
-        fflush(stdout);
-    }
 }
 
 void status_line_set_idle(void) {
@@ -116,14 +114,7 @@ void status_line_set_idle(void) {
     pthread_mutex_lock(&g_status.mutex);
     g_status.system_busy = false;
     g_status.activity_label[0] = '\0';
-    bool was_rendered = g_status.busy_rendered;
-    g_status.busy_rendered = false;
     pthread_mutex_unlock(&g_status.mutex);
-
-    if (was_rendered) {
-        fprintf(stdout, TERM_CLEAR_LINE);
-        fflush(stdout);
-    }
 }
 
 bool status_line_is_busy(void) {
@@ -139,6 +130,7 @@ void status_line_update_tokens(int prompt_tokens, int completion_tokens) {
     pthread_mutex_lock(&g_status.mutex);
     if (prompt_tokens > 0) g_status.session_prompt_tokens = prompt_tokens;
     if (completion_tokens > 0) g_status.session_completion_tokens += completion_tokens;
+    ui_status_tokens(g_status.session_prompt_tokens, g_status.session_completion_tokens);
     pthread_mutex_unlock(&g_status.mutex);
 }
 
@@ -146,6 +138,7 @@ void status_line_set_last_response_tokens(int tokens) {
     if (!g_status.initialized) return;
     pthread_mutex_lock(&g_status.mutex);
     g_status.last_response_tokens = tokens;
+    ui_status_last_response(tokens);
     pthread_mutex_unlock(&g_status.mutex);
 }
 
@@ -154,6 +147,7 @@ void status_line_set_model(const char *model, int context_window) {
     pthread_mutex_lock(&g_status.mutex);
     snprintf(g_status.model_name, sizeof(g_status.model_name), "%s", model ? model : "");
     g_status.context_window = context_window;
+    ui_status_model(g_status.model_name, context_window);
     pthread_mutex_unlock(&g_status.mutex);
 }
 
@@ -162,6 +156,7 @@ void status_line_invalidate_context(void) {
     pthread_mutex_lock(&g_status.mutex);
     g_status.session_prompt_tokens = 0;
     pthread_mutex_unlock(&g_status.mutex);
+    ui_status_invalidate_context();
 }
 
 static void format_token_count(int tokens, char *buf, size_t buf_size) {
@@ -226,208 +221,7 @@ void status_line_set_mode(int mode) {
     if (!g_status.initialized) return;
     pthread_mutex_lock(&g_status.mutex);
     g_status.current_mode = mode;
+    ui_status_mode(mode);
     pthread_mutex_unlock(&g_status.mutex);
 }
 
-#define RL_START "\001"
-#define RL_END   "\002"
-
-void status_line_render_info(void) {
-    if (!g_status.initialized) return;
-    if (get_json_output_mode()) return;
-
-    pthread_mutex_lock(&g_status.mutex);
-
-    int agent_count = g_status.active_agent_count;
-    AgentSummary agents[STATUS_MAX_AGENTS];
-    memcpy(agents, g_status.agents, sizeof(agents));
-    /* Context size (latest prompt) + total generated output */
-    int session_total = g_status.session_prompt_tokens + g_status.session_completion_tokens;
-    int last_response = g_status.last_response_tokens;
-    bool busy = g_status.system_busy;
-    char busy_label[64];
-    time_t busy_start = g_status.activity_start_time;
-    if (busy) {
-        memcpy(busy_label, g_status.activity_label, sizeof(busy_label));
-    }
-
-    pthread_mutex_unlock(&g_status.mutex);
-
-    char left[512] = "";
-    time_t now = time(NULL);
-
-    if (busy) {
-        int elapsed = (int)(now - busy_start);
-        snprintf(left, sizeof(left), TERM_DIM "  " TERM_SYM_ACTIVE " %s (%ds)" TERM_RESET,
-                 busy_label[0] ? busy_label : "Working...", elapsed);
-    } else if (agent_count > 0) {
-        char line[384];
-        int pos = 0;
-        pos += snprintf(line + pos, sizeof(line) - pos,
-                        "  %d agent%s: ", agent_count, agent_count > 1 ? "s" : "");
-        for (int i = 0; i < agent_count && i < 3; i++) {
-            int elapsed = (int)(now - agents[i].start_time);
-            if (i > 0) {
-                pos += snprintf(line + pos, sizeof(line) - pos, ", ");
-            }
-            char short_task[21];
-            if (strlen(agents[i].task) > 20) {
-                snprintf(short_task, sizeof(short_task), "%.17s...", agents[i].task);
-            } else {
-                snprintf(short_task, sizeof(short_task), "%s", agents[i].task);
-            }
-            pos += snprintf(line + pos, sizeof(line) - pos,
-                            "%s (%ds)", short_task, elapsed);
-        }
-        if (agent_count > 3) {
-            pos += snprintf(line + pos, sizeof(line) - pos,
-                            ", +%d more", agent_count - 3);
-        }
-
-        if (session_total > 0) {
-            char session_str[16];
-            format_token_count(session_total, session_str, sizeof(session_str));
-            snprintf(left, sizeof(left), TERM_DIM "%s       %s tokens" TERM_RESET,
-                     line, session_str);
-        } else {
-            snprintf(left, sizeof(left), TERM_DIM "%s" TERM_RESET, line);
-        }
-    } else if (last_response > 0) {
-        char resp_str[16];
-        format_token_count(last_response, resp_str, sizeof(resp_str));
-        if (session_total > 0) {
-            char session_str[16];
-            format_token_count(session_total, session_str, sizeof(session_str));
-            snprintf(left, sizeof(left), TERM_DIM "  \xe2\x94\x94 %s tokens"
-                     "       %s session" TERM_RESET, resp_str, session_str);
-        } else {
-            snprintf(left, sizeof(left), TERM_DIM "  \xe2\x94\x94 %s tokens" TERM_RESET,
-                     resp_str);
-        }
-    }
-
-    /* status_line_clear_rendered() erases one row, so the line must not wrap:
-     * drop the model name, then the whole segment, to fit. */
-    char segment[256] = {0};
-    format_context(segment, sizeof(segment), true);
-    int cols = terminal_columns();
-    if (cols > 0) {
-        int budget = cols - 1;
-        int left_width = (int)visible_width(left) + (left[0] ? 3 : 2);
-        if (left_width + (int)visible_width(segment) > budget) {
-            format_context(segment, sizeof(segment), false);
-        }
-        if (left_width + (int)visible_width(segment) > budget) {
-            segment[0] = '\0';
-        }
-    }
-
-    bool printed = true;
-    if (left[0] && segment[0]) {
-        fprintf(stdout, "%s   %s\n", left, segment);
-    } else if (left[0]) {
-        fprintf(stdout, "%s\n", left);
-    } else if (segment[0]) {
-        fprintf(stdout, "  %s\n", segment);
-    } else {
-        printed = false;
-    }
-
-    g_info_rendered = printed;
-    fflush(stdout);
-}
-
-void status_line_render_info_oneshot(void) {
-    if (!g_status.initialized) return;
-    if (get_json_output_mode()) return;
-
-    pthread_mutex_lock(&g_status.mutex);
-    int last_response  = g_status.last_response_tokens;
-    int prompt_tokens  = g_status.session_prompt_tokens;
-    char model[STATUS_MODEL_NAME_LEN];
-    memcpy(model, g_status.model_name, sizeof(model));
-    int window = g_status.context_window;
-    pthread_mutex_unlock(&g_status.mutex);
-
-    /* Build left portion: last-response token count */
-    char left[128] = "";
-    if (last_response > 0) {
-        char resp_str[16];
-        format_token_count(last_response, resp_str, sizeof(resp_str));
-        snprintf(left, sizeof(left), "  \xe2\x94\x94 %s tokens", resp_str);
-    }
-
-    /* Build right portion: context usage + model name.
-     * Use ANSI only when stderr is a TTY; otherwise plain text. */
-    char segment[256] = "";
-    if (isatty(STDERR_FILENO)) {
-        format_context(segment, sizeof(segment), true);
-    } else {
-        char ctx[48] = {0};
-        if (window > 0) {
-            char win_str[16] = {0};
-            format_token_count(window, win_str, sizeof(win_str));
-            if (prompt_tokens > 0) {
-                double pct = prompt_tokens * 100.0 / window;
-                snprintf(ctx, sizeof(ctx), "%.1f%%/%s", pct, win_str);
-            } else {
-                snprintf(ctx, sizeof(ctx), "?/%s", win_str);
-            }
-        } else if (model[0]) {
-            snprintf(ctx, sizeof(ctx), "?");
-        }
-        if (ctx[0] && model[0]) {
-            snprintf(segment, sizeof(segment), "%s  %s", ctx, model);
-        } else if (ctx[0]) {
-            snprintf(segment, sizeof(segment), "%s", ctx);
-        } else if (model[0]) {
-            snprintf(segment, sizeof(segment), "%s", model);
-        }
-    }
-
-    if (left[0] && segment[0]) {
-        fprintf(stderr, "%s   %s\n", left, segment);
-    } else if (left[0]) {
-        fprintf(stderr, "%s\n", left);
-    } else if (segment[0]) {
-        fprintf(stderr, "  %s\n", segment);
-    }
-    fflush(stderr);
-}
-
-void status_line_clear_rendered(void) {
-    if (!g_status.initialized) return;
-    if (get_json_output_mode()) return;
-    if (!g_info_rendered) return;
-
-    fprintf(stdout, "\033[A" TERM_CLEAR_LINE);
-    fflush(stdout);
-    g_info_rendered = false;
-}
-
-char *status_line_build_prompt(void) {
-    if (get_json_output_mode()) {
-        return strdup("> ");
-    }
-
-    PromptMode mode = PROMPT_MODE_DEFAULT;
-    if (g_status.initialized) {
-        pthread_mutex_lock(&g_status.mutex);
-        mode = g_status.current_mode;
-        pthread_mutex_unlock(&g_status.mutex);
-    }
-
-    if (mode != PROMPT_MODE_DEFAULT) {
-        const char* name = prompt_mode_name(mode);
-        char buf[128];
-        snprintf(buf, sizeof(buf),
-                 RL_START "\033[2m" RL_END "[%s]"
-                 RL_START "\033[0m" RL_END " "
-                 RL_START "\033[1m" RL_END "> "
-                 RL_START "\033[0m" RL_END,
-                 name);
-        return strdup(buf);
-    }
-
-    return strdup(RL_START "\033[1m" RL_END "> " RL_START "\033[0m" RL_END);
-}

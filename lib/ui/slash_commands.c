@@ -8,6 +8,7 @@
 #include "goal_commands.h"
 #include "terminal.h"
 #include "../agent/session.h"
+#include "tui/app/ui.h"
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
@@ -18,6 +19,7 @@ typedef struct {
     const char *name;
     const char *description;
     SlashCommandHandler handler;
+    bool turn;
 } SlashCommand;
 
 static SlashCommand g_commands[MAX_SLASH_COMMANDS];
@@ -29,15 +31,15 @@ static int g_command_count = 0;
  * slash_commands_init pairs each entry with the corresponding handler below.
  */
 const SlashCommandInfo SLASH_COMMAND_TABLE[] = {
-    {"help",    "Show available commands"},
-    {"memory",  "Manage semantic memories"},
-    {"model",   "Switch AI models"},
-    {"recap",   "Show a recap of recent conversation"},
-    {"tasks",   "View and manage tasks"},
-    {"mode",    "Switch behavioral mode"},
-    {"agents",  "View subagent status"},
-    {"goals",   "View GOAP goals and actions"},
-    {"plugins", "Show loaded plugins"},
+    {"help",    "Show available commands", false},
+    {"memory",  "Manage semantic memories", false},
+    {"model",   "Switch AI models", false},
+    {"recap",   "Show a recap of recent conversation", true},
+    {"tasks",   "View and manage tasks", false},
+    {"mode",    "Switch behavioral mode", false},
+    {"agents",  "View subagent status", false},
+    {"goals",   "View GOAP goals and actions", false},
+    {"plugins", "Show loaded plugins", false},
 };
 const size_t SLASH_COMMAND_COUNT =
     sizeof(SLASH_COMMAND_TABLE) / sizeof(SLASH_COMMAND_TABLE[0]);
@@ -50,6 +52,7 @@ int slash_command_register(const char *name, const char *description,
     g_commands[g_command_count].name = name;
     g_commands[g_command_count].description = description;
     g_commands[g_command_count].handler = handler;
+    g_commands[g_command_count].turn = false;
     g_command_count++;
     return 0;
 }
@@ -79,7 +82,7 @@ int slash_command_dispatch(const char *line, AgentSession *session) {
         tok_len++;
     }
     cmd_token[tok_len] = '\0';
-    fprintf(stderr, "Unknown command '%s'. Type /help for commands.\n", cmd_token);
+    ui_printf(UI_ERR, "Unknown command '%s'. Type /help for commands.\n", cmd_token);
     return SLASH_NOT_FOUND;
 }
 
@@ -90,35 +93,35 @@ bool repl_should_forward_to_llm(const char *line) {
 static int handle_help(const char *args, AgentSession *session) {
     (void)args;
     (void)session;
-    printf("\n" TERM_BOLD "Available Commands" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Available Commands" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
     for (int i = 0; i < g_command_count; i++) {
-        printf("  " TERM_BOLD "/%-10s" TERM_RESET "  %s\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "/%-10s" TERM_RESET "  %s\n",
                g_commands[i].name, g_commands[i].description);
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
 static int handle_plugins(const char *args, AgentSession *session) {
     (void)args;
     if (!session) {
-        printf("  No session available\n");
+        ui_printf(UI_OUT, "  No session available\n");
         return 0;
     }
 
     PluginManager *mgr = &session->plugin_manager;
-    printf("\n" TERM_BOLD "Plugins" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Plugins" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
 
     if (mgr->count == 0) {
-        printf("  No plugins loaded\n");
+        ui_printf(UI_OUT, "  No plugins loaded\n");
         char *dir = plugin_manager_get_plugins_dir();
         if (dir) {
-            printf("  Directory: %s\n", dir);
+            ui_printf(UI_OUT, "  Directory: %s\n", dir);
             free(dir);
         }
-        printf("\n");
+        ui_printf(UI_OUT, "\n");
         return 0;
     }
 
@@ -126,31 +129,31 @@ static int handle_plugins(const char *args, AgentSession *session) {
         PluginProcess *p = &mgr->plugins[i];
         if (!p->initialized) continue;
 
-        printf("  " TERM_BOLD "%s" TERM_RESET " v%s",
+        ui_printf(UI_OUT, "  " TERM_BOLD "%s" TERM_RESET " v%s",
                p->manifest.name, p->manifest.version);
         if (p->manifest.description && p->manifest.description[0]) {
-            printf(" - %s", p->manifest.description);
+            ui_printf(UI_OUT, " - %s", p->manifest.description);
         }
-        printf("\n");
-        printf("    PID: %d  Priority: %d\n", p->pid, p->manifest.priority);
+        ui_printf(UI_OUT, "\n");
+        ui_printf(UI_OUT, "    PID: %d  Priority: %d\n", p->pid, p->manifest.priority);
 
         if (p->manifest.hook_count > 0) {
-            printf("    Hooks: ");
+            ui_printf(UI_OUT, "    Hooks: ");
             for (int j = 0; j < p->manifest.hook_count; j++) {
-                printf("%s%s", j > 0 ? ", " : "", p->manifest.hooks[j]);
+                ui_printf(UI_OUT, "%s%s", j > 0 ? ", " : "", p->manifest.hooks[j]);
             }
-            printf("\n");
+            ui_printf(UI_OUT, "\n");
         }
 
         if (p->manifest.tool_count > 0) {
-            printf("    Tools: ");
+            ui_printf(UI_OUT, "    Tools: ");
             for (int j = 0; j < p->manifest.tool_count; j++) {
-                printf("%s%s", j > 0 ? ", " : "", p->manifest.tools[j].name);
+                ui_printf(UI_OUT, "%s%s", j > 0 ? ", " : "", p->manifest.tools[j].name);
             }
-            printf("\n");
+            ui_printf(UI_OUT, "\n");
         }
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
@@ -180,9 +183,11 @@ void slash_commands_init(AgentSession *session) {
     g_command_count = 0;
     int rc = 0;
     for (size_t i = 0; i < SLASH_COMMAND_COUNT; i++) {
-        rc |= slash_command_register(SLASH_COMMAND_TABLE[i].name,
-                                     SLASH_COMMAND_TABLE[i].description,
-                                     g_builtin_handlers[i]);
+        rc |= SLASH_COMMAND_TABLE[i].turn
+                  ? slash_command_register_turn(SLASH_COMMAND_TABLE[i].name, SLASH_COMMAND_TABLE[i].description,
+                                                g_builtin_handlers[i])
+                  : slash_command_register(SLASH_COMMAND_TABLE[i].name, SLASH_COMMAND_TABLE[i].description,
+                                           g_builtin_handlers[i]);
     }
     assert(rc == 0 && "Failed to register built-in slash commands");
     (void)rc;
@@ -190,4 +195,34 @@ void slash_commands_init(AgentSession *session) {
 
 void slash_commands_cleanup(void) {
     g_command_count = 0;
+}
+
+int slash_command_register_turn(const char *name, const char *description,
+                                SlashCommandHandler handler) {
+    if (slash_command_register(name, description, handler) != 0) {
+        return -1;
+    }
+    g_commands[g_command_count - 1].turn = true;
+    return 0;
+}
+
+int slash_command_is_turn(const char *line) {
+    if (line == NULL || line[0] != '/') {
+        return 0;
+    }
+    const char *cmd = line + 1;
+    for (int i = 0; i < g_command_count; i++) {
+        size_t len = strlen(g_commands[i].name);
+        if (strncmp(cmd, g_commands[i].name, len) == 0 && (cmd[len] == '\0' || cmd[len] == ' ')) {
+            return g_commands[i].turn ? 1 : 0;
+        }
+    }
+    return 0;
+}
+
+int slash_command_run_turn(AgentSession *session, void *line) {
+    ui_turn_start(UI_TURN_UNSAVED, NULL);
+    const int rc = slash_command_dispatch((const char *)line, session);
+    ui_turn_end(rc == 0, rc == -2, 0, NULL);
+    return rc;
 }

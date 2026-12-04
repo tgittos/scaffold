@@ -18,6 +18,7 @@ typedef int (*SlashCommandHandler)(const char *args, AgentSession *session);
 typedef struct {
     const char *name;
     const char *description;
+    bool turn; /* runs on the executor as an unsaved turn */
 } SlashCommandInfo;
 
 /** Read-only table of built-in slash commands, populated at compile time. */
@@ -27,6 +28,17 @@ extern const size_t SLASH_COMMAND_COUNT;
 int slash_command_register(const char *name, const char *description,
                            SlashCommandHandler handler);
 int slash_command_dispatch(const char *line, AgentSession *session);
+
+/** Register a command that runs on the executor as an unsaved turn, so its
+ * output streams like a reply and Ctrl-C cancels it. */
+int slash_command_register_turn(const char *name, const char *description,
+                                SlashCommandHandler handler);
+
+/** 1 when line names a command registered with slash_command_register_turn. */
+int slash_command_is_turn(const char *line);
+
+/** async_turn_fn for a turn command: arg is the command line (a char *). */
+int slash_command_run_turn(AgentSession *session, void *line);
 void slash_commands_init(AgentSession *session);
 void slash_commands_cleanup(void);
 

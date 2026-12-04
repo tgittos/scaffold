@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../ui/tui/app/ui.h"
 
 // Forward declarations
 static int local_embedding_detect_provider(const char* api_url);
@@ -40,7 +41,7 @@ static char* local_embedding_build_request_json(const EmbeddingProvider* provide
     (void)provider; // Suppress unused parameter warning
 
     if (model == NULL || text == NULL || strlen(text) == 0) {
-        fprintf(stderr, "Error: model and non-empty text parameters are required for embeddings request\n");
+        ui_printf(UI_ERR, "Error: model and non-empty text parameters are required for embeddings request\n");
         return NULL;
     }
 
@@ -94,13 +95,13 @@ static int parse_embedding_array(cJSON* embedding_array, embedding_vector_t* emb
 
     size_t count = (size_t)cJSON_GetArraySize(embedding_array);
     if (count == 0) {
-        fprintf(stderr, "Error: Empty embedding array\n");
+        ui_printf(UI_ERR, "Error: Empty embedding array\n");
         return -1;
     }
 
     embedding->data = malloc(count * sizeof(float));
     if (embedding->data == NULL) {
-        fprintf(stderr, "Error: Failed to allocate memory for embedding\n");
+        ui_printf(UI_ERR, "Error: Failed to allocate memory for embedding\n");
         return -1;
     }
 
@@ -116,7 +117,7 @@ static int parse_embedding_array(cJSON* embedding_array, embedding_vector_t* emb
     embedding->dimension = i;
 
     if (i == 0) {
-        fprintf(stderr, "Error: No valid numeric values in embedding array\n");
+        ui_printf(UI_ERR, "Error: No valid numeric values in embedding array\n");
         free(embedding->data);
         embedding->data = NULL;
         return -1;
@@ -136,7 +137,7 @@ static int local_embedding_parse_response(const EmbeddingProvider* provider,
 
     cJSON* root = cJSON_Parse(json_response);
     if (root == NULL) {
-        fprintf(stderr, "Error: Failed to parse embedding response JSON\n");
+        ui_printf(UI_ERR, "Error: Failed to parse embedding response JSON\n");
         return -1;
     }
 
@@ -169,7 +170,7 @@ static int local_embedding_parse_response(const EmbeddingProvider* provider,
         return result;
     }
 
-    fprintf(stderr, "Error: Could not parse embedding response\n");
+    ui_printf(UI_ERR, "Error: Could not parse embedding response\n");
     cJSON_Delete(root);
     return -1;
 }

@@ -10,7 +10,7 @@
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
 #include "../util/app_home.h"
-#include "../ui/spinner.h"
+#include "../ui/tui/app/ui.h"
 #include "../ui/status_line.h"
 #include "../tools/subagent_tool.h"
 #include "../tools/tool_extension.h"
@@ -29,7 +29,6 @@
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
-#include <readline/history.h>
 
 static volatile sig_atomic_t g_worker_running = 1;
 
@@ -188,14 +187,21 @@ int agent_run(Agent* agent) {
                 return -1;
             }
             agent->session.polling_config.auto_poll_enabled = 0;
+            ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
+            if (ui_sink() == UI_SINK_TTY) ui_start_thread();
             status_line_init();
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);
             time_t turn_started_at = time(NULL);
+            ui_turn_start(UI_TURN_USER, NULL);
             int ss_result = session_process_message(&agent->session,
                                                     agent->config.initial_message);
-            status_line_render_info_oneshot();
+            ui_turn_end(ss_result == 0, ss_result == -2, ss_result == SESSION_CONTEXT_FULL, NULL);
             status_line_cleanup();
+            /* The terminal goes back to plain writes before goal progress and
+             * the change report. */
+            ui_stop_thread();
+            ui_shutdown();
 
             /* A no-phase goal created by this turn keeps running under a
              * supervisor after the turn's LLM call returns; wait for it so
@@ -246,7 +252,7 @@ int agent_run(Agent* agent) {
 
         case AGENT_MODE_WORKER: {
             if (agent->config.worker_queue_name == NULL) {
-                fprintf(stderr, "Error: Worker mode requires queue name\n");
+                ui_printf(UI_ERR, "Error: Worker mode requires queue name\n");
                 return -1;
             }
 
@@ -259,7 +265,7 @@ int agent_run(Agent* agent) {
 
             WorkQueue* queue = work_queue_create(agent->config.worker_queue_name);
             if (queue == NULL) {
-                fprintf(stderr, "Error: Failed to open queue '%s'\n",
+                ui_printf(UI_ERR, "Error: Failed to open queue '%s'\n",
                         agent->config.worker_queue_name);
                 return -1;
             }
@@ -341,7 +347,7 @@ int agent_run(Agent* agent) {
 
         case AGENT_MODE_SUPERVISOR: {
             if (agent->config.supervisor_goal_id == NULL) {
-                fprintf(stderr, "Error: Supervisor mode requires goal ID\n");
+                ui_printf(UI_ERR, "Error: Supervisor mode requires goal ID\n");
                 return -1;
             }
 
@@ -376,8 +382,8 @@ int agent_run(Agent* agent) {
         case AGENT_MODE_INTERACTIVE:
         default: {
             if (!agent->config.json_mode) {
-                printf(TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
-                printf("Type /help for commands | quit, exit, Ctrl+D to end\n\n");
+                ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
+                ui_printf(UI_OUT, "Type /help for commands | quit, exit, Ctrl+D to end\n\n");
             }
 
             /* Clear stale supervisor PIDs from previous sessions */
@@ -389,12 +395,12 @@ int agent_run(Agent* agent) {
                 }
             }
 
+            ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
             status_line_init();
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);
             repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
 
-            using_history();
             slash_commands_init(&agent->session);
 
             session_start_message_polling(&agent->session);
@@ -403,7 +409,7 @@ int agent_run(Agent* agent) {
 
             session_stop_message_polling(&agent->session);
             slash_commands_cleanup();
-            spinner_cleanup();
+            ui_shutdown();
 
             return result;
         }

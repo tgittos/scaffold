@@ -218,10 +218,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
 
     if (status != 0 || approved_count == 0) {
         free(approved);
-        if (!json_mode && count > 0) {
-            printf("\n");
-            fflush(stdout);
-        }
         *executed_count = count;
         return status;
     }
@@ -353,11 +349,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
     }
 
     free(approved);
-
-    if (!json_mode && count > 0) {
-        printf("\n");
-        fflush(stdout);
-    }
 
     *executed_count = count;
     return status;

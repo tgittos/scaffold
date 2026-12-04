@@ -1,10 +1,13 @@
 #include "agent_commands.h"
 #include "terminal.h"
+#include "tui/text/text_c.h"
 #include "../agent/session.h"
 #include "../services/services.h"
 #include "../db/goal_store.h"
 #include "../tools/subagent_tool.h"
+#include "tui/app/ui.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -77,27 +80,33 @@ static void print_supervisors(AgentSession *session) {
         return;
     }
 
-    printf("\n" TERM_BOLD "Supervisors" TERM_RESET " (%d)\n", sup_count);
-    printf(TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Supervisors" TERM_RESET " (%d)\n", sup_count);
 
-    for (size_t i = 0; i < count; i++) {
-        Goal *g = goals[i];
-        if (g->supervisor_pid <= 0) continue;
-
-        char elapsed[16];
-        format_elapsed_millis(g->supervisor_started_at, elapsed, sizeof(elapsed));
-
-        char name_trunc[35];
-        size_t nlen = strlen(g->name);
-        if (nlen > 30) {
-            snprintf(name_trunc, sizeof(name_trunc), "%.27s...", g->name);
-        } else {
-            snprintf(name_trunc, sizeof(name_trunc), "%s", g->name);
+    static const char *headers[] = {"ID", "PID", "Elapsed", "Goal"};
+    enum { COLS = 4, CELL = 32, NAME = 30 * 4 + 1 };
+    const char **cells = calloc((size_t)sup_count * COLS, sizeof(*cells));
+    char (*text)[3][CELL] = calloc((size_t)sup_count, sizeof(*text));
+    char (*names)[NAME] = calloc((size_t)sup_count, sizeof(*names));
+    if (!cells || !text || !names) {
+        ui_printf(UI_OUT, "  Memory allocation failed\n");
+    } else {
+        int row = 0;
+        for (size_t i = 0; i < count && row < sup_count; i++) {
+            Goal *g = goals[i];
+            if (g->supervisor_pid <= 0) continue;
+            snprintf(text[row][0], CELL, "%.8s", g->id);
+            snprintf(text[row][1], CELL, TERM_CYAN "%d" TERM_RESET, g->supervisor_pid);
+            format_elapsed_millis(g->supervisor_started_at, text[row][2], CELL);
+            ui_text_truncate(names[row], NAME, g->name, 30, "...");
+            const char *r[COLS] = {text[row][0], text[row][1], text[row][2], names[row]};
+            memcpy(&cells[row * COLS], r, sizeof(r));
+            row++;
         }
-
-        printf("  %.8s  " TERM_CYAN "pid %-6d" TERM_RESET "  %5s  %s\n",
-               g->id, g->supervisor_pid, elapsed, name_trunc);
+        ui_table(headers, COLS, cells, row);
     }
+    free(cells);
+    free(text);
+    free(names);
 
     goal_free_list(goals, count);
 }
@@ -110,7 +119,7 @@ static int cmd_agents_list(AgentSession *session) {
 
     size_t count = mgr->subagents.count;
     if (count == 0) {
-        printf(TERM_DIM "  No subagents.\n" TERM_RESET);
+        ui_printf(UI_OUT, TERM_DIM "  No subagents.\n" TERM_RESET);
         return 0;
     }
 
@@ -125,36 +134,39 @@ static int cmd_agents_list(AgentSession *session) {
         }
     }
 
-    printf("\n" TERM_BOLD "Subagents" TERM_RESET " (%zu)", count);
-    printf("  " TERM_CYAN "%d running" TERM_RESET, running);
-    if (completed > 0) printf("  " TERM_GREEN "%d done" TERM_RESET, completed);
-    if (failed > 0)    printf("  " TERM_RED "%d failed" TERM_RESET, failed);
-    printf("\n" TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Subagents" TERM_RESET " (%zu)", count);
+    ui_printf(UI_OUT, "  " TERM_CYAN "%d running" TERM_RESET, running);
+    if (completed > 0) ui_printf(UI_OUT, "  " TERM_GREEN "%d done" TERM_RESET, completed);
+    if (failed > 0)    ui_printf(UI_OUT, "  " TERM_RED "%d failed" TERM_RESET, failed);
+    ui_printf(UI_OUT, "\n");
 
-    for (size_t i = 0; i < count; i++) {
-        Subagent *sub = &mgr->subagents.data[i];
-        const char *status_str = subagent_status_to_string(sub->status);
-        char elapsed[16];
-        format_elapsed(sub->start_time, elapsed, sizeof(elapsed));
-
-        char task_trunc[50];
-        if (sub->task) {
-            size_t len = strlen(sub->task);
-            if (len > 45) {
-                snprintf(task_trunc, sizeof(task_trunc), "%.42s...", sub->task);
+    static const char *headers[] = {"ID", "Status", "Elapsed", "Task"};
+    enum { COLS = 4, CELL = 32, TASK = 45 * 4 + 1 };
+    const char **cells = calloc(count * COLS, sizeof(*cells));
+    char (*text)[3][CELL] = calloc(count, sizeof(*text));
+    char (*tasks)[TASK] = calloc(count, sizeof(*tasks));
+    if (!cells || !text || !tasks) {
+        ui_printf(UI_OUT, "  Memory allocation failed\n");
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            const Subagent *sub = &mgr->subagents.data[i];
+            snprintf(text[i][0], CELL, "%.8s", sub->id);
+            snprintf(text[i][1], CELL, "%s%s" TERM_RESET, agent_status_color(sub->status),
+                     subagent_status_to_string(sub->status));
+            format_elapsed(sub->start_time, text[i][2], CELL);
+            if (sub->task) {
+                ui_text_truncate(tasks[i], TASK, sub->task, 45, "...");
             } else {
-                snprintf(task_trunc, sizeof(task_trunc), "%s", sub->task);
+                snprintf(tasks[i], TASK, "(no task)");
             }
-        } else {
-            snprintf(task_trunc, sizeof(task_trunc), "(no task)");
+            const char *r[COLS] = {text[i][0], text[i][1], text[i][2], tasks[i]};
+            memcpy(&cells[i * COLS], r, sizeof(r));
         }
-
-        printf("  %.8s  %s%-10s" TERM_RESET "  %5s  %s\n",
-               sub->id,
-               agent_status_color(sub->status), status_str,
-               elapsed, task_trunc);
+        ui_table(headers, COLS, cells, (int)count);
     }
-    printf("\n");
+    free(cells);
+    free(text);
+    free(tasks);
     return 0;
 }
 
@@ -173,45 +185,45 @@ static int cmd_agents_show(const char *id_prefix, AgentSession *session) {
     }
 
     if (found == NULL) {
-        printf("  Subagent not found: %s\n", id_prefix);
+        ui_printf(UI_OUT, "  Subagent not found: %s\n", id_prefix);
         return 0;
     }
 
     char elapsed[16];
     format_elapsed(found->start_time, elapsed, sizeof(elapsed));
 
-    printf("\n" TERM_BOLD "Subagent %.8s" TERM_RESET "\n", found->id);
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf("  " TERM_BOLD "ID:      " TERM_RESET "%s\n", found->id);
-    printf("  " TERM_BOLD "Status:  " TERM_RESET "%s%s" TERM_RESET "\n",
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Subagent %.8s" TERM_RESET "\n", found->id);
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "ID:      " TERM_RESET "%s\n", found->id);
+    ui_printf(UI_OUT, "  " TERM_BOLD "Status:  " TERM_RESET "%s%s" TERM_RESET "\n",
            agent_status_color(found->status), subagent_status_to_string(found->status));
-    printf("  " TERM_BOLD "Elapsed: " TERM_RESET "%s\n", elapsed);
+    ui_printf(UI_OUT, "  " TERM_BOLD "Elapsed: " TERM_RESET "%s\n", elapsed);
     if (found->task) {
-        printf("  " TERM_BOLD "Task:    " TERM_RESET "%s\n", found->task);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Task:    " TERM_RESET "%s\n", found->task);
     }
     if (found->result) {
-        printf("  " TERM_BOLD "Result:  " TERM_RESET "%.200s%s\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "Result:  " TERM_RESET "%.200s%s\n",
                found->result, strlen(found->result) > 200 ? "..." : "");
     }
     if (found->error) {
-        printf("  " TERM_BOLD "Error:   " TERM_RESET TERM_RED "%s" TERM_RESET "\n", found->error);
+        ui_printf(UI_OUT, "  " TERM_BOLD "Error:   " TERM_RESET TERM_RED "%s" TERM_RESET "\n", found->error);
     }
     if (found->output && found->output_len > 0) {
         /* Show last 200 chars of output */
         size_t show_start = found->output_len > 200 ? found->output_len - 200 : 0;
-        printf("  " TERM_BOLD "Output:  " TERM_RESET "%s%.200s\n",
+        ui_printf(UI_OUT, "  " TERM_BOLD "Output:  " TERM_RESET "%s%.200s\n",
                show_start > 0 ? "..." : "", found->output + show_start);
     }
-    printf("\n");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
 static void print_agent_help(void) {
-    printf("\n" TERM_BOLD "Agent Commands" TERM_RESET "\n");
-    printf(TERM_SEP_LIGHT_40 "\n");
-    printf("  " TERM_BOLD "/agents" TERM_RESET "             List supervisors and subagents\n");
-    printf("  " TERM_BOLD "/agents show <id>" TERM_RESET "   Show subagent details (prefix match)\n");
-    printf("  " TERM_BOLD "/agents help" TERM_RESET "        Show this help\n\n");
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Agent Commands" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/agents" TERM_RESET "             List supervisors and subagents\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/agents show <id>" TERM_RESET "   Show subagent details (prefix match)\n");
+    ui_printf(UI_OUT, "  " TERM_BOLD "/agents help" TERM_RESET "        Show this help\n\n");
 }
 
 int process_agent_command(const char *args, AgentSession *session) {
@@ -228,12 +240,12 @@ int process_agent_command(const char *args, AgentSession *session) {
         const char *id = args + 5;
         while (*id == ' ') id++;
         if (*id == '\0') {
-            printf("  Usage: /agents show <id>\n");
+            ui_printf(UI_OUT, "  Usage: /agents show <id>\n");
             return 0;
         }
         return cmd_agents_show(id, session);
     }
-    printf("  Unknown subcommand: %s\n", args);
+    ui_printf(UI_OUT, "  Unknown subcommand: %s\n", args);
     print_agent_help();
     return 0;
 }

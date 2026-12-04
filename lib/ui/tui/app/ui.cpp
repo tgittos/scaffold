@@ -1,0 +1,592 @@
+#include "ui.h"
+
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <atomic>
+#include <mutex>
+#include <optional>
+#include <poll.h>
+#include <thread>
+#include <unistd.h>
+
+extern "C" {
+#include "../../../ipc/pipe_notifier.h"
+#include "../../terminal_width.h"
+#include "../../../util/app_home.h"
+#include "../../../util/config.h"
+#include "../../../util/interrupt.h"
+}
+#include "../components/history.hpp"
+#include "../components/line_editor.hpp"
+#include "../components/select_list.hpp"
+#include "../components/table.hpp"
+#include "../core/root.hpp"
+#include "../term/raw_mode.hpp"
+#include "../testing.hpp"
+#include "capture.hpp"
+#include "config_bridge.hpp"
+#include "sinks.hpp"
+#include "state.hpp"
+#include "view.hpp"
+
+namespace {
+
+using namespace tui::app;
+
+/* The terminal sink: a Root rendering App over the terminal. Only the UI
+ * thread (the REPL's loop, or the pump thread in one-shot mode) touches the
+ * Root; other threads post events to the store and wake that thread. */
+struct Tty {
+    std::unique_ptr<tui::TtyBackend> backend;
+    std::optional<tui::RawMode> raw;
+    std::unique_ptr<tui::Root> root;
+    std::unique_ptr<tui::Store<AppState>> store;
+    PipeNotifier wake{-1, -1};
+    void (*on_line)(char*) = nullptr;
+    void (*on_eof)(void) = nullptr;
+    std::thread pump_thread;
+    std::atomic<bool> stop{false};
+    std::function<void(std::string)> choose;  // the open Choice's callback
+
+    ~Tty() {
+        root.reset();
+        if (wake.read_fd >= 0) pipe_notifier_destroy(&wake);
+    }
+};
+
+struct Ui {
+    std::mutex mu;
+    bool active = false;
+    bool json = false;
+    bool child = false;
+    UiSinkKind kind = UI_SINK_PLAIN;
+    AppState state;
+    std::unique_ptr<PlainSink> plain;
+    bool fallback_line_open = false;  // inactive: the last text delta did not end its line
+    std::unique_ptr<Tty> tty;
+    /* While fd 1 and fd 2 are captured, the UI writes to copies of the
+     * originals. */
+    std::unique_ptr<FdCapture> capture;
+    FILE* out_f = nullptr;
+    FILE* err_f = nullptr;
+};
+
+/* Never destroyed: threads still streaming during exit() may call in. */
+Ui& ui() {
+    static Ui& u = *new Ui;
+    return u;
+}
+
+int terminal_width() {
+    const char* cols = getenv("COLUMNS");
+    const int n = cols ? atoi(cols) : 0;
+    return n > 0 ? n : 80;
+}
+
+std::string str(const char* s) { return s ? s : ""; }
+
+FILE* out_stream(const Ui& u) { return u.out_f ? u.out_f : stdout; }
+FILE* err_stream(const Ui& u) { return u.err_f ? u.err_f : stderr; }
+
+std::string vformat(const char* fmt, va_list ap) {
+    va_list copy;
+    va_copy(copy, ap);
+    const int n = vsnprintf(nullptr, 0, fmt, copy);
+    va_end(copy);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    vsnprintf(out.data(), out.size() + 1, fmt, ap);
+    return out;
+}
+
+/* Reduces one event and writes what it committed. Before ui_init, after
+ * ui_shutdown, or on an internal failure, the event's text goes straight to
+ * `fallback_to` instead, so output is never lost. */
+void dispatch(Event e, const char* fallback = nullptr, FILE* fallback_to = stderr) noexcept {
+    try {
+        Ui& u = ui();
+        std::lock_guard<std::mutex> lock(u.mu);
+        if (!u.active) {
+            /* Streamed text left on an open line ends with its round, so a
+             * reader of raw stdout (a subagent's parent) sees rounds apart. */
+            const bool round_over = std::holds_alternative<ev::RoundEnd>(e) || std::holds_alternative<ev::TurnEnd>(e);
+            if (round_over && u.fallback_line_open) fputc('\n', stdout);
+            if (round_over) u.fallback_line_open = false;
+            if (fallback) {
+                fputs(fallback, fallback_to);
+                if (std::holds_alternative<ev::TextDelta>(e) && *fallback) {
+                    u.fallback_line_open = fallback[strlen(fallback) - 1] != '\n';
+                }
+            }
+            return;
+        }
+        if (u.tty) {
+            /* Reduced on the UI thread, with the Root's clock. */
+            tui::Scheduler* sched = &u.tty->root->scheduler();
+            auto event = std::make_shared<Event>(std::move(e));
+            u.tty->store->dispatch([event, sched](AppState& s) { reduce(s, *event, sched->now()); });
+            pipe_notifier_send(&u.tty->wake, 'e');
+            return;
+        }
+        const bool turn_end = std::holds_alternative<ev::TurnEnd>(e);
+        /* The same clock as a Root's default scheduler, so tool start times
+         * and the view's elapsed seconds agree. */
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch());
+        reduce(u.state, std::move(e), now.count());
+        u.plain->write(u.state);
+        if (turn_end && !u.json && !u.child) {
+            fputs(footer_text(u.state.status).c_str(), err_stream(u));
+            fflush(err_stream(u));
+        }
+    } catch (...) {
+        if (fallback) fputs(fallback, fallback_to);
+    }
+}
+
+void flush_line(std::string& buf, UiStream s) noexcept {
+    try {
+        if (buf.empty()) return;
+        std::string line = std::move(buf) + "\n";
+        buf.clear();
+        dispatch(ev::Print{s == UI_ERR, line}, line.c_str(), s == UI_ERR ? stderr : stdout);
+    } catch (...) {
+    }
+}
+
+/* Each thread holds its own partial line per stream, so one thread's line
+ * is never split by another's; a thread that exits flushes what it left. */
+struct LineBuffers {
+    std::string out, err;
+    ~LineBuffers() {
+        flush_line(out, UI_OUT);
+        flush_line(err, UI_ERR);
+    }
+};
+
+std::string& line_buffer(UiStream s) {
+    thread_local LineBuffers b;
+    return s == UI_ERR ? b.err : b.out;
+}
+
+bool wants_tty(UiSinkKind kind) {
+    if (!isatty(STDOUT_FILENO)) return false;
+    if (kind == UI_SINK_TTY) return true;
+    const char* term = getenv("TERM");
+    return term != nullptr && *term != '\0' && strcmp(term, "dumb") != 0;
+}
+
+/* Runs on the UI thread: close the open list, then hand the value over. */
+void close_choice(bool picked, const std::string& value) {
+    Tty* tty = ui().tty.get();
+    if (!tty || !tty->choose) return;
+    std::function<void(std::string)> cb = std::move(tty->choose);
+    tty->choose = nullptr;
+    dispatch(ev::CloseChoice{});
+    if (picked) cb(value);
+}
+
+std::unique_ptr<Tty> open_tty() {
+    auto t = std::make_unique<Tty>();
+    const char* color = config_get_string("color");
+    const tui::TermEnv env{true, getenv("NO_COLOR"), getenv("TERM"), getenv("COLORTERM"), color ? color : ""};
+    t->backend = tui::TtyBackend::open(STDOUT_FILENO, tui::detect_style_caps(env));
+    if (!t->backend || pipe_notifier_init(&t->wake) != 0) return nullptr;
+    const char* theme = config_get_string("theme");
+    const char* home = app_home_get();
+    tui::RootOptions options;
+    if (theme) options.theme = tui::app::load_theme(theme, home ? home : "");
+    t->root = std::make_unique<tui::Root>(*t->backend, std::move(options));
+    t->store = std::make_unique<tui::Store<AppState>>(t->root->scheduler(), AppState{});
+    tui::register_text_input_bindings(t->root->keymap());
+    tui::register_select_bindings(t->root->keymap());
+    if (const char* keys = config_get_json("keybindings")) tui::app::apply_keybindings(t->root->keymap(), keys);
+    /* Submitted lines go to the REPL as malloc'd strings it frees. */
+    auto on_submit = [](std::string line) {
+        Tty* tty = ui().tty.get();
+        if (tty && tty->on_line) tty->on_line(strdup(line.c_str()));
+    };
+    auto on_eof = [] {
+        Tty* tty = ui().tty.get();
+        if (tty && tty->on_eof) tty->on_eof();
+    };
+    auto on_choose = [](std::string value) { close_choice(true, value); };
+    auto on_choose_cancel = [] { close_choice(false, {}); };
+    interrupt_set_winch_handler(ui_resize_pending);
+    t->root->render(tui::create(App, AppProps{.store = t->store.get(),
+                                                          .on_submit = on_submit,
+                                                          .on_eof = on_eof,
+                                                          .on_choose = on_choose,
+                                                          .on_choose_cancel = on_choose_cancel}));
+    return t;
+}
+
+void pump_tty(Tty& t) {
+    char c;
+    while (pipe_notifier_recv(&t.wake, &c) == 1) {
+    }
+    t.root->pump();
+}
+
+/* One-shot mode has no REPL loop, so a thread renders while the turn runs. */
+void pump_loop(Tty* t) {
+    while (!t->stop.load()) {
+        pollfd p{t->wake.read_fd, POLLIN, 0};
+        const std::optional<int64_t> due = t->root->next_deadline();
+        const int64_t now = t->root->scheduler().now();
+        poll(&p, 1, due ? static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(*due - now, 100))) : 100);
+        pump_tty(*t);
+    }
+}
+
+/* Caller holds u.mu. */
+int start_capture(Ui& u) {
+    if (u.capture) return 0;
+    u.capture = FdCapture::start([](bool is_err, std::string lines) {
+        const Ui& v = ui();
+        dispatch(ev::Print{is_err, lines}, lines.c_str(), is_err ? err_stream(v) : out_stream(v));
+    });
+    if (!u.capture) return -1;
+    u.out_f = fdopen(dup(u.capture->original_out()), "w");
+    u.err_f = fdopen(dup(u.capture->original_err()), "w");
+    if (u.plain) u.plain->retarget(u.json ? err_stream(u) : out_stream(u), err_stream(u));
+    return 0;
+}
+
+}  // namespace
+
+extern "C" {
+
+int ui_init(UiSinkKind kind, int json_mode, int child_process) {
+    try {
+        Ui& u = ui();
+        /* Opened before taking the lock: loading the theme and keybindings
+         * may raise notices, which dispatch locks too. */
+        std::unique_ptr<Tty> tty;
+        if (kind != UI_SINK_PLAIN && !json_mode && !child_process && wants_tty(kind)) tty = open_tty();
+        std::lock_guard<std::mutex> lock(u.mu);
+        u.json = json_mode != 0;
+        u.child = child_process != 0;
+        u.state = AppState();
+        u.plain = std::make_unique<PlainSink>(u.json ? err_stream(u) : out_stream(u), err_stream(u), terminal_width());
+        u.kind = UI_SINK_PLAIN;
+        u.tty = std::move(tty);
+        if (u.tty) {
+            u.kind = UI_SINK_TTY;
+            terminal_set_columns_fd(u.tty->backend->fd());
+            start_capture(u);
+        }
+        u.active = true;
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+void ui_shutdown(void) {
+    try {
+        Ui& u = ui();
+        ui_capture_stop();
+        ui_stop_thread();
+        if (u.tty) pump_tty(*u.tty);
+        std::lock_guard<std::mutex> lock(u.mu);
+        terminal_set_columns_fd(-1);
+        u.tty.reset();
+        fflush(stdout);
+        fflush(stderr);
+        u.plain.reset();
+        u.state = AppState();
+        u.active = false;
+    } catch (...) {
+    }
+}
+
+UiSinkKind ui_sink(void) { return ui().kind; }
+
+int ui_capture_start(void) {
+    try {
+        Ui& u = ui();
+        std::lock_guard<std::mutex> lock(u.mu);
+        return u.active ? start_capture(u) : -1;
+    } catch (...) {
+        return -1;
+    }
+}
+
+void ui_capture_stop(void) {
+    try {
+        Ui& u = ui();
+        std::unique_ptr<FdCapture> c;
+        {
+            std::lock_guard<std::mutex> lock(u.mu);
+            c = std::move(u.capture);
+        }
+        if (!c) return;
+        /* Restores the fds and joins the reader, which still dispatches. */
+        c.reset();
+        std::lock_guard<std::mutex> lock(u.mu);
+        if (u.out_f) fclose(u.out_f);
+        if (u.err_f) fclose(u.err_f);
+        u.out_f = u.err_f = nullptr;
+        if (u.plain) u.plain->retarget(u.json ? stderr : stdout, stderr);
+    } catch (...) {
+    }
+}
+
+void ui_turn_start(UiTurnKind kind, const char* user_text) {
+    const TurnKind k = kind == UI_TURN_CONTINUE ? TurnKind::Continue : kind == UI_TURN_UNSAVED ? TurnKind::Unsaved : TurnKind::User;
+    dispatch(ev::TurnStart{k, str(user_text)});
+}
+
+void ui_turn_end(int ok, int cancelled, int context_full, const char* error) {
+    dispatch(ev::TurnEnd{ok != 0, cancelled != 0, str(error), context_full != 0}, error);
+}
+
+void ui_text_delta(const char* bytes, size_t len) {
+    if (!bytes) return;
+    const std::string text(bytes, len);
+    dispatch(ev::TextDelta{text}, text.c_str(), stdout);
+}
+
+void ui_thinking_delta(const char* bytes, size_t len) {
+    if (bytes) dispatch(ev::ThinkingDelta{std::string(bytes, len)});
+}
+
+void ui_round_end(int input_tokens, int output_tokens) { dispatch(ev::RoundEnd{input_tokens, output_tokens}); }
+
+void ui_tool_start(const char* id, const char* name, const char* args) {
+    dispatch(ev::ToolStart{str(id), str(name), str(args)});
+}
+
+void ui_tool_progress(const char* line) { dispatch(ev::ToolProgress{str(line)}); }
+
+void ui_tool_end(const char* id, const char* name, int ok, const char* result) {
+    dispatch(ev::ToolEnd{str(id), str(name), ok != 0, str(result)});
+}
+
+void ui_notice(UiLevel level, const char* fmt, ...) {
+    if (!fmt) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const std::string text = vformat(fmt, ap);
+    va_end(ap);
+    const Level l = level == UI_ERROR ? Level::Error : level == UI_WARN ? Level::Warn : Level::Info;
+    dispatch(ev::Notice{l, text}, (text + "\n").c_str());
+}
+
+/* Without an active UI (CLI paths before ui_init, tools, tests) output goes
+ * straight to the stream, partial lines and prompts included. */
+static bool write_through(UiStream s, std::string& buf) {
+    if (ui().active) return false;
+    FILE* f = s == UI_ERR ? stderr : stdout;
+    if (!buf.empty()) {
+        fputs(buf.c_str(), f);
+        buf.clear();
+    }
+    return true;
+}
+
+void ui_vprintf(UiStream s, const char* fmt, va_list ap) {
+    if (!fmt) return;
+    try {
+        std::string& buf = line_buffer(s);
+        if (write_through(s, buf)) {
+            vfprintf(s == UI_ERR ? stderr : stdout, fmt, ap);
+            return;
+        }
+        buf += vformat(fmt, ap);
+        const size_t nl = buf.rfind('\n');
+        if (nl == std::string::npos) return;
+        std::string lines = buf.substr(0, nl + 1);
+        buf.erase(0, nl + 1);
+        dispatch(ev::Print{s == UI_ERR, lines}, lines.c_str(), s == UI_ERR ? stderr : stdout);
+    } catch (...) {
+    }
+}
+
+void ui_printf(UiStream s, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    ui_vprintf(s, fmt, ap);
+    va_end(ap);
+}
+
+void ui_print_flush(UiStream s) {
+    std::string& buf = line_buffer(s);
+    if (write_through(s, buf)) {
+        fflush(s == UI_ERR ? stderr : stdout);
+        return;
+    }
+    flush_line(buf, s);
+}
+
+void ui_status_model(const char* model, int context_window) {
+    dispatch(ev::StatusPatch{.model = str(model), .context_window = context_window});
+}
+
+void ui_status_tokens(int prompt_tokens, int completion_tokens) {
+    dispatch(ev::StatusPatch{.prompt_tokens = prompt_tokens, .completion_tokens = completion_tokens});
+}
+
+void ui_status_last_response(int tokens) { dispatch(ev::StatusPatch{.last_response_tokens = tokens}); }
+
+void ui_status_mode(int mode) { dispatch(ev::StatusPatch{.mode = mode}); }
+
+void ui_status_agents(int count, const char* const* tasks, const int* elapsed_secs) {
+    std::vector<std::pair<std::string, int>> agents;
+    for (int i = 0; i < count && tasks; i++) agents.emplace_back(str(tasks[i]), elapsed_secs ? elapsed_secs[i] : 0);
+    dispatch(ev::StatusPatch{.agents = std::move(agents)});
+}
+
+void ui_status_invalidate_context(void) { dispatch(ev::StatusPatch{.invalidate_context = true}); }
+
+void ui_queued(const char* const* pending, int count) {
+    std::vector<std::string> q;
+    for (int i = 0; i < count && pending; i++) q.push_back(str(pending[i]));
+    dispatch(ev::Queued{std::move(q)});
+}
+
+void ui_flush(void) {
+    ui_print_flush(UI_OUT);
+    ui_print_flush(UI_ERR);
+    Tty* t = ui().tty.get();
+    if (t && !t->pump_thread.joinable()) pump_tty(*t);
+    fflush(stdout);
+    fflush(stderr);
+}
+
+void ui_tool_stop(const char* id) { dispatch(ev::ToolStop{str(id)}); }
+
+void ui_table(const char* const* headers, int ncols, const char* const* cells, int nrows) {
+    if (!headers || ncols <= 0 || (nrows > 0 && !cells)) return;
+    try {
+        tui::TableProps p;
+        for (int c = 0; c < ncols; c++) p.columns.push_back({.header = str(headers[c])});
+        for (int r = 0; r < nrows; r++) {
+            std::vector<std::string> row;
+            for (int c = 0; c < ncols; c++) row.push_back(str(cells[r * ncols + c]));
+            p.rows.push_back(std::move(row));
+        }
+        const std::string text = tui::render_to_string(tui::Table(p), terminal_width()) + "\n";
+        dispatch(ev::Table{std::move(p)}, text.c_str(), stdout);
+    } catch (...) {
+    }
+}
+
+int ui_choose(const char* title, const UiChoice* choices, int count, const char* initial,
+              void (*on_choose)(const char*, void*), void* ctx) {
+    if (!choices || count <= 0 || !on_choose) return -1;
+    try {
+        Ui& u = ui();
+        Choice c{str(title), {}, str(initial)};
+        for (int i = 0; i < count; i++) c.items.push_back({str(choices[i].label), str(choices[i].value), ""});
+        {
+            std::lock_guard<std::mutex> lock(u.mu);
+            if (!u.active || !u.tty) return -1;
+            u.tty->choose = [on_choose, ctx](std::string v) { on_choose(v.c_str(), ctx); };
+        }
+        dispatch(ev::OpenChoice{std::move(c)});
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+void ui_tool_line(const char* line) {
+    if (line) dispatch(ev::ToolLine{line}, (std::string(line) + "\n").c_str(), stdout);
+}
+
+int ui_input_fd(void) {
+    Tty* t = ui().tty.get();
+    return t && t->raw ? STDIN_FILENO : -1;
+}
+
+int ui_wake_fd(void) {
+    Tty* t = ui().tty.get();
+    return t ? t->wake.read_fd : -1;
+}
+
+int ui_timeout_ms(void) {
+    Tty* t = ui().tty.get();
+    if (!t) return -1;
+    const std::optional<int64_t> due = t->root->next_deadline();
+    if (!due) return -1;
+    return static_cast<int>(std::max<int64_t>(0, *due - t->root->scheduler().now()));
+}
+
+void ui_pump(int stdin_ready) {
+    try {
+        Tty* t = ui().tty.get();
+        if (!t) return;
+        if (stdin_ready) {
+            char buf[4096];
+            const ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+            if (n > 0) t->root->feed_input(std::string_view(buf, static_cast<size_t>(n)));
+            else if (n == 0 && t->on_eof) t->on_eof();
+        }
+        pump_tty(*t);
+    } catch (...) {
+    }
+}
+
+/* Raw mode lasts only while something reads the prompt, so a one-shot run
+ * leaves the terminal as it found it. */
+void ui_set_line_handler(void (*on_line)(char* line), void (*on_eof)(void)) {
+    Tty* t = ui().tty.get();
+    if (!t) return;
+    t->on_line = on_line;
+    t->on_eof = on_eof;
+    if (on_line == nullptr) {
+        t->raw.reset();
+    } else if (!t->raw && isatty(STDIN_FILENO)) {
+        if (std::optional<tui::RawMode> raw = tui::RawMode::enter(STDIN_FILENO)) t->raw.emplace(std::move(*raw));
+    }
+}
+
+/* The prompt keeps its editor state private, so clearing it is the same
+ * keystrokes a user would type: start of input, kill to the end. */
+void ui_input_clear(void) {
+    Tty* t = ui().tty.get();
+    if (!t) return;
+    if (t->choose) {
+        close_choice(false, {});
+        pump_tty(*t);
+        return;
+    }
+    t->root->feed_input("\x01\x0b");
+    pump_tty(*t);
+}
+
+/* Async-signal-safe: the next pump re-reads the terminal size. */
+void ui_resize_pending(void) {
+    Tty* t = ui().tty.get();
+    if (t) pipe_notifier_send(&t->wake, 'r');
+}
+
+int ui_start_thread(void) {
+    Tty* t = ui().tty.get();
+    if (!t || t->pump_thread.joinable()) return -1;
+    t->stop = false;
+    t->pump_thread = std::thread(pump_loop, t);
+    return 0;
+}
+
+void ui_stop_thread(void) {
+    Tty* t = ui().tty.get();
+    if (!t || !t->pump_thread.joinable()) return;
+    t->stop = true;
+    pipe_notifier_send(&t->wake, 's');
+    t->pump_thread.join();
+    pump_tty(*t);
+}
+
+int ui_history_load(const char* path) { return path && tui::History::instance().load(path) ? 0 : -1; }
+
+int ui_history_save(const char* path) { return path && tui::History::instance().save(path) ? 0 : -1; }
+
+}  // extern "C"

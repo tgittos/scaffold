@@ -3,6 +3,7 @@
 #include "../util/log.h"
 #include "plugin_manager.h"
 #include "../util/app_home.h"
+#include "../ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -435,7 +436,7 @@ static int handshake_plugin(PluginProcess *plugin) {
             }
         }
         if (!known) {
-            fprintf(stderr, "Warning: plugin '%s' subscribes to unknown hook '%s'\n",
+            ui_printf(UI_ERR, "Warning: plugin '%s' subscribes to unknown hook '%s'\n",
                     plugin->manifest.name, plugin->manifest.hooks[h]);
         }
     }
@@ -477,7 +478,7 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
         for (int j = 0; j < i; j++) {
             if (!mgr->plugins[j].initialized) continue;
             if (strcmp(mgr->plugins[j].manifest.name, p->manifest.name) == 0) {
-                fprintf(stderr, "Warning: duplicate plugin name '%s' from %s "
+                ui_printf(UI_ERR, "Warning: duplicate plugin name '%s' from %s "
                                 "(already loaded from %s), shutting down duplicate\n",
                         p->manifest.name, p->path, mgr->plugins[j].path);
                 duplicate = 1;

@@ -6,6 +6,11 @@
 
 /* When >= 0, overrides the value returned by terminal_columns(). */
 static int g_test_columns = -1;
+static int g_columns_fd = STDOUT_FILENO;
+
+void terminal_set_columns_fd(int fd) {
+    g_columns_fd = fd >= 0 ? fd : STDOUT_FILENO;
+}
 
 void terminal_set_columns_for_test(int cols) {
     g_test_columns = cols;
@@ -15,7 +20,7 @@ int terminal_columns(void) {
     if (g_test_columns >= 0) {
         return g_test_columns;
     }
-    if (!isatty(STDOUT_FILENO)) {
+    if (!isatty(g_columns_fd)) {
         /* Non-TTY: return the COLUMNS env-var if set, else 80. */
         const char *env = getenv("COLUMNS");
         if (env) {
@@ -26,7 +31,7 @@ int terminal_columns(void) {
     }
     /* TTY: query the terminal. */
     struct winsize ws;
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+    if (ioctl(g_columns_fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
         return (int)ws.ws_col;
     }
     const char *env = getenv("COLUMNS");
@@ -35,24 +40,6 @@ int terminal_columns(void) {
         if (cols > 0) return cols;
     }
     return 80;
-}
-
-size_t visible_width(const char *s) {
-    if (!s) return 0;
-    size_t width = 0;
-    while (*s) {
-        /* Skip CSI escape sequences (\033[...final). */
-        if (s[0] == '\033' && s[1] == '[') {
-            s += 2;
-            while (*s && !(*s >= '@' && *s <= '~')) s++;
-            if (*s) s++;
-            continue;
-        }
-        /* Count only lead bytes of UTF-8 sequences (not continuation bytes). */
-        if (((unsigned char)*s & 0xC0) != 0x80) width++;
-        s++;
-    }
-    return width;
 }
 
 size_t tool_summary_budget(const char *tool_name) {

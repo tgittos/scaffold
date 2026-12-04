@@ -1,0 +1,243 @@
+#include "unity.h"
+#include "ui/tui/app/view.hpp"
+#include "replay.hpp"
+#include "ui/tui/components/text_input.hpp"
+#include "ui/tui/components/select_list.hpp"
+#include "ui/tui/testing.hpp"
+#include "ui/tui/text/text.hpp"
+
+#include <chrono>
+#include <sstream>
+#include <string>
+#include <vector>
+
+extern "C" void setUp(void) {}
+extern "C" void tearDown(void) {}
+
+using namespace tui;
+using namespace tui::app;
+
+static std::string view(const AppState& st, int cols = 60, int rows = 20) {
+    Scheduler sched([] { return int64_t{0}; });
+    Store<AppState> store(sched, st);
+    return render_to_string(create(App, AppProps{.store = &store}), cols, rows);
+}
+
+static std::vector<std::string> lines(const std::string& s) {
+    std::vector<std::string> out;
+    std::istringstream in(s);
+    for (std::string l; std::getline(in, l);) out.push_back(l);
+    while (!out.empty() && out.back().empty()) out.pop_back();
+    return out;
+}
+
+static AppState with_status(void) {
+    AppState s;
+    s.status.model = "gpt-x";
+    s.status.context_window = 1000;
+    s.status.prompt_tokens = 500;
+    return s;
+}
+
+static void test_footer_text(void) {
+    Status st = with_status().status;
+    TEST_ASSERT_EQUAL_STRING("50.0%/1.0k  gpt-x", footer_right(st).c_str());
+    st.last_response_tokens = 5;
+    st.completion_tokens = 20;
+    TEST_ASSERT_EQUAL_STRING("  └ 5 tokens       520 session", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  ● Working...", footer_left(st, true).c_str());
+    st.agents = {{"build the thing", 4}};
+    TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)       520 tokens", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("", footer_right(Status{}).c_str());
+}
+
+static void test_idle_prompt_and_footer(void) {
+    const std::vector<std::string> l = lines(view(with_status()));
+    TEST_ASSERT_EQUAL(2, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "50.0%/1.0k  gpt-x"));
+    TEST_ASSERT_EQUAL_STRING(">", l[1].c_str());
+}
+
+static void test_streaming_tail(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
+    reduce(s, ev::TextDelta{"done para\n\nstill go"}, 0);
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("> q", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("done para", l[2].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_EQUAL_STRING("still go", l[4].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[5].c_str(), "Working..."));
+}
+
+static void test_tool_row(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::ToolStart{"1", "shell", "ls -la"}, -3000);
+    TEST_ASSERT_NOT_NULL(strstr(view(s).c_str(), "● shell (ls -la) 3s"));
+}
+
+static void test_queued_above_footer(void) {
+    AppState s = with_status();
+    s.queued = {"next thing"};
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("(queued) next thing", l[0].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "gpt-x"));
+}
+
+static void test_narrow_footer_drops_right_first(void) {
+    AppState s = with_status();
+    s.status.last_response_tokens = 5;
+    s.status.completion_tokens = 20;
+    const std::vector<std::string> l = lines(view(s, 30));
+    TEST_ASSERT_EQUAL(2, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
+    TEST_ASSERT_TRUE(cell_width(l[0]) <= 30);
+}
+
+struct SpacingCase {
+    const char* name;
+    std::vector<Event> events;
+    const char* expected;
+};
+
+static void test_spacing_matrix(void) {
+    const std::vector<SpacingCase> cases = {
+        {"thinking then answer",
+         {ev::TurnStart{TurnKind::User, ""}, ev::ThinkingDelta{"hmm"}, ev::TextDelta{"answer"}, ev::TurnEnd{}},
+         "hmm\n\nanswer"},
+        {"answer, tool, answer",
+         {ev::TurnStart{TurnKind::User, ""}, ev::TextDelta{"a"}, ev::RoundEnd{}, ev::ToolStart{"1", "t", ""},
+          ev::ToolEnd{"1", "t", true, ""}, ev::ToolStart{"2", "u", ""}, ev::ToolEnd{"2", "u", true, ""},
+          ev::TextDelta{"b"}, ev::TurnEnd{}},
+         "a\n\n✓ t\n✓ u\n\nb"},
+        {"notice mid-stream",
+         {ev::TurnStart{TurnKind::User, ""}, ev::TextDelta{"x\n\n"}, ev::Notice{Level::Warn, "careful"},
+          ev::TextDelta{"y"}, ev::TurnEnd{}},
+         "x\n\ncareful\n\ny"},
+        {"cancel",
+         {ev::TurnStart{TurnKind::User, "go"}, ev::TextDelta{"part"}, ev::TurnEnd{.ok = false, .cancelled = true}},
+         "> go\n\npart\n\nCancelled - nothing saved to history."},
+    };
+    for (const SpacingCase& c : cases) {
+        AppState s;
+        for (const Event& e : c.events) reduce(s, e, 0);
+        std::string got = view(s);
+        const size_t prompt = got.rfind("\n>");
+        if (prompt != std::string::npos) got.erase(prompt);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(c.expected, got.c_str(), c.name);
+    }
+}
+
+static void test_prompt_keeps_input_when_rows_change(void) {
+    test::Replay r(Text({}, ""), {60, 10});
+    Store<AppState> store(r.root().scheduler(), with_status());
+    register_text_input_bindings(r.root().keymap());
+    r.render(create(App, AppProps{.store = &store}));
+    r.keys("abc");
+    store.dispatch([](AppState& s) {
+        reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+        reduce(s, ev::ToolStart{"1", "shell", "ls"}, 0);
+        s.queued = {"later"};
+    });
+    r.advance(0);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.screen().c_str(), "> abc"), r.screen().c_str());
+}
+
+static void test_long_text_item_renders_linearly(void) {
+    AppState s;
+    std::string text;
+    for (int i = 0; i < 20000; i++) text += "line " + std::to_string(i) + "\n";
+    reduce(s, ev::Print{false, text}, 0);
+    const auto start = std::chrono::steady_clock::now();
+    const std::string out = view(s, 60, 20);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "line 19999"));
+    TEST_ASSERT_LESS_THAN(800, ms);
+}
+
+static void test_table_item_snapshot(void) {
+    AppState s;
+    s.transcript.push_back({.kind = ItemKind::Table,
+                            .table = TableProps{.columns = {{.header = "ID"}, {.header = "Name"}},
+                                                .rows = {{"1", "alpha"}, {"2", "beta"}}}});
+    const std::vector<std::string> l = lines(view(s, 80));
+    const std::vector<std::string> want = {"┌────┬───────┐", "│ ID │ Name  │", "├────┼───────┤",
+                                           "│ 1  │ alpha │", "│ 2  │ beta  │", "└────┴───────┘"};
+    TEST_ASSERT_TRUE(l.size() > want.size());
+    for (size_t i = 0; i < want.size(); i++) TEST_ASSERT_EQUAL_STRING(want[i].c_str(), l[i].c_str());
+}
+
+static AppState with_choice(void) {
+    AppState s;
+    reduce(s, ev::OpenChoice{{"Model", {{"simple: gpt-a (active)", "simple", ""}, {"high: gpt-b", "high", ""}}}}, 0);
+    return s;
+}
+
+static void test_choice_replaces_prompt(void) {
+    const std::string got = view(with_choice(), 60, 10);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(got.c_str(), "Model"), got.c_str());
+    TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "simple: gpt-a (active)"));
+    TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "high: gpt-b"));
+    TEST_ASSERT_NULL_MESSAGE(strstr(got.c_str(), "> "), got.c_str());
+}
+
+static void test_choice_picks_and_cancels(void) {
+    test::Replay r(Text({}, ""), {60, 10});
+    Store<AppState> store(r.root().scheduler(), with_choice());
+    register_text_input_bindings(r.root().keymap());
+    register_select_bindings(r.root().keymap());
+    std::string picked;
+    int cancelled = 0;
+    r.render(create(App, AppProps{.store = &store,
+                                  .on_choose = [&](std::string v) { picked = v; },
+                                  .on_choose_cancel = [&] { cancelled++; }}));
+    r.keys("\x1b[B\r");
+    TEST_ASSERT_EQUAL_STRING("high", picked.c_str());
+    r.keys("\x1b");
+    r.advance(500);
+    TEST_ASSERT_EQUAL(1, cancelled);
+    store.dispatch([](AppState& s) { reduce(s, ev::CloseChoice{}, 0); });
+    r.advance(0);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.screen().c_str(), ">"), r.screen().c_str());
+}
+
+static void test_thinking_is_dim(void) {
+    test::Replay r(Text({}, ""), {60, 10});
+    Store<AppState> store(r.root().scheduler(), with_status());
+    store.dispatch([](AppState& s) {
+        reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
+        reduce(s, ev::ThinkingDelta{"done thought\n\nlive thought"}, 0);
+    });
+    r.render(create(App, AppProps{.store = &store}));
+    std::vector<std::string> l = lines(r.screen());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("done thought", l[2].c_str(), r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("live thought", l[4].c_str());
+    TEST_ASSERT_TRUE(r.vt().style_at(0, 2).dim);
+    TEST_ASSERT_TRUE(r.vt().style_at(0, 4).dim);
+    store.dispatch([](AppState& s) { reduce(s, ev::TextDelta{"answer"}, 0); });
+    r.advance(0);
+    l = lines(r.screen());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("answer", l[6].c_str(), r.screen().c_str());
+    TEST_ASSERT_TRUE(r.vt().style_at(0, 4).dim);
+    TEST_ASSERT_FALSE(r.vt().style_at(0, 6).dim);
+}
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_thinking_is_dim);
+    RUN_TEST(test_choice_replaces_prompt);
+    RUN_TEST(test_choice_picks_and_cancels);
+    RUN_TEST(test_table_item_snapshot);
+    RUN_TEST(test_footer_text);
+    RUN_TEST(test_idle_prompt_and_footer);
+    RUN_TEST(test_streaming_tail);
+    RUN_TEST(test_tool_row);
+    RUN_TEST(test_queued_above_footer);
+    RUN_TEST(test_narrow_footer_drops_right_first);
+    RUN_TEST(test_spacing_matrix);
+    RUN_TEST(test_long_text_item_renders_linearly);
+    RUN_TEST(test_prompt_keeps_input_when_rows_change);
+    return UNITY_END();
+}

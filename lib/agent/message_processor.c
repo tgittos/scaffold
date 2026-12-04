@@ -8,6 +8,7 @@
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
 #include "../plugin/hook_dispatcher.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,7 +57,7 @@ int message_processor_handle_response(AgentSession* session,
 
     if (user_message != NULL && strlen(user_message) > 0) {
         if (append_conversation_message(&session->session_data.conversation, "user", user_message) != 0) {
-            fprintf(stderr, "Warning: Failed to save user message to conversation history\n");
+            ui_printf(UI_ERR, "Warning: Failed to save user message to conversation history\n");
         }
     }
 

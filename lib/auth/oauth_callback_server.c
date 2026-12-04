@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <sys/select.h>
 #include <errno.h>
+#include "../ui/tui/app/ui.h"
 
 #define REQUEST_BUF_SIZE 4096
 
@@ -168,7 +169,7 @@ int oauth_callback_server_wait(int port, int timeout_s, OAuthCallbackResult *res
 
     if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         if (errno == EADDRINUSE) {
-            fprintf(stderr, "Error: Port %d is already in use.\n"
+            ui_printf(UI_ERR, "Error: Port %d is already in use.\n"
                     "Another scaffold instance may be running, or another process is using this port.\n"
                     "Try: lsof -i :%d\n", port, port);
         }

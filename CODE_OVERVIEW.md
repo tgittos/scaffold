@@ -46,16 +46,16 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`conversation_state.c/h`** - Conversation history append helpers (assistant messages, tool results)
 - **`tool_batch_executor.c/h`** - Batch tool execution; explicitly dispatches MCP and plugin tools (schema-only registry entries); caps each result at `tool_result_max_bytes` (default 32768) keeping head and tail around a `[... N bytes omitted ...]` marker; in a serial batch, a tool queued after a Ctrl-C gets an `interrupted` result instead of running
 - **`tool_orchestration.c/h`** - Tool call deduplication and per-batch tracking
-- **`repl.c/h`** - Read-Eval-Print-Loop for interactive mode with readline, async processing, and periodic supervisor recovery. Owns one `async_executor_t` for the session's lifetime: submissions go through `async_executor_start()`/`async_executor_continue()` instead of blocking the `select()` loop, a message typed while a turn is running is staged on `g_pending_queue` (`message_queue.c/h`) and started once the turn's `ASYNC_EVENT_*` fires, `rl_catch_signals = 0` + `rl_initialize()` keep the app's own SIGINT handler (`util/interrupt.c`) as the sole press-sensitive brain (turn running → `async_executor_cancel()`; idle → clear the input buffer), and `read_history()`/`write_history()` persist to `app_home_path("history")` (skipped for `--json` or a non-tty stdin). Lines starting with `/` are dispatched to slash commands and never forwarded to the LLM regardless of dispatch result. Subscribes to the current project's goal progress channel (`goals:<project>`, see `orchestrator/goal_progress.c`) at startup and renders new events between prompts (plain line, or a `goal_progress` JSON system event in `--json` mode); on `quit`/`exit`/EOF, warns on stderr if any of the project's goals still have a live supervisor.
-- **`async_executor.c/h`** - Non-blocking message processing using background thread with pipe notification; running flag and condition broadcast occur inside mutex to prevent signal loss. Wired into the interactive path by `repl.c` (one executor per REPL session).
-- **`message_queue.c/h`** - Plain FIFO of `strdup`'d strings; no locking since both push (readline callback) and pop (`select()` loop) run on the REPL's main thread. Used to stage messages typed while a turn is already running in the async executor.
+- **`repl.c/h`** - Read-Eval-Print-Loop for interactive mode on the terminal UI, with async processing and periodic supervisor recovery. Owns one `async_executor_t` for the session's lifetime: a submitted line opens a turn with `ui_turn_start()` and goes through `async_executor_start()`/`async_executor_continue()` instead of blocking the `select()` loop; turn commands (`/recap`) run through `async_executor_run(slash_command_run_turn)`; a message typed while a turn is running is staged on `g_pending_queue` (`message_queue.c/h`), shown with `ui_queued()` and started once the turn's `ASYNC_EVENT_*` fires, which also ends the turn with `ui_turn_end()`. The loop selects on the UI's input and wake fds and calls `ui_pump()` each iteration; the app's own SIGINT handler (`util/interrupt.c`) is the sole press-sensitive brain (turn running → `async_executor_cancel()`; idle → `ui_input_clear()`), and `ui_history_load()`/`ui_history_save()` persist to `app_home_path("history")` (terminal sink only; otherwise stdin is read line by line). Lines starting with `/` are dispatched to slash commands and never forwarded to the LLM regardless of dispatch result; handlers print through `ui_printf`, so their output joins the transcript (stderr in `--json` mode). A turn command typed during a running turn is queued like a message. Subscribes to the current project's goal progress channel (`goals:<project>`, see `orchestrator/goal_progress.c`) at startup and shows new events as notices (or `goal_progress` JSON system events in `--json` mode); on `quit`/`exit`/EOF, warns if any of the project's goals still have a live supervisor.
+- **`async_executor.c/h`** - Non-blocking message processing using background thread with pipe notification; `async_executor_run(fn, arg, free_arg)` runs any turn on the thread, and `async_executor_start`/`async_executor_continue` wrap it for `session_process_message`/`session_continue`; running flag and condition broadcast occur inside mutex to prevent signal loss. Wired into the interactive path by `repl.c` (one executor per REPL session).
+- **`message_queue.c/h`** - Plain FIFO of `strdup`'d strings; no locking since both push (line handler) and pop (`select()` loop) run on the REPL's main thread; `message_queue_peek_all()` lists the entries for the queued-input display. Used to stage messages typed while a turn is already running in the async executor.
 - **`context_enhancement.c/h`** - Split prompt builder: returns `EnhancedPromptParts` with session-stable base prompt and per-request dynamic context (repo snapshot on first turn, todo state, mode, memories, context retrieval). `build_repo_snapshot()` gathers git metadata and directory tree; `build_directory_tree()` produces a depth-limited directory listing
-- **`recap.c/h`** - Conversation recap (one-shot LLM call with no tools and a short plain-text system prompt in place of the session prompt, no history persistence); `session_generate_recap` is called by `/recap` command; `-2` (user interrupt) returns -1 silently. Startup no longer calls LLM — `repl_show_greeting` prints a static banner for new sessions, or a resume line for existing ones.
+- **`recap.c/h`** - Conversation recap (one-shot LLM call with no tools and a short plain-text system prompt in place of the session prompt, no history persistence); its token usage goes to `ui_round_end` of the unsaved turn and never into the context-window figures; `session_generate_recap` is called by `/recap` command; a user interrupt returns `-2` (the turn reports the cancel) and errors are shown as notices. Startup no longer calls LLM — `repl_show_greeting` prints a static banner for new sessions, or a resume line for existing ones.
 - **`change_report.c/h`** - Post-run change report comparing HEAD to a captured pre-run ref. `change_report_collect` runs `git log` and `git diff --shortstat` via `process_spawn_capture` (no shell, no interpolation) and returns a `change_report_t`; `change_report_format` renders it as human-readable text; `change_report_build` is the string facade (collect+format+free, returns NULL if nothing changed). JSON mode calls `json_output_change_report` with the struct directly.
 - **`oneshot_wait.c/h`** - Makes a one-shot turn (`AGENT_MODE_SINGLE_SHOT`) block until the goal(s) it created finish, instead of returning while a supervisor is still working in the background. `oneshot_wait_for_goals(session, project, started_after, poll_ms)` tracks only goals created at/after `started_after` (never a pre-existing one), polls to a terminal status, respawns a dead supervisor via `orchestrator_respawn_dead()`, and renders `goals:<project>` progress the same way the REPL does. Returns 0 (all completed), 1 (any failed — prints `Goal <name> failed: <reason>` and the supervisor log path), or 130 (interrupted — prints `goal_progress_quit_warning()`'s resume hint). `main.c` propagates 130 through to the process exit code instead of collapsing it to `EXIT_FAILURE`.
 - **`streaming_handler.c/h`** - Application-layer streaming orchestration and provider registry management; `-2` (user interrupt) prints a distinct cancellation notice (`json_output_system("cancelled", ...)` in `--json` mode, a plain stderr line otherwise) without touching the api_error path
 - **`tool_executor.c/h`** - Thin entry point for tool execution workflow (init, initial batch, clear_history support, hand-off)
-- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning
+- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning; a round failed by Ctrl+C returns `-2` without retry
 - **`prompt_mode.c/h`** - Behavioral prompt mode definitions and parsing (plan, explore, debug, review)
 
 #### `lib/session/` - Session Data Management
@@ -144,31 +144,82 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`ui.h`** - Public UI API header
 - **`output.h`** - Output formatting header
 - **`terminal.c/h`** - Terminal abstraction with colors, ANSI escapes, and layout helpers
-- **`terminal_width.c/h`** - Terminal width detection (`terminal_columns()`, 80 for non-TTY), `visible_width()`, and `tool_summary_budget()` for width-aware argument display; test hooks `terminal_set_columns_for_test()` and injectable clock support
-- **`spinner.c/h`** - Pulsing spinner for tool execution visual feedback; no-op on non-TTY stdout; shows elapsed seconds after 2s; shows a live detail line truncated to the width budget (`spinner_set_detail()`, thread-safe); injectable clock (`spinner_set_clock_for_test()`); `spinner_pause()`/`spinner_resume()` suppress frame writes without stopping the thread, used by the REPL around `rl_callback_read_char()` to avoid racing readline's redisplay
-- **`output_formatter.c/h`** - Response formatting and display for LLM responses; uses `tool_summary_budget()` for width-aware argument truncation; `format_batch_label()` for parallel tool batch labels
+- **`terminal_width.c/h`** - Terminal width detection (`terminal_columns()`, 80 for non-TTY) and `tool_summary_budget()` for width-aware argument display; `terminal_set_columns_fd()` points the query at the terminal sink's copy of the terminal while stdout is captured; test hooks `terminal_set_columns_for_test()` and injectable clock support
+- **`spinner.c/h`** - The running-tool row: `spinner_start()` (with `extract_arg_summary()`), `spinner_set_detail()` and `spinner_stop()` forward to `ui_tool_start`/`ui_tool_progress`/`ui_tool_stop`
+- **`output_formatter.c/h`** - Response formatting and display for LLM responses; uses `tool_summary_budget()` for width-aware argument truncation; `format_batch_label()` for parallel tool batch labels; `print_formatted_response_improved()` (the `--no-stream` path) emits the same thinking/text/round-end events as a streamed response
+- **`no_stdio.h`** - Force-included into every C file in `lib/` and `src/` (except `json_output.c` and the `src/tools` Python files); poisons `printf`, `puts`, `putchar`, `stdout` and `stderr` so terminal output goes through `ui_printf`. `scripts/check_no_stdio.sh` (run by `make check`) confirms a direct `printf` fails to compile
 - **`json_output.c/h`** - JSON output mode for programmatic integration (--json flag)
-- **`slash_commands.c/h`** - Slash command registry and dispatch. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
-- **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management
-- **`task_commands.c/h`** - `/tasks` command for viewing task store entries
-- **`agent_commands.c/h`** - `/agents` command for subagent and supervisor status
+
+#### `lib/ui/tui/` - Terminal UI framework (C++20, namespace `tui`)
+Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libagent.h` generator skips them.
+- **`text/utf8.cpp/hpp`** - `decode_utf8()`: one code point per call; invalid or truncated sequences decode to U+FFFD with length 1
+- **`text/width.cpp/hpp`** - `codepoint_width()` (0, 1 or 2 cells) and `is_extended_pictographic()`, binary search over `width_table.inc`
+- **`text/width_table.inc`** - Generated by `scripts/gen_width_table.py` from Unicode 18.0.0 (`uv run scripts/gen_width_table.py`; UCD cached in `out/ucd-<version>/`); do not edit
+- **`text/cluster.cpp/hpp`** - `next_cluster()`: the unit that never splits on screen. Combining marks, VS15/VS16, emoji modifiers, ZWJ sequences and regional-indicator pairs join their base; a whole escape sequence (CSI, OSC, `ESC x`) or a control character is one zero-width cluster
+- **`text/text.cpp/hpp`** - `cell_width()`, `truncate()` (end, middle or start; at the end, dropped escape sequences collapse to one trailing reset) `wrap()` (word or hard) and `expand_tabs()` (8-cell stops); all operate on whole clusters
+- **`text/text_c.cpp`, `text/text_c.h`** - C API for `lib/ui`: `ui_text_width()` (cells; escapes are zero-width) and `ui_text_truncate()` (cuts to a cell budget on character boundaries, writes invalid bytes as U+FFFD, also fits the destination buffer). Every user-visible truncation in `lib/ui/*.c` goes through it
+- **`geometry.hpp`** - `Size`, `Point`, `Rect` (integer cells)
+- **`style/style.cpp/hpp`** - `Color`, `Style`, `StylePatch` (optional fields applied over a base), `parse_color()`, `detect_style_caps()` (isatty, `NO_COLOR`, `TERM=dumb`, `COLORTERM`, `256color`, and a `color` override), `degrade()` (truecolor → 256 → 16 → none, xterm palette) and `append_sgr()` (minimal SGR transition between two styles)
+- **`style/theme.cpp/hpp`** - `Theme` (token name → `StylePatch`; unknown tokens are empty), `extended()` for overrides, built-in `theme_default()` (colours of `ansi_codes.h`) and `theme_mono()` (attributes only)
+- **`text/ansi.cpp/hpp`** - `ingest_ansi()`: SGR sequences become styled `Span`s (state carried across calls); every other escape and control is dropped except `\n` and `\t` (expanded to 8-cell stops), so untrusted text cannot move the cursor
+- **`term/backend.hpp`, `term/tty_backend.cpp`** - `Backend` (one `write()` per frame, `size()`, `caps()`); `TtyBackend` writes to a `dup()` of the terminal fd (EINTR and short writes handled; size from `TIOCGWINSZ`, then `COLUMNS`/`LINES`, then 80x24); `MemoryBackend` records bytes for tests
+- **`render/cell_buffer.cpp/hpp`** - `CellBuffer` of `Cell`s (cluster, style, wide-continuation flag); `put_text()` writes clusters inside a clip rect, never leaving half a wide cell
+- **`render/writer.cpp/hpp`** - `Writer`: the closed set of escape sequences renderers may emit, with minimal style transitions
+- **`render/differ.cpp/hpp`** - `diff_rows()`: per-row first/last changed cell, widened so runs never split a wide cell; `clear_tail` when a row shrank
+- **`render/inline_renderer.cpp/hpp`** - `InlineRenderer`: committed rows are written once above a live region that is diffed and redrawn below the scrollback; the live region is clipped to its bottom `rows - 1` rows; `on_resize()` moves up past rows the terminal may have rewrapped and repaints; one `write()` per frame inside synchronized-output markers
+- **`render/fullscreen_renderer.cpp/hpp`** - `FullscreenRenderer`: alternate screen, absolute addressing, row diffs
+- **`layout/layout.hpp`, `layout/flex.cpp`** - In-house flexbox over integer cells: direction (incl. reverse), wrap, grow/shrink/basis with the CSS §9.7 freeze loop for min/max, justify, align items/self/content, gaps, padding/margin/border, percent sizes (floored), absolute positioning against the padding box, `display_none`; leftover cells from a division go one each to items in order so children sum exactly to the container. Leaves size through a `MeasureFn`
+- **`core/element.cpp/hpp`** - Immutable element tree: `Box` (`BoxProps`, flattened layout props with side/axis/all shorthands; `to_layout()`), `Text` (`TextProps`: theme token, attribute overrides, wrap or truncate mode; nested `Text` spans), `Fragment`, `Static` (items rendered once and committed above the live region), and `create()` for function components with equality-comparable props; `Callback<Sig>` props always compare equal
+- **`core/scheduler.cpp/hpp`** - UI-thread work queue (`post()` from any thread wakes the owner), timers on an injected clock
+- **`core/hooks.hpp`, `core/reconciler.cpp`** - `Tree` (instance tree; children matched by type and key, else by position; dirty components re-render top-down; effects flush child-first after commit), `Hooks` (`use_state`, `use_state_fn`, `use_reducer`, `use_ref`, `use_memo`, `use_effect`, `use_interval`, `use_context` with `Provider<T>`, `use_store`, `use_theme`, `use_terminal_size`, `now()` (scheduler clock), `use_layout_rect` (the rect from layout; `Tree::layout()` re-renders a component whose rect the layout changed before the frame paints), `use_content_height` (a reader of the children's laid-out height, evaluated when called), `use_cursor`), `Deps`, and `Store<S>` (shared state; `dispatch()` from any thread). Setters post to the scheduler, so any thread may call them. A changed hook order aborts
+- **`render/painter.cpp/hpp`** - Paints laid-out instances into a `CellBuffer`: backgrounds, borders (single, double, round, bold, ascii; per side), text wrapped or truncated per `TextWrap` with span styles carried as SGR through the wrap, `Overflow::Hidden` clipping and `scroll_y` (clamped to the content height in hidden boxes)
+- **`core/root.cpp/hpp`** - `Root`: per pump drains work and timers, re-renders, lays out, paints, commits new `Static` items, writes one frame through the inline or fullscreen renderer, then runs effects; places the terminal cursor from the last `use_cursor` request
+- **`testing.cpp/hpp`** - `render_to_cells()` / `render_to_string()`: headless rendering with static items first
+- **`input/events.hpp`** - `KeyEvent` (code, code point, modifiers, inserted text), `PasteEvent`, `MouseEvent`, `FocusEvent`, `ResizeEvent`
+- **`input/decoder.cpp/hpp`** - `Decoder`: bytes → events across arbitrary splits; C0 controls, Alt via ESC prefix, CSI/SS3 keys with xterm modifiers, CSI u, bracketed paste as one event, SGR mouse, focus reports; a lone ESC becomes Escape after the timeout (500 ms default); unknown sequences dropped whole
+- **`term/raw_mode.cpp/hpp`** - `RawMode`: RAII termios raw input (ISIG kept so Ctrl-C still raises SIGINT)
+- **`input/focus.cpp/hpp`** - `FocusManager`: focus order is tree order; Tab/Shift-Tab cycle within the innermost scope; popping a scope restores the focus it saved; removing the focused entry moves to the next
+- **`input/keymap.cpp/hpp`** - `Keymap`: chords (`ctrl+j`, `shift+tab`, `f5`, `space`, one character) bound to named actions per context; defaults `tab` → `focus.next`, `shift+tab` → `focus.prev` in `global`
+- **`components/basic.cpp/hpp`** - `Spacer()`, `Newline(n)`, `Spinner` (frames on `use_interval`; odd ticks dim, matching the old 300 ms pulsing dot) and `ProgressBar` (eighth-cell blocks, or `#`/`-` with `ascii`; fills its row when no width is set)
+- **`components/line_editor.cpp/hpp`** - `LineEditor`: emacs-style editing over UTF-8 by cluster (motions, kill ring of 10 with consecutive kills appended, yank/yank-pop, undo coalescing inserts, history browsing that keeps the in-progress line, ctrl+r search); `register_text_input_bindings()` binds readline's emacs defaults in the `input` context
+- **`components/history.cpp/hpp`** - `History`: singleton over libhistory; entries escape `\\` and newline so multi-line input round-trips through the readline-format history file
+- **`components/text_input.cpp/hpp`** - `TextInput`: prompt (`prompt` token) plus a `LineEditor` value hard-wrapped by cluster at the available width, continuation rows indented by the prompt width; dim placeholder, optional mask, paste inserted with CR line breaks as newlines and tabs shown to 8-column stops, Enter submits (adding to `History`), ctrl+d on empty calls `on_eof`, ctrl+r shows a reverse-i-search prompt
+- **`components/scroll_view.cpp/hpp`** - `ScrollView`: fixed-height `Overflow::Hidden` window over its children; `scroll_top` pins the offset, otherwise `scroll` keymap actions move it while focused (`register_scroll_bindings`), and `follow_bottom` keeps it on the last row while it was there
+- **`components/select_list.cpp/hpp`** - `SelectModel` (case-insensitive label filter, highlight, multi-select checks; a value defaults to its label) and `SelectList` (`❯` pointer, `◉`/`◯` marks, dim hints, `/ query` filter line, `no matches` when empty, windowed to `max_visible`; `select` keymap context via `register_select_bindings`; opens a focus scope)
+- **`components/confirm.cpp/hpp`** - `Confirm`: `message (Y/n)` answered by y/n, Enter (the default) or Escape (no); opens a focus scope
+- **`components/table.cpp/hpp`** - `Table`: column widths from a flex row (`table_column_widths`: basis = set width or widest cell, shrink to the available width less borders/padding or 2-cell gaps, min 1), cells (tabs expanded, ANSI styles carried across wrapped lines) wrapped or truncated per column and aligned, a column narrowing no further than its longest word or an equal share, single/round/double/bold/ascii borders in `table.border`, bold header with a separator
+- **`components/highlight.cpp/hpp`** - Highlighter registry (`register_highlighter`, `highlighter_for` falling back to `generic_highlighter`: quoted strings with escapes and multi-line continuation via `HighlightState`, numbers outside identifiers, `//`/`#` comments), producing `HlSpan`s of `syntax.*` tokens
+- **`components/code_block.cpp/hpp`** - `CodeBlock`: round border in `code.border`, dim language header, optional dim right-aligned line numbers, hard-wrapped lines; `CodeLine()` renders one highlighted line
+- **`components/markdown_parse.cpp/hpp`** - `MarkdownStream`: line-based streaming parser; `take_stable()` hands out blocks (paragraph, ATX heading, list item with depth, code fence open/body/close, pipe table with alignments, quote, rule) once later input cannot change them, `tail()` parses the rest optimistically; `parse_inlines()` (bold, italic, code, strike, link, backslash escapes; unclosed openers literal unless optimistic) and `markdown_gap()`
+- **`components/markdown.cpp/hpp`** - `render_block()` (paragraph spans, `heading` token with level 1 underlined, list items with markers and hanging indent, code fences with `╭─`/`│`/`╰─` gutters highlighted per fence, `Table` with cell inlines rendered as SGR styles, dim italic quotes, full-width rules) and `Markdown` (a whole document, blocks separated by `markdown_gap()` rows)
+- **`app/state.hpp`, `app/reducer.cpp`** - Scaffold's UI state (`AppState`: transcript items, streaming answer/thinking `MarkdownStream`s, running tools, queued input, `Status`) and `reduce()` over the `ev::*` events: stable markdown moves into the turn's Answer/Thinking item, tool ends collect into a `✓`/`✗` ToolGroup, a cancelled turn adds one Warn notice, Unsaved turns leave token counts alone
+- **`app/ui.h`, `app/ui.cpp`** - The C API scaffold calls (`ui_init`, `ui_turn_start`/`ui_turn_end`, `ui_text_delta`, `ui_tool_*`, `ui_notice`, `ui_status_*`, `ui_queued`, `ui_flush`, and `ui_printf`/`ui_vprintf`/`ui_print_flush` with a per-thread line buffer per stream so concurrent lines never interleave); thread-safe, never throws (degrades to writing the text to stderr). `UI_SINK_AUTO` resolves to the plain sink until the terminal sink lands; JSON mode writes it to stderr. With a terminal (`UI_SINK_AUTO` and stdout a tty, TERM not dumb, not JSON or a child process) the terminal sink runs: a `Root` renders `App` over raw-mode stdin/stdout, other threads post events to `Store<AppState>` and signal a wake pipe, and the REPL drives it with `ui_input_fd`/`ui_wake_fd`/`ui_timeout_ms`/`ui_pump` (one-shot runs use `ui_start_thread`); `ui_tool_stop`/`ui_tool_line` carry the spinner row and pre-formatted tool result lines; `ui_table` commits a `Table` transcript item (bordered, columns shrink and cells wrap), rendered natively by the view and as text by the plain sink
+; `ui_choose` shows a `SelectList` of options in place of the prompt, opened on an initial value (terminal sink only), and calls back with the picked value on the UI thread; Esc, or Ctrl-C through `ui_input_clear`, closes it without a call- **`app/config_bridge.cpp/hpp`** - `load_theme(name, home)`: a built-in theme or `home/themes/<name>.json` (`extends` + `tokens`), falling back to the default with a warning; `apply_keybindings(keymap, json)`: rebinds or unbinds chords per context, skipping (with a warning) actions no context binds. The terminal sink applies the `theme`, `color` and `keybindings` config when it opens
+- **`app/capture.cpp/hpp`** - `FdCapture`: replaces fd 1 and fd 2 with pipes; a reader thread polls both and hands complete lines (a partial line after 100 ms of quiet) to a callback; destruction restores the fds and drains without waiting for inherited writers. While it runs, a fatal signal (SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL) restores the fds, replays the last 4 KB of captured stderr and what is still in the pipes to the real terminal, then re-raises under the previous disposition. `ui_capture_start`/`ui_capture_stop` turn it into `Print` items (stderr's marked `err`), and while it runs the plain sink and footer write to copies of the original fds. The terminal sink starts it in `ui_init` after its backend has taken its own copy of fd 1; `ui_shutdown` stops it
+- **`app/sinks.cpp/hpp`** - `PlainSink`: writes transcript items as they commit, rendering blocks with `render_block` + `render_to_string` at `COLUMNS` (default 80), SGR in text is dropped and no escapes are written; user messages are not echoed, warning and error notices and `UI_ERR` output go to stderr. `footer_text()`: the post-turn stderr summary (`└ N tokens   P%/window  model`)
+- **`app/view.cpp/hpp`** - `App`, the interactive screen over `Store<AppState>` (subscribed via `AppState::revision`): committed transcript through `Static`, one entry per markdown block or text line so streaming items commit progressively; thinking blocks take the `thinking` theme token; the stream tail; one `Spinner` row per running tool with elapsed seconds; queued input; the status footer (`footer_left`/`footer_right`, right side shrinks first); the `TextInput` prompt. `gap()` is the one spacing rule between items (0 between tool groups); an open `Choice` (title + `SelectList`) replaces the prompt until `on_choose` or `on_choose_cancel`
+- Input hooks (`core/hooks.hpp`): `use_input`, `use_focus`, `use_focus_manager`, `use_action`, `use_focus_scope`; `Root::feed_input()` decodes bytes and dispatches to the focused component, its ancestors, then the global keymap
+- **`slash_commands.c/h`** - Slash command registry and dispatch. Commands registered with `slash_command_register_turn` (`/recap`) run on the executor as unsaved turns through `slash_command_run_turn`, which brackets the dispatch with `ui_turn_start(UI_TURN_UNSAVED)`/`ui_turn_end`; `slash_command_is_turn()` tells the REPL which ones. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
+- **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management; `list` and `search` show one table row per chunk through `ui_table`: the ID, a Details cell (type and importance, timestamp, source on separate lines) and the content
+- **`task_commands.c/h`** - `/tasks` command for viewing task store entries; `/tasks` (ID, Status, Priority, Content, grouped by status) and `/tasks ready` (ID, Priority, Content) are tables through `ui_table`, coloured by status
+- **`agent_commands.c/h`** - `/agents` command for subagent and supervisor status; supervisors (ID, PID, Elapsed, Goal) and subagents (ID, Status, Elapsed, Task, under a running/done/failed summary) are tables through `ui_table`
 - **`goal_commands.c/h`** - `/goals` command for GOAP goal listing (current project only: action/state counts, `stalled` status, supervisor log path) and action tree display
-- **`model_commands.c/h`** - `/model` command: no args shows usage, `list` shows tiers, `<name>` switches model
-- **`recap_command.c/h`** - `/recap` command; calls `session_generate_recap` to stream a conversation summary
-- **`mode_commands.c/h`** - `/mode` command for switching behavioral prompt modes
-- **`status_line.c/h`** - Status info line rendering (busy, agents, last response, context %/window, model name). `status_line_render_info_oneshot()` writes a plain-text token/model footer to stderr for single-shot mode (no ANSI codes on non-TTY, silent in JSON mode).
+- **`model_commands.c/h`** - `/model` command: no args opens the configured tiers as a list to pick from (`ui_choose`; usage without the terminal sink), `list` shows tiers, `<name>` switches model
+- **`recap_command.c/h`** - `/recap` command; calls `session_generate_recap` to stream a conversation summary; passes `-2` through so a cancelled recap ends its turn as cancelled
+- **`mode_commands.c/h`** - `/mode` command for switching behavioral prompt modes; no args opens every mode as a list to pick from (`ui_choose`; the current mode without the terminal sink)
+- **`status_line.c/h`** - Status state (busy label, agents, tokens, context %/window, model, mode); each setter also forwards to the matching `ui_status_*` call, which the terminal UI's footer and the plain sink's post-turn summary render. `status_line_format_context()` formats the context segment for other callers
 
 #### `lib/util/` - Generic Utilities
 - **`darray.h`** - Type-safe dynamic array macros (header-only)
 - **`ptrarray.h`** - Type-safe dynamic pointer array with ownership semantics (header-only)
 - **`uuid_utils.c/h`** - UUID v4 generation and validation
-- **`interrupt.c/h`** - Cooperative Ctrl+C cancellation with signal handling
+- **`interrupt.c/h`** - Cooperative Ctrl+C cancellation with signal handling; `interrupt_set_winch_handler()` installs the terminal UI's SIGWINCH hook
 - **`common_utils.c/h`** - General utility functions (string ops, JSON extraction)
 - **`json_escape.c/h`** - JSON string escaping utilities
-- **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering)
+- **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering); lines go to the terminal through `ui_vprintf(UI_ERR, …)`
 - **`debug_output.c/h`** - JSON summarization helpers (legacy; used by log.c)
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
-- **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults)
+- **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`
 - **`prompt_loader.c/h`** - System prompt loading (core + AGENTS.md)
 - **`context_retriever.c/h`** - Vector database context retrieval for prompts
 - **`ansi_codes.h`** - Terminal color codes, box-drawing characters, and status symbols
@@ -230,9 +281,34 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 
 The test directory mirrors the source structure:
 
+#### `test/ui/tui/` - TUI Framework Tests (C++20, `def_test_cxx`)
+- **`test_utf8.cpp`** - UTF-8 decoding, including every invalid-sequence class
+- **`test_width.cpp`** - Cell width classes: combining, ZWJ, VS16, CJK, emoji, controls, soft hyphen, Hangul jamo
+- **`test_cluster.cpp`** - Cluster boundaries and widths for emoji sequences, flags, combining marks, escapes and invalid bytes
+- **`test_text.cpp`** - Cell width, truncation modes and budgets, word and hard wrapping
+- **`test_text_c.c`** - C API: widths, cell and buffer budgets, invalid UTF-8, NULL source
+- **`test_style.cpp`** - Colour parsing, degradation, capability detection, SGR transitions
+- **`test_theme_load.cpp`** - Theme files (`extends`, hex and palette colours, attribute objects), built-in names, missing or invalid files warning and falling back, keybinding rebind/unbind and unknown actions
+- **`test_theme.cpp`** - Token lookup, mono theme, overrides, every documented token defined
+- **`test_ansi.cpp`** - SGR parsing (16, 256, truecolor, partial resets), dropped escapes, tabs, invalid UTF-8
+- **`vt_screen.cpp/hpp`** - Test-only terminal model (`tui::test::VtScreen`): interprets exactly the escape subset the tui writer may emit (cursor moves, erase, SGR, alt screen, cursor visibility, sync/paste/focus/mouse modes), with pending-wrap, scrollback and wide cells; anything else is recorded in `errors()`
+- **`test_vt_screen.cpp`** - The model itself: moves, erase, scrolling, pending wrap, wide cells, modes
+- **`test_cell_buffer.cpp`** - Wide cells, clipping, overwrites, backends
+- **`test_differ.cpp`** - Row diffs and the escape writer
+- **`test_renderers.cpp`** - Inline and fullscreen renderers checked on `VtScreen`: diffs, commits, shrink, height clipping, resize, cursor, teardown
+- **`test_flex.cpp`** - Layout fixtures for each property plus invariants over 200 seeded random trees (no negative sizes, no main-axis overlap, deterministic)
+- **`test_element.cpp`** - Prop shorthands, component prop erasure, callbacks, nested spans
+- **`test_reconciler.cpp`** - Mounting, state, keyed and positional matching, effect order, memo, intervals, context, store selection, cross-thread setters, callbacks
+- **`test_paint.cpp`** - Borders, wrap and truncation, span styles and tokens, clipping and scroll, backgrounds, Static commits through Root, state updates on screen, cursor placement
+- **`test_decoder.cpp`** - Every key class, paste across feeds, mouse, focus, dropped sequences, ESC timeout, split sequences
+- **`test_focus.cpp`** - Focus manager, keymap, and replayed Tab cycling, modal scopes, handler propagation and unmounting on screen
+- **`test_basic_components.cpp`** - Spacer, Newline, spinner pulse on a fake clock, progress bar rounding and clamping
+- **`replay.hpp`** - Test-only `tui::test::Replay`: scripted input and a fake clock through `Root`, read back via `VtScreen`
+
 #### `test/ralph/` - Core Functionality Tests
 - **`test_ralph.c`** - Core Ralph functionality tests
 - **`test_iterative_loop_empty.c`** - Empty-round retry and give-up behavior of the tool loop (mock SSE server)
+- **`test_iterative_loop_cancel.c`** - A follow-up round cancelled by Ctrl+C returns without retry or backoff (mock SSE server)
 - **`test_cli_flags.c`** - CLI flag parsing tests
 - **`test_recap.c`** - Recap (including its request omitting the session system prompt), greeting banner, and thinking-callback idle-state tests (mock API server)
 - **`test_async_executor.c`** - Async executor background thread tests
@@ -274,7 +350,7 @@ The test directory mirrors the source structure:
 - **`test_todo_manager.c`** - Task management tests
 - **`test_vector_db_tool.c`** - Vector database tests
 - **`test_python_tool.c`** & **`test_python_integration.c`** - Python interpreter tests
-- **`test_subagent_tool.c`** - Subagent system tests
+- **`test_subagent_tool.c`** - Subagent system tests, including a child that streams through the display facade without starting the UI and reaches the parent as the plain text the model wrote
 - **`test_tool_param_dsl.c`** - Tool parameter DSL tests
 - **`test_goap_tools.c`** - GOAP tool unit tests (30+ tests: goal/action CRUD, persistent goals, readiness, dispatch validation, world state, summary, completion checking, plan document save/retrieve)
 - **`test_orchestrator_tool.c`** - Orchestrator tool unit tests (13 tests: execute_plan, list_goals, goal_status, start/pause/cancel_goal)
@@ -324,7 +400,6 @@ The test directory mirrors the source structure:
 - **`test_app_home.c`** - Application home directory management tests
 - **`test_project_scope.c`** - Project root resolution and index naming tests
 - **`test_pipe_notifier.c`** - Pipe notifier async notification tests
-- **`test_spinner.c`** - Tool execution spinner tests
 - **`test_terminal.c`** - Terminal abstraction tests
 
 #### `test/agent/` - Agent Module Tests
@@ -335,11 +410,15 @@ The test directory mirrors the source structure:
 
 #### `test/ui/` - UI Component Tests
 - **`test_slash_commands.c`** - Slash command registry tests including SLASH_NOT_FOUND return and repl_should_forward_to_llm helper
-- **`test_agent_commands.c`** - /agents command tests
+- **`test_ui_capture.c`** - fd capture: a stray stderr line becomes one transcript line, a partial line flushes after quiet, stop restores the fds, an abort while capturing still reaches the real stderr, 1 MB of stderr while 1000 text deltas stream finishes in order within 5 s, and the terminal sink keeps `terminal_columns()` on the terminal, and a theme warning raised while the terminal sink opens reaches stderr
+- **`test_ui_sinks.c`** - The C API and plain sink: turn text and footer, notices and tool lines, tables, JSON mode, `ui_printf` buffering and threads; through the real `display_*` entry points, one blank line at thinking→answer, answer→tool→answer, a notice mid-stream and a cancel, and a buffered response renders its markdown
+- **`test/stubs/ui_stub.c`** - The UI's C API as plain stdio, for standalone tests that link library code without the UI
+- **`test_repl_tty.cpp`, `repl_tty_child.c`** - The interactive REPL in a child process on a pty (`openpty`) against the mock API server, read back through `VtScreen`: typing during a reply survives, the footer after `/recap`, tool then reply, one cancel notice for a cancelled follow-up round, idle Ctrl-C clears the input, a bare /mode opens a list on the active mode whose pick switches mode, and Esc or Ctrl-C closes it and returns the prompt, and a resize mid-stream keeps rows within the new width and leaves scrollback intact
+- **`test_agent_commands.c`** - /agents command tests; the supervisor and subagent tables carry every field
 - **`test_goal_commands.c`** - /goals command tests
 - **`test_mode_commands.c`** - /mode command tests
 - **`test_model_commands.c`** - /model command tests (usage, list, model switching)
-- **`test_task_commands.c`** - /tasks command tests
+- **`test_task_commands.c`** - /tasks command tests; `/tasks` and `/tasks ready` render tables with every field
 
 #### `test/updater/` - Updater Tests
 - **`test_updater.c`** - Self-update system tests
@@ -355,7 +434,7 @@ The test directory mirrors the source structure:
 - **`test_darray.c`** - Dynamic array implementation tests
 - **`test_ptrarray.c`** - Pointer array implementation tests
 - **`test_document_chunker.c`** - Document chunking algorithm tests
-- **`test_memory_management.c`** - Memory management tests
+- **`test_memory_management.c`** - Memory management tests; `/memory list` and `/memory search` render a table with every chunk field
 - **`test_libagent_header.c`** - Library public API header compilation test
 
 #### Test Infrastructure
@@ -443,3 +522,4 @@ Centralized configuration:
 - **Testing**: `./scripts/run_tests.sh` - Runs the full test suite
 - **Memory Check**: `make check-valgrind` - Runs Valgrind memory analysis
 - **Clean**: `./scripts/build.sh clean` - Removes build artifacts
+- **C++20 tests**: `def_test_cxx` in `mk/tests.mk` builds a `test/**/*.cpp` Unity test with `CXXFLAGS_TUI` and links it with `cosmoc++` against the listed `lib/ui/tui` objects (no libagent)

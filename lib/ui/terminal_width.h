@@ -6,7 +6,7 @@
 /**
  * Return the terminal width in columns.
  *
- * Uses TIOCGWINSZ if stdout is a TTY, then falls back to the COLUMNS
+ * Uses TIOCGWINSZ if stdout (or the fd set by terminal_set_columns_fd) is a TTY, then falls back to the COLUMNS
  * environment variable.  Returns 80 when stdout is not a TTY and no other
  * source is available.
  *
@@ -24,10 +24,10 @@ int terminal_columns(void);
 void terminal_set_columns_for_test(int cols);
 
 /**
- * Return the visible display width of a string, excluding ANSI CSI escape
- * sequences and counting UTF-8 code-points (not bytes).
+ * Query fd instead of stdout (the terminal sink captures stdout and passes
+ * its own copy of the terminal). Pass -1 to restore stdout.
  */
-size_t visible_width(const char *s);
+void terminal_set_columns_fd(int fd);
 
 /**
  * Return the number of columns available for a tool's argument summary.

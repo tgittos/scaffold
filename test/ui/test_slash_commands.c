@@ -174,6 +174,17 @@ void test_unknown_command_message_first_token_only(void) {
     TEST_ASSERT_NULL(strstr(captured, "baz"));
 }
 
+void test_turn_commands(void) {
+    slash_commands_init(NULL);
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/recap"));
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/recap 5"));
+    TEST_ASSERT_EQUAL_INT(0, slash_command_is_turn("/help"));
+    TEST_ASSERT_EQUAL_INT(0, slash_command_is_turn("/recapx"));
+    TEST_ASSERT_EQUAL_INT(0, slash_command_is_turn("hello"));
+    TEST_ASSERT_EQUAL_INT(0, slash_command_register_turn("t", "turn", mock_handler_a));
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/t"));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -185,6 +196,7 @@ int main(void) {
     RUN_TEST(test_dispatch_null_line);
     RUN_TEST(test_dispatch_no_slash_prefix);
     RUN_TEST(test_dispatch_correct_handler);
+    RUN_TEST(test_turn_commands);
     RUN_TEST(test_dispatch_prefix_not_matched);
     RUN_TEST(test_dispatch_passes_session);
     RUN_TEST(test_dispatch_returns_handler_result);

@@ -96,6 +96,8 @@ Internal flags used by the orchestrator/subagent system (not for direct user inv
 
 **Fast tests**: Use mocks for external APIs in tests where possible.
 
+**Terminal output**: C code in `lib/` and `src/` writes to the terminal through `ui_printf`/`ui_notice` (`lib/ui/tui/app/ui.h`). `lib/ui/no_stdio.h` is force-included into those C files and poisons `printf`, `puts`, `putchar`, `stdout` and `stderr`; `fprintf` to a caller's `FILE*` still compiles. Format attributes use `format(__printf__, …)`. Only `lib/ui/json_output.c` and the `src/tools` Python translation units are exempt (`NO_STDIO` in `mk/lib.mk`). `make check` runs `scripts/check_no_stdio.sh`. Under the terminal sink fd 1 and fd 2 are pipes, so a raw `write(1, …)` or a child process's output still lands as a transcript line.
+
 **Segfaults are critical**: Fix segfaults immediately using all debugging tools at your disposal.
 
 ## Testing

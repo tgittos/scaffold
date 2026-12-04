@@ -4,6 +4,7 @@
 #include "jwt_decode.h"
 #include "../util/app_home.h"
 #include "../util/process_spawn.h"
+#include "../ui/tui/app/ui.h"
 #include <mbedtls/platform_util.h>
 #include <mbedtls/sha256.h>
 #include <stdio.h>
@@ -149,7 +150,7 @@ int openai_login(const char *db_path) {
 
     oauth2_store_t *store = get_or_create_store(db_path);
     if (!store) {
-        fprintf(stderr, "Error: Failed to initialize OAuth2 store\n");
+        ui_printf(UI_ERR, "Error: Failed to initialize OAuth2 store\n");
         return -1;
     }
 
@@ -158,17 +159,17 @@ int openai_login(const char *db_path) {
     OAuth2Error err = oauth2_store_begin_auth(store, OPENAI_PROVIDER_NAME,
                                                OPENAI_CLIENT_ID, OPENAI_SCOPE, &auth);
     if (err != OAUTH2_OK) {
-        fprintf(stderr, "Error: Failed to begin OAuth2 authorization\n");
+        ui_printf(UI_ERR, "Error: Failed to begin OAuth2 authorization\n");
         return -1;
     }
 
     if (!is_headless_env()) {
         open_browser(auth.auth_url);
-        printf("Opening browser for authentication...\n");
+        ui_printf(UI_OUT, "Opening browser for authentication...\n");
     }
 
-    printf("\nIf the browser doesn't open, visit this URL:\n\n  %s\n\n", auth.auth_url);
-    printf("Waiting for authentication...\n");
+    ui_printf(UI_OUT, "\nIf the browser doesn't open, visit this URL:\n\n  %s\n\n", auth.auth_url);
+    ui_printf(UI_OUT, "Waiting for authentication...\n");
 
     /* Wait for OAuth callback */
     OAuthCallbackResult callback = {0};
@@ -176,16 +177,16 @@ int openai_login(const char *db_path) {
 
     if (rc != 0 || !callback.success) {
         if (callback.error[0]) {
-            fprintf(stderr, "Authentication error: %s\n", callback.error);
+            ui_printf(UI_ERR, "Authentication error: %s\n", callback.error);
         } else {
-            fprintf(stderr, "Authentication timed out or failed.\n");
+            ui_printf(UI_ERR, "Authentication timed out or failed.\n");
         }
         return -1;
     }
 
     /* Verify the round-tripped state matches what we sent (CSRF protection) */
     if (strcmp(auth.state, callback.state) != 0) {
-        fprintf(stderr, "Error: OAuth state mismatch (possible CSRF attack)\n");
+        ui_printf(UI_ERR, "Error: OAuth state mismatch (possible CSRF attack)\n");
         return -1;
     }
 
@@ -193,7 +194,7 @@ int openai_login(const char *db_path) {
     err = oauth2_store_complete_auth(store, callback.state, callback.code,
                                       OPENAI_CLIENT_ID, "", DEFAULT_ACCOUNT);
     if (err != OAUTH2_OK) {
-        fprintf(stderr, "Error: Failed to exchange authorization code\n");
+        ui_printf(UI_ERR, "Error: Failed to exchange authorization code\n");
         return -1;
     }
 
@@ -207,13 +208,13 @@ int openai_login(const char *db_path) {
         char acct_id[OAUTH2_MAX_ACCOUNT_ID_LEN] = {0};
         if (jwt_extract_nested_claim(token.access_token, ACCOUNT_ID_KEY,
                                       ACCOUNT_ID_FIELD, acct_id, sizeof(acct_id)) == 0) {
-            printf("Logged in successfully (account: %s)\n", acct_id);
+            ui_printf(UI_OUT, "Logged in successfully (account: %s)\n", acct_id);
         } else {
-            printf("Logged in successfully.\n");
+            ui_printf(UI_OUT, "Logged in successfully.\n");
         }
         mbedtls_platform_zeroize(token.access_token, sizeof(token.access_token));
     } else {
-        fprintf(stderr, "Login completed but token verification failed: %s\n",
+        ui_printf(UI_ERR, "Login completed but token verification failed: %s\n",
                 oauth2_error_string(err));
         return -1;
     }
@@ -240,7 +241,7 @@ int openai_logout(const char *db_path) {
     openai_auth_cleanup();
 
     if (err == OAUTH2_OK) {
-        printf("Logged out of OpenAI.\n");
+        ui_printf(UI_OUT, "Logged out of OpenAI.\n");
         return 0;
     }
     return -1;

@@ -133,10 +133,10 @@ typedef struct OutputConfig OutputConfig;
  *   log_tool_execution_improved()
  *   cleanup_output_formatter()
  *
- * Spinner - Progress animation
+ * Spinner - Running-tool row
  *   spinner_start()
+ *   spinner_set_detail()
  *   spinner_stop()
- *   spinner_cleanup()
  *
  * JSON Output - Machine-readable output mode
  *   json_output_init()

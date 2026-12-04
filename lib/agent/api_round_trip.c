@@ -10,6 +10,7 @@
 #include "../network/http_client.h"
 #include "../tools/tool_format.h"
 #include "../ui/status_line.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,10 +65,10 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
 
         APIError err;
         get_last_api_error(&err);
-        fprintf(stderr, "%s\n", api_error_user_message(&err));
+        ui_printf(UI_ERR, "%s\n", api_error_user_message(&err));
 
         if (err.attempts_made > 1) {
-            fprintf(stderr, "   (Retried %d times)\n", err.attempts_made);
+            ui_printf(UI_ERR, "   (Retried %d times)\n", err.attempts_made);
         }
 
         LOG_DEBUG("HTTP status: %ld, Error: %s",
@@ -83,7 +84,7 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
 
     if (response.data == NULL) {
         status_line_set_idle();
-        fprintf(stderr, "Error: Empty response from API\n");
+        ui_notice(UI_ERROR, "Error: Empty response from API");
         cleanup_response(&response);
         free(post_data);
         return -1;
@@ -102,14 +103,14 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
         if (strstr(response.data, "didn't provide an API key") != NULL ||
             strstr(response.data, "Incorrect API key") != NULL ||
             strstr(response.data, "invalid_api_key") != NULL) {
-            fprintf(stderr, "API key missing or invalid.\n");
-            fprintf(stderr, "   Please set OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable\n");
+            ui_printf(UI_ERR, "API key missing or invalid.\n");
+            ui_printf(UI_ERR, "   Please set OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable\n");
         } else if (strstr(response.data, "\"error\"") != NULL) {
-            fprintf(stderr, "API request failed.\n");
+            ui_printf(UI_ERR, "API request failed.\n");
             LOG_DEBUG("API error response: %s", response.data);
         } else {
-            fprintf(stderr, "Error: Failed to parse API response\n");
-            printf("%s\n", response.data);
+            ui_notice(UI_ERROR, "Error: Failed to parse API response");
+            ui_printf(UI_OUT, "%s\n", response.data);
         }
         cleanup_response(&response);
         free(post_data);

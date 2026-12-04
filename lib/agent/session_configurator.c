@@ -13,6 +13,7 @@
 #include "../llm/llm_client.h"
 #include <mbedtls/platform_util.h>
 #include "../db/oauth2_store.h"
+#include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,13 +43,13 @@ int session_configurator_load(AgentSession* session) {
     if (session == NULL) return -1;
 
     if (config_init() != 0) {
-        fprintf(stderr, "Error: Failed to initialize configuration system\n");
+        ui_printf(UI_ERR, "Error: Failed to initialize configuration system\n");
         return -1;
     }
 
     agent_config_t *config = config_get();
     if (!config) {
-        fprintf(stderr, "Error: Failed to get configuration instance\n");
+        ui_printf(UI_ERR, "Error: Failed to get configuration instance\n");
         return -1;
     }
 
@@ -98,8 +99,8 @@ int session_configurator_load(AgentSession* session) {
         char *db = app_home_path("oauth2.db");
         if (db) {
             if (!openai_is_logged_in(db)) {
-                fprintf(stderr, "Error: Codex URL requires OpenAI authentication.\n");
-                fprintf(stderr, "   Run: scaffold --login\n");
+                ui_printf(UI_ERR, "Error: Codex URL requires OpenAI authentication.\n");
+                ui_printf(UI_ERR, "   Run: scaffold --login\n");
                 free(db);
                 return -1;
             }
@@ -116,8 +117,8 @@ int session_configurator_load(AgentSession* session) {
                 LOG_DEBUG("Using OAuth credentials for Codex API (account: %s)", account_id);
                 mbedtls_platform_zeroize(oauth_token, sizeof(oauth_token));
             } else {
-                fprintf(stderr, "Error: OAuth tokens found but credential retrieval failed.\n");
-                fprintf(stderr, "   Try: scaffold --logout && scaffold --login\n");
+                ui_printf(UI_ERR, "Error: OAuth tokens found but credential retrieval failed.\n");
+                ui_printf(UI_ERR, "   Try: scaffold --logout && scaffold --login\n");
                 free(db);
                 return -1;
             }

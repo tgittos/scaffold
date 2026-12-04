@@ -7,6 +7,7 @@
 
 #include "oauth2_store.h"
 #include "sqlite_dal.h"
+#include "../ui/tui/app/ui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -768,7 +769,7 @@ OAuth2Error oauth2_store_revoke_token(oauth2_store_t *o, const char *provider,
             if (plain_at[0] != '\0') {
                 OAuth2Error rev_err = ops->revoke_token(NULL, plain_at);
                 if (rev_err != OAUTH2_OK) {
-                    fprintf(stderr, "Warning: server-side token revocation failed "
+                    ui_printf(UI_ERR, "Warning: server-side token revocation failed "
                             "for provider '%s': %s\n", provider,
                             oauth2_error_string(rev_err));
                 }

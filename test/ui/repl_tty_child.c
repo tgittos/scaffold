@@ -1,0 +1,47 @@
+/* The child side of test_repl_tty: a configured session running the REPL on
+ * whatever terminal stdin/stdout are. */
+#include "agent/repl.h"
+#include "agent/session.h"
+#include "ui/slash_commands.h"
+#include "ui/status_line.h"
+#include "ui/tui/app/ui.h"
+#include "util/app_home.h"
+#include "util/config.h"
+
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+
+int repl_tty_child_main(void) {
+    /* One-shot runs never read the terminal, so it must stay cooked. */
+    if (getenv("REPL_TTY_ONESHOT")) {
+        ui_init(UI_SINK_AUTO, 0, 0);
+        struct termios t;
+        const int cooked = tcgetattr(STDIN_FILENO, &t) == 0 && (t.c_lflag & ICANON);
+        ui_shutdown();
+        return cooked ? 0 : 3;
+    }
+    if (getenv("REPL_TTY_IGNORE_HUP")) signal(SIGHUP, SIG_IGN);
+    char home[] = "/tmp/repl_tty_home_XXXXXX";
+    app_home_init(mkdtemp(home));
+    AgentSession session = {0};
+    session_init(&session);
+    session_load_config(&session);
+    /* Always the mock server: never a real endpoint, never a real key. */
+    free(session.session_data.config.api_url);
+    session.session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
+    free(session.session_data.config.api_key);
+    session.session_data.config.api_key = strdup("test-key");
+    free(session.session_data.config.model);
+    session.session_data.config.model = strdup("test-model");
+    config_set("api_max_retries", "0");
+    slash_commands_init(&session);
+    ui_init(UI_SINK_AUTO, 0, 0);
+    status_line_init();
+    status_line_set_model(session.session_data.config.model, session.session_data.config.context_window);
+    repl_run_session(&session, false);
+    ui_shutdown();
+    return 0;
+}

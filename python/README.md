@@ -16,8 +16,6 @@ This build shares dependencies with the main ralph project to avoid rebuilding:
 | Dependency | Version | Path |
 |------------|---------|------|
 | zlib | 1.3.1 | `../deps/zlib-1.3.1/` |
-| readline | 8.2 | `../deps/readline-8.2/` (optional) |
-| ncurses | 6.4 | `../deps/ncurses-6.4/` (optional) |
 
 If these dependencies exist (built by main `make`), they will be used automatically.
 

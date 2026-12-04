@@ -11,7 +11,7 @@ Scaffold is a portable AI-powered development companion built in C using Cosmopo
 - **Build System**: GNU Make with `./scripts/build.sh` wrapper
 - **Testing**: Unity framework (vendored in `test/unity/`)
 - **Dependencies**: All vendored in `deps/` and built with Cosmopolitan
-  - curl 8.4.0, mbedtls 3.5.1, hnswlib 0.8.0, pdfio 1.3.1, zlib 1.3.1, cJSON 1.7.18, readline 8.2, ncurses 6.4, Python 3.12
+  - curl 8.4.0, mbedtls 3.5.1, hnswlib 0.8.0, pdfio 1.3.1, zlib 1.3.1, cJSON 1.7.18, readline 8.2 (history only), Python 3.12
 
 ## Build Commands
 
