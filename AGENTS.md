@@ -7,7 +7,18 @@ Always update docs (AGENTS.md, ARCHITECTURE.md and CODE_OVERVIEW.md) before you 
 
 ## Build & Run
 
-These commands need the devcontainer's Cosmopolitan toolchain. Check with `command -v cosmocc`: if it resolves (devcontainer or Codespace), run them directly; if not (e.g. a macOS host), run them through `docker run` as shown in `docs/building-from-source.md`.
+Run every command in this section through the Docker devcontainer. The Cosmopolitan toolchain exists only inside the container — never search for, download, or install `cosmocc` on the host machine. If it isn't on PATH, that is the expected state; go straight to the docker recipe instead of trying to fix the host. The one exception: if you are already running *inside* the devcontainer (checkout mounted at `/workspaces/ralph`), run the commands directly.
+
+```bash
+docker build -t scaffold-dev .devcontainer/   # once; skip if the image already exists
+docker run --rm --privileged \
+    -v <checkout-path>:/workspaces/ralph \
+    -w /workspaces/ralph \
+    scaffold-dev \
+    ./scripts/build.sh
+```
+
+Full details in `docs/building-from-source.md`.
 
 | Command | Description |
 |---------|-------------|
@@ -75,7 +86,7 @@ Internal flags used by the orchestrator/subagent system (not for direct user inv
 
 ## Development Environment
 
-- Docker devcontainer with Cosmopolitan toolchain pre-configured
+- Docker devcontainer with Cosmopolitan toolchain pre-configured (build and test always run through it — see Build & Run)
 - `.env` has API credentials - **never read it**, only source it. Its lines have no `export`, so source it under `set -a` or child processes won't see the values
 - Use `apt` to install tooling only, not libraries (breaks portability)
 - **Python**: ALWAYS use `uv` to run Python. Use `uv run python`, `uv run <script>`, or `uv run <entrypoint>`. **Never use `python3` or `python` directly** — the embedded Python (`PYTHONHOME=/zip`) breaks system Python in subprocesses. Install uv if not present: `curl -LsSf https://astral.sh/uv/install.sh | sh`
@@ -104,7 +115,7 @@ Internal flags used by the orchestrator/subagent system (not for direct user inv
 
 **TDD workflow**: Write a failing test first, then implement to make it pass.
 
-**Build first**: Always build before running tests. Tests require compiled binaries.
+**Build first**: Always build before running tests. Tests require compiled binaries. As with Build & Run, all of these commands run through the Docker devcontainer.
 
 **Fix flaky tests**: Flaky tests are as bad as segfaults; they completely break the CI/CD system and must be fixed immediately.
 
