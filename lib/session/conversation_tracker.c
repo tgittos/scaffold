@@ -32,8 +32,8 @@ const char* conversation_tracker_index_name(void) {
 
 #define CONVERSATION_INDEX g_conversation_index
 
-/* Index dimension follows the configured embedding model (probed at
- * startup); falls back to the default when the feature is disabled. */
+/* Index dimension follows the configured embedding model (probed on
+ * first use); falls back to the default when the feature is disabled. */
 static size_t conversation_index_dimension(void) {
     return embeddings_service_get_dimension(services_get_embeddings(g_services));
 }

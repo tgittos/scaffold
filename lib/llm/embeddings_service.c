@@ -12,6 +12,7 @@
 
 struct embeddings_service {
     embeddings_config_t config;
+    int probed;
     int configured;
     size_t dimension;
     pthread_mutex_t mutex;
@@ -76,6 +77,17 @@ static int configure_and_probe(embeddings_service_t* service) {
     return 0;
 }
 
+/* The probe is a network round trip that can take as long as the model
+ * server needs to load the model, so it runs on first use, not at create. */
+static void ensure_probed(embeddings_service_t* service) {
+    pthread_mutex_lock(&service->mutex);
+    if (!service->probed) {
+        service->probed = 1;
+        service->configured = configure_and_probe(service) == 0;
+    }
+    pthread_mutex_unlock(&service->mutex);
+}
+
 embeddings_service_t* embeddings_service_create(void) {
     embeddings_service_t* service = malloc(sizeof(embeddings_service_t));
     if (service == NULL) {
@@ -87,10 +99,6 @@ embeddings_service_t* embeddings_service_create(void) {
     if (pthread_mutex_init(&service->mutex, NULL) != 0) {
         free(service);
         return NULL;
-    }
-
-    if (configure_and_probe(service) == 0) {
-        service->configured = 1;
     }
 
     return service;
@@ -113,7 +121,12 @@ void embeddings_service_destroy(embeddings_service_t* service) {
 }
 
 int embeddings_service_is_configured(embeddings_service_t* service) {
-    return service != NULL && service->configured;
+    if (service == NULL) {
+        return 0;
+    }
+
+    ensure_probed(service);
+    return service->configured;
 }
 
 int embeddings_service_get_vector(embeddings_service_t* service, const char *text, embedding_vector_t *embedding) {
@@ -121,7 +134,7 @@ int embeddings_service_get_vector(embeddings_service_t* service, const char *tex
         return -1;
     }
 
-    if (!service->configured) {
+    if (!embeddings_service_is_configured(service)) {
         return -1;
     }
 
@@ -155,7 +168,7 @@ vector_t* embeddings_service_text_to_vector(embeddings_service_t* service, const
 }
 
 size_t embeddings_service_get_dimension(embeddings_service_t* service) {
-    if (service == NULL || !service->configured || service->dimension == 0) {
+    if (!embeddings_service_is_configured(service) || service->dimension == 0) {
         return EMBEDDINGS_DIM_DEFAULT;
     }
 
@@ -185,12 +198,7 @@ int embeddings_service_reinitialize(embeddings_service_t* service) {
     }
     service->configured = 0;
     service->dimension = 0;
-
-    /* A failed probe is a valid outcome: it disables the feature.
-     * The caller checks is_configured()/get_dimension() for the new state. */
-    if (configure_and_probe(service) == 0) {
-        service->configured = 1;
-    }
+    service->probed = 0;
 
     pthread_mutex_unlock(&service->mutex);
 
