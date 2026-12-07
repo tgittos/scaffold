@@ -48,6 +48,24 @@ void test_switch_to_plan(void) {
     free_result(&r);
 }
 
+/* Freed ToolResult-sized blocks are poisoned first, so a field the tool
+ * leaves unset reads as non-zero instead of passing by luck. */
+void test_switch_does_not_request_history_clear(void) {
+    enum { N = 256 };
+    void* blocks[N];
+    for (int i = 0; i < N; i++) {
+        blocks[i] = malloc(sizeof(ToolResult));
+        TEST_ASSERT_NOT_NULL(blocks[i]);
+        memset(blocks[i], 0xFF, sizeof(ToolResult));
+    }
+    for (int i = 0; i < N; i++) free(blocks[i]);
+
+    ToolResult r = execute_switch("plan");
+    TEST_ASSERT_TRUE(r.success);
+    TEST_ASSERT_EQUAL_INT(0, r.clear_history);
+    free_result(&r);
+}
+
 void test_switch_to_debug(void) {
     ToolResult r = execute_switch("debug");
     TEST_ASSERT_EQUAL_INT(PROMPT_MODE_DEBUG, g_session.current_mode);
@@ -105,6 +123,7 @@ int main(void) {
     UNITY_BEGIN();
 
     RUN_TEST(test_switch_to_plan);
+    RUN_TEST(test_switch_does_not_request_history_clear);
     RUN_TEST(test_switch_to_debug);
     RUN_TEST(test_switch_to_explore);
     RUN_TEST(test_switch_to_review);

@@ -144,7 +144,7 @@ ToolResult* tool_result_builder_finalize(tool_result_builder_t* builder) {
         return NULL;
     }
 
-    ToolResult* result = malloc(sizeof(ToolResult));
+    ToolResult* result = calloc(1, sizeof(ToolResult));
     if (result == NULL) {
         tool_result_builder_destroy(builder);
         return NULL;
