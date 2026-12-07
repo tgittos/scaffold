@@ -163,8 +163,7 @@ static StreamingContext* streaming_send_request(AgentSession* session,
         .base = DEFAULT_STREAMING_HTTP_CONFIG.base,
         .stream_callback = stream_http_callback,
         .callback_data = ctx,
-        .low_speed_limit = 1,
-        .low_speed_time = 30
+        .stall_timeout_seconds = DEFAULT_STREAMING_HTTP_CONFIG.stall_timeout_seconds
     };
 
     /* Refresh credential before building headers if a provider is registered */

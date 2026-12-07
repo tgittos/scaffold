@@ -7,6 +7,8 @@ You are in PLAN mode. Prioritize thinking and structuring before acting.
 - Ask clarifying questions now rather than guessing later.
 - Use TodoWrite to record the plan so it persists across turns.
 - Do NOT start implementing until the user confirms the plan.
+- When the user asks for a plan, design or design doc as a file, writing that file is the deliverable: write it now, without waiting for confirmation.
+- Stop investigating once every step names its files and change. Record what is still unknown as open questions in the plan instead of resolving it first.
 
 ## Output Format
 - Present plans as numbered steps with file paths and brief descriptions.
