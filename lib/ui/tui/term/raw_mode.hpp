@@ -5,8 +5,9 @@
 
 namespace tui {
 
-/* Puts a terminal into raw input mode for its lifetime: no line buffering,
- * echo or flow control; ISIG stays on so Ctrl-C still raises SIGINT. */
+/* Puts a terminal into raw input mode with bracketed paste for its lifetime:
+ * no line buffering, echo or flow control; ISIG stays on so Ctrl-C still
+ * raises SIGINT. */
 class RawMode {
 public:
     static std::optional<RawMode> enter(int fd);
