@@ -1021,7 +1021,7 @@ The embedding system uses a parallel registry pattern to the LLM provider system
 
 ```mermaid
 graph TB
-    EmbeddingsService[Embeddings Service<br/>Singleton<br/>probes model dimension at startup] --> EmbeddingProvider[Embedding Provider<br/>embedding_provider.c/h]
+    EmbeddingsService[Embeddings Service<br/>Singleton<br/>probes model dimension on first use] --> EmbeddingProvider[Embedding Provider<br/>embedding_provider.c/h]
 
     EmbeddingProvider --> Detection{Provider Detection<br/>URL-based}
     Detection -->|api.openai.com| OpenAIEmbed[OpenAI Provider<br/>openai_embedding_provider.c]
@@ -1045,7 +1045,7 @@ graph TB
 ### Embedding Configuration
 - **Separate API URL**: `embedding_api_url` can differ from `openai_api_url`
 - **Model Selection**: Configurable via `embedding_model` setting
-- **Dimension Probing**: at startup (and on reinitialize) the service embeds a short probe text and caches the vector dimension the model actually returns; all index creation uses that value, so models of the same provider (e.g. 384-dim vs 1536-dim OpenAI models) work correctly
+- **Dimension Probing**: on first use (and first use after reinitialize) the service embeds a short probe text and caches the vector dimension the model actually returns; all index creation uses that value, so models of the same provider (e.g. 384-dim vs 1536-dim OpenAI models) work correctly
 - **Hard Disable on Probe Failure**: if the probe request fails, the embedding feature is disabled for the session — no static-dimension fallback. Consumers get zero embeddings of the default size (1536) and semantic search is unavailable; no crash
 - **Per-Request Failures Are Logged, Not Displayed**: a failed embedding request (e.g. empty text from an empty model reply) is reported through `LOG_ERROR` in the `llm` module, not the terminal, and the text is not stored
 - **Local Models**: Supports Qwen3-Embedding, all-MiniLM, all-mpnet, and others

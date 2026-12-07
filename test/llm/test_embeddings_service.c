@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 extern void hnswlib_clear_all(void);
 
@@ -284,6 +285,27 @@ void test_probe_failure_disables_feature(void) {
     embeddings_service_destroy(service);
 }
 
+void test_create_does_not_probe(void) {
+    MockAPIResponse fail = {0};
+    fail.endpoint = "/v1/embeddings";
+    fail.method = "POST";
+    fail.should_fail = 1;
+    mock_responses[0] = fail;
+    set_local_model_env();
+
+    embeddings_service_t* service = embeddings_service_create();
+    TEST_ASSERT_NOT_NULL(service);
+
+    /* The probe runs on first use, so it sees the server as it is then */
+    mock_responses[0] = mock_openai_embeddings_dynamic(dim_embedding_callback, (void*)(uintptr_t)384);
+    usleep(200 * 1000);
+
+    TEST_ASSERT_EQUAL_INT(1, embeddings_service_is_configured(service));
+    TEST_ASSERT_EQUAL_UINT(384, embeddings_service_get_dimension(service));
+
+    embeddings_service_destroy(service);
+}
+
 void test_no_api_key_local_url_configured(void) {
     /* Local servers don't require auth */
     unsetenv("OPENAI_API_KEY");
@@ -401,6 +423,7 @@ int main(int argc, char* argv[]) {
     RUN_TEST(test_empty_text_yields_no_embedding);
     RUN_TEST(test_probe_success_openai_provider);
     RUN_TEST(test_probe_failure_disables_feature);
+    RUN_TEST(test_create_does_not_probe);
     RUN_TEST(test_no_api_key_local_url_configured);
     RUN_TEST(test_no_api_key_no_url_unconfigured);
     RUN_TEST(test_config_file_url_and_model_used);

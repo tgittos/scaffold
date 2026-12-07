@@ -18,8 +18,8 @@
 
 static Services* g_services = NULL;
 
-/* Index dimension follows the configured embedding model (probed at
- * startup); falls back to the default when the feature is disabled. */
+/* Index dimension follows the configured embedding model (probed on
+ * first use); falls back to the default when the feature is disabled. */
 static size_t pdf_index_dimension(void) {
     return embeddings_service_get_dimension(services_get_embeddings(g_services));
 }
