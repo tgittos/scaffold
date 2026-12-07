@@ -177,7 +177,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`testing.cpp/hpp`** - `render_to_cells()` / `render_to_string()`: headless rendering with static items first
 - **`input/events.hpp`** - `KeyEvent` (code, code point, modifiers, inserted text), `PasteEvent`, `MouseEvent`, `FocusEvent`, `ResizeEvent`
 - **`input/decoder.cpp/hpp`** - `Decoder`: bytes → events across arbitrary splits; C0 controls, Alt via ESC prefix, CSI/SS3 keys with xterm modifiers, CSI u, bracketed paste as one event, SGR mouse, focus reports; a lone ESC becomes Escape after the timeout (500 ms default); unknown sequences dropped whole
-- **`term/raw_mode.cpp/hpp`** - `RawMode`: RAII termios raw input (ISIG kept so Ctrl-C still raises SIGINT)
+- **`term/raw_mode.cpp/hpp`** - `RawMode`: RAII termios raw input plus bracketed paste mode (ISIG kept so Ctrl-C still raises SIGINT)
 - **`input/focus.cpp/hpp`** - `FocusManager`: focus order is tree order; Tab/Shift-Tab cycle within the innermost scope; popping a scope restores the focus it saved; removing the focused entry moves to the next
 - **`input/keymap.cpp/hpp`** - `Keymap`: chords (`ctrl+j`, `shift+tab`, `f5`, `space`, one character) bound to named actions per context; defaults `tab` → `focus.next`, `shift+tab` → `focus.prev` in `global`
 - **`components/basic.cpp/hpp`** - `Spacer()`, `Newline(n)`, `Spinner` (frames on `use_interval`; odd ticks dim, matching the old 300 ms pulsing dot) and `ProgressBar` (eighth-cell blocks, or `#`/`-` with `ascii`; fills its row when no width is set)
