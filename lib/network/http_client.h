@@ -54,8 +54,10 @@ struct StreamingHTTPConfig {
     struct HTTPConfig base;
     http_stream_callback_t stream_callback;
     void *callback_data;
-    long low_speed_limit;  // Bytes/sec; curl aborts if below this for low_speed_time
-    long low_speed_time;   // Seconds
+    /* Seconds without a byte, counted only once the body has started, before
+     * the request fails as a timeout; 0 disables. A local server sends
+     * nothing while it processes the prompt, which can take minutes. */
+    long stall_timeout_seconds;
 };
 
 extern const struct StreamingHTTPConfig DEFAULT_STREAMING_HTTP_CONFIG;

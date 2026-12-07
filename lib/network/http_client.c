@@ -592,15 +592,14 @@ int http_download_file(const char *url, const char **headers,
 
 const struct StreamingHTTPConfig DEFAULT_STREAMING_HTTP_CONFIG = {
     .base = {
-        .timeout_seconds = 0, // SSE streams have no overall timeout; stall detection uses low_speed_*
+        .timeout_seconds = 0, // SSE streams have no overall timeout; stall detection uses stall_timeout_seconds
         .connect_timeout_seconds = 30,
         .follow_redirects = 0,  // 3xx is a configuration error for an SSE endpoint
         .max_redirects = 0
     },
     .stream_callback = NULL,
     .callback_data = NULL,
-    .low_speed_limit = 1,
-    .low_speed_time = 30
+    .stall_timeout_seconds = 30
 };
 
 static size_t streaming_write_callback(void *contents, size_t size, size_t nmemb, void *userp)
@@ -621,7 +620,44 @@ struct StreamingGateData {
     int data_forwarded;
     int retry_after_seconds;
     char error_body[1024];  /* first 1023 bytes of a non-2xx response body + NUL */
+    curl_off_t last_dlnow;
+    double last_progress_at;
+    int stalled;
 };
+
+static double monotonic_seconds(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static int streaming_progress_callback(void *clientp,
+    curl_off_t dltotal, curl_off_t dlnow,
+    curl_off_t ultotal, curl_off_t ulnow)
+{
+    (void)dltotal;
+    (void)ultotal;
+    (void)ulnow;
+    struct StreamingGateData *gate = (struct StreamingGateData *)clientp;
+
+    if (interrupt_pending()) return 1;
+
+    const double now = monotonic_seconds();
+    if (dlnow != gate->last_dlnow) {
+        gate->last_dlnow = dlnow;
+        gate->last_progress_at = now;
+        return 0;
+    }
+
+    const long stall = gate->user_config->stall_timeout_seconds;
+    if (dlnow == 0 || stall <= 0) return 0;
+    if (now - gate->last_progress_at >= (double)stall) {
+        gate->stalled = 1;
+        return 1;
+    }
+    return 0;
+}
 
 static size_t streaming_gate_callback(void *contents, size_t size, size_t nmemb, void *userp)
 {
@@ -718,6 +754,9 @@ int http_post_streaming(const char *url, const char *post_data,
         gate.data_forwarded = 0;
         gate.retry_after_seconds = 0;
         gate.error_body[0] = '\0';
+        gate.last_dlnow = 0;
+        gate.last_progress_at = monotonic_seconds();
+        gate.stalled = 0;
 
         curl = curl_easy_init();
         if (curl == NULL) {
@@ -758,20 +797,19 @@ int http_post_streaming(const char *url, const char *post_data,
         }
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, config->base.connect_timeout_seconds);
 
-        if (config->low_speed_limit > 0) {
-            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, config->low_speed_limit);
-            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, config->low_speed_time);
-        }
-
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, config->base.follow_redirects ? 1L : 0L);
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, config->base.max_redirects);
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, interrupt_progress_callback);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, streaming_progress_callback);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &gate);
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         if (log_http_body_enabled) {
             curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
         }
 
         res = curl_easy_perform(curl);
+        if (res == CURLE_ABORTED_BY_CALLBACK && gate.stalled) {
+            res = CURLE_OPERATION_TIMEDOUT;
+        }
 
         http_status = 0;
         if (res == CURLE_OK) {
