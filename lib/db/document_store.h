@@ -21,6 +21,8 @@ typedef struct {
     char* type;
     char* source;
     char* metadata_json;
+    /* NULL for rows written outside a session. */
+    char* session_id;
 } document_t;
 
 PTRARRAY_DECLARE(DocumentArray, document_t)
@@ -42,6 +44,29 @@ typedef struct {
 
 typedef struct document_store document_store_t;
 
+/* Session filter value that selects, and list_sessions name for, rows with
+ * no session id. */
+#define DOCUMENT_STORE_LEGACY_SESSION "legacy"
+
+typedef struct {
+    char* name;
+    size_t count;
+    size_t with_vectors;
+    /* 0 when the index has no rows. */
+    time_t first_timestamp;
+    time_t last_timestamp;
+} document_index_info_t;
+
+typedef struct {
+    char* session_id;
+    time_t first_timestamp;
+    time_t last_timestamp;
+    size_t message_count;
+    /* First 200 characters of the session's first user message; NULL when
+     * the session has none. */
+    char* preview;
+} document_session_t;
+
 /** Set the Services container for document store operations. */
 void document_store_set_services(Services* services);
 
@@ -56,18 +81,27 @@ void document_store_destroy(document_store_t* store);
 /**
  * Store a document and return its id, or -1 on failure. Ids are never reused
  * within an index. The row is kept even when the embedding is NULL or cannot
- * be added to the vector index (e.g. dimension mismatch).
+ * be added to the vector index (e.g. dimension mismatch). session_id may be
+ * NULL.
  */
 int64_t document_store_add(document_store_t* store, const char* index_name,
                        const char* content, const float* embedding,
                        size_t embedding_dim, const char* type,
-                       const char* source, const char* metadata_json);
+                       const char* source, const char* metadata_json,
+                       const char* session_id);
 
+/*
+ * The search functions below take an optional session_id filter (NULL for
+ * none); DOCUMENT_STORE_LEGACY_SESSION selects rows without a session id.
+ * Vector results are filtered after the nearest-neighbour search, so a
+ * filtered vector search draws from a pool of max(4k, 20) neighbours.
+ */
 document_search_results_t* document_store_search(document_store_t* store,
                                                 const char* index_name,
                                                 const float* query_embedding,
                                                 size_t embedding_dim,
-                                                size_t k);
+                                                size_t k,
+                                                const char* session_id);
 
 /**
  * Full-text search ranked by bm25(). Each whitespace-separated token of
@@ -78,7 +112,8 @@ document_search_results_t* document_store_search(document_store_t* store,
 document_search_results_t* document_store_search_fts(document_store_t* store,
                                                      const char* index_name,
                                                      const char* query_text,
-                                                     size_t k);
+                                                     size_t k,
+                                                     const char* session_id);
 
 /**
  * Reciprocal rank fusion of the full-text leg and, when query_embedding is
@@ -92,7 +127,8 @@ document_search_results_t* document_store_search_hybrid(document_store_t* store,
                                                         const char* query_text,
                                                         const float* query_embedding,
                                                         size_t embedding_dim,
-                                                        size_t k);
+                                                        size_t k,
+                                                        const char* session_id);
 
 document_t* document_store_get(document_store_t* store, const char* index_name, size_t id);
 
@@ -107,7 +143,8 @@ document_search_results_t* document_store_search_by_time(document_store_t* store
                                                         const char* index_name,
                                                         time_t start_time,
                                                         time_t end_time,
-                                                        size_t limit);
+                                                        size_t limit,
+                                                        const char* session_id);
 
 void document_store_free_document(document_t* doc);
 void document_store_free_results(document_search_results_t* results);
@@ -115,6 +152,25 @@ void document_store_free_results(document_search_results_t* results);
 int document_store_ensure_index(document_store_t* store, const char* index_name,
                                size_t dimension, size_t max_elements);
 
-char** document_store_list_indices(document_store_t* store, size_t* count);
+/**
+ * One entry per index, sorted by name: every index with a document_indexes
+ * row (with live-row aggregates) plus vector indexes that have no rows.
+ * Free with document_store_free_index_info().
+ */
+document_index_info_t* document_store_list_indices(document_store_t* store, size_t* count);
+void document_store_free_index_info(document_index_info_t* infos, size_t count);
+
+/** "memory", "conversation", "legacy_memory", "documents" or "other", by name prefix. */
+const char* document_index_kind(const char* index_name);
+
+/**
+ * Sessions of an index, most recently active first; rows without a session id
+ * form one DOCUMENT_STORE_LEGACY_SESSION entry. limit 0 means unlimited.
+ * Returns NULL with *count 0 when there are none or on failure.
+ * Free with document_store_free_sessions().
+ */
+document_session_t* document_store_list_sessions(document_store_t* store, const char* index_name,
+                                                 size_t limit, size_t* count);
+void document_store_free_sessions(document_session_t* sessions, size_t count);
 
 #endif

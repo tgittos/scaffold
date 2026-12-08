@@ -7,6 +7,9 @@
 #include "llm/embeddings_service.h"
 #include "util/config.h"
 #include "util/app_home.h"
+#include "session/conversation_tracker.h"
+#include "lib/tools/memory_tool.h"
+#include <cJSON.h>
 #include "../mock_api_server.h"
 #include "../mock_embeddings.h"
 #include "../mock_embeddings_server.h"
@@ -632,6 +635,149 @@ void test_vector_db_search_text_without_embeddings(void) {
     free(out);
 }
 
+static cJSON* run_tool(int (*execute)(const ToolCall*, ToolResult*), const char* args, int* success) {
+    ToolCall call = {.id = "call_id", .name = "vector_db", .arguments = (char*)args};
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute(&call, &result));
+    *success = result.success;
+    cJSON* json = cJSON_Parse(result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, result.result);
+    free(result.tool_call_id);
+    free(result.result);
+    return json;
+}
+
+static cJSON* find_by_string(cJSON* array, const char* key, const char* value) {
+    cJSON* item = NULL;
+    cJSON_ArrayForEach(item, array) {
+        const char* v = cJSON_GetStringValue(cJSON_GetObjectItem(item, key));
+        if (v != NULL && strcmp(v, value) == 0) return item;
+    }
+    return NULL;
+}
+
+static double number_of(cJSON* item, const char* key) {
+    cJSON* n = cJSON_GetObjectItem(item, key);
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsNumber(n), key);
+    return n->valuedouble;
+}
+
+void test_list_indices_reports_kind_counts_and_current_project(void) {
+    conversation_tracker_set_services(test_services);
+    memory_tool_set_services(test_services);
+    const char* conversations = conversation_tracker_index_name();
+    add_text(conversations, "hello there");
+    add_text(conversations, "second message");
+    add_text("memory_user", "user preference");
+    add_text("my_notes", "a note");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_indices_tool_call, "{}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON* indices = cJSON_GetObjectItem(json, "indices");
+    TEST_ASSERT_TRUE(cJSON_IsArray(indices));
+
+    cJSON* conv = find_by_string(indices, "name", conversations);
+    TEST_ASSERT_NOT_NULL(conv);
+    TEST_ASSERT_EQUAL_STRING("conversation", cJSON_GetStringValue(cJSON_GetObjectItem(conv, "kind")));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(conv, "current_project")));
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(conv, "count"));
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(conv, "with_vectors"));
+    TEST_ASSERT_TRUE(number_of(conv, "first_timestamp") > 0);
+    TEST_ASSERT_TRUE(number_of(conv, "last_timestamp") >= number_of(conv, "first_timestamp"));
+
+    cJSON* user = find_by_string(indices, "name", "memory_user");
+    TEST_ASSERT_NOT_NULL(user);
+    TEST_ASSERT_EQUAL_STRING("memory", cJSON_GetStringValue(cJSON_GetObjectItem(user, "kind")));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(user, "current_project")));
+
+    cJSON* notes = find_by_string(indices, "name", "my_notes");
+    TEST_ASSERT_NOT_NULL(notes);
+    TEST_ASSERT_EQUAL_STRING("other", cJSON_GetStringValue(cJSON_GetObjectItem(notes, "kind")));
+    TEST_ASSERT_EQUAL_INT(1, (int)number_of(notes, "count"));
+
+    cJSON_Delete(json);
+    memory_tool_set_services(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+static void write_conversation(const char* session_id, const char* user_text, const char* reply) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+    conversation_tracker_set_session_id(session_id);
+    TEST_ASSERT_EQUAL_INT(0, append_conversation_message(&history, "user", user_text));
+    TEST_ASSERT_EQUAL_INT(0, append_conversation_message(&history, "assistant", reply));
+    cleanup_conversation_history(&history);
+}
+
+void test_list_sessions_defaults_to_project_conversations(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-a", "question in a", "answer in a");
+    write_conversation("sess-b", "question in b", "answer in b");
+    conversation_tracker_set_session_id(NULL);
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_sessions_tool_call, "{}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_STRING(conversation_tracker_index_name(),
+                             cJSON_GetStringValue(cJSON_GetObjectItem(json, "index_name")));
+    cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(sessions));
+    cJSON* a = find_by_string(sessions, "session_id", "sess-a");
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(a, "message_count"));
+    TEST_ASSERT_EQUAL_STRING("question in a", cJSON_GetStringValue(cJSON_GetObjectItem(a, "preview")));
+    TEST_ASSERT_TRUE(number_of(a, "first_timestamp") > 0);
+    TEST_ASSERT_TRUE(number_of(a, "last_timestamp") >= number_of(a, "first_timestamp"));
+    cJSON_Delete(json);
+
+    json = run_tool(execute_vector_db_list_sessions_tool_call, "{\"limit\": 1}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(cJSON_GetObjectItem(json, "sessions")));
+    cJSON_Delete(json);
+
+    conversation_tracker_set_services(NULL);
+}
+
+void test_search_by_time_and_search_text_filter_by_session(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-a", "deploy failed with EAGAIN", "retry the deploy");
+    write_conversation("sess-b", "deploy failed with EAGAIN again", "check the logs");
+    conversation_tracker_set_session_id(NULL);
+    const char* index_name = conversation_tracker_index_name();
+
+    char args[512];
+    snprintf(args, sizeof(args), "{\"index_name\": \"%s\", \"session_id\": \"sess-a\"}", index_name);
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_search_by_time_tool_call, args, &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON* results = cJSON_GetObjectItem(json, "results");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(results));
+    cJSON* item = NULL;
+    cJSON_ArrayForEach(item, results) {
+        TEST_ASSERT_EQUAL_STRING("sess-a", cJSON_GetStringValue(cJSON_GetObjectItem(item, "session_id")));
+    }
+    cJSON_Delete(json);
+
+    const char* modes[] = {"hybrid", "fts", "vector"};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        snprintf(args, sizeof(args),
+                 "{\"index_name\": \"%s\", \"query\": \"EAGAIN\", \"session_id\": \"sess-b\", \"mode\": \"%s\"}",
+                 index_name, modes[i]);
+        json = run_tool(execute_vector_db_search_text_tool_call, args, &success);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, success, modes[i]);
+        results = cJSON_GetObjectItem(json, "results");
+        TEST_ASSERT_TRUE_MESSAGE(cJSON_GetArraySize(results) > 0, modes[i]);
+        cJSON_ArrayForEach(item, results) {
+            TEST_ASSERT_EQUAL_STRING_MESSAGE("sess-b",
+                cJSON_GetStringValue(cJSON_GetObjectItem(item, "session_id")), modes[i]);
+        }
+        cJSON_Delete(json);
+    }
+
+    conversation_tracker_set_services(NULL);
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -650,6 +796,9 @@ int main(void) {
     RUN_TEST(test_vector_db_add_text_error_handling);
     RUN_TEST(test_vector_db_search_text_modes);
     RUN_TEST(test_vector_db_search_text_without_embeddings);
+    RUN_TEST(test_list_indices_reports_kind_counts_and_current_project);
+    RUN_TEST(test_list_sessions_defaults_to_project_conversations);
+    RUN_TEST(test_search_by_time_and_search_text_filter_by_session);
     
     return UNITY_END();
 }

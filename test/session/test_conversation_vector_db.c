@@ -243,6 +243,30 @@ void test_load_skips_unanswered_user_turns(void) {
     cleanup_conversation_history(&loaded);
 }
 
+void test_conversation_writes_carry_session_id(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+    conversation_tracker_set_session_id("session-1234");
+    TEST_ASSERT_EQUAL(0, append_conversation_message(&history, "user", "with a session"));
+    conversation_tracker_set_session_id(NULL);
+    TEST_ASSERT_EQUAL(0, append_conversation_message(&history, "assistant", "without a session"));
+    cleanup_conversation_history(&history);
+
+    document_search_results_t* results = document_store_search_by_time(
+        g_test_services->document_store, conversation_tracker_index_name(), 0, time(NULL), 0, NULL);
+    TEST_ASSERT_NOT_NULL(results);
+    TEST_ASSERT_EQUAL_UINT(2, results->results.count);
+    for (size_t i = 0; i < results->results.count; i++) {
+        document_t* doc = results->results.data[i].document;
+        if (strcmp(doc->content, "with a session") == 0) {
+            TEST_ASSERT_EQUAL_STRING("session-1234", doc->session_id);
+        } else {
+            TEST_ASSERT_NULL(doc->session_id);
+        }
+    }
+    document_store_free_results(results);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -253,6 +277,7 @@ int main(void) {
     RUN_TEST(test_extended_conversation_history);
     RUN_TEST(test_search_conversation_history);
     RUN_TEST(test_sliding_window_retrieval);
+    RUN_TEST(test_conversation_writes_carry_session_id);
 
     return UNITY_END();
 }

@@ -60,7 +60,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 
 #### `lib/session/` - Session Data Management
 - **`session_manager.c/h`** - Session data structures (SessionData with config, conversation, model info)
-- **`conversation_tracker.c/h`** - Conversation history tracking with vector DB persistence, in a per-project index; loads only answered turns
+- **`conversation_tracker.c/h`** - Conversation history tracking with vector DB persistence, in a per-project index, each message tagged with the session id; loads only answered turns
 - **`conversation_compactor.c/h`** - Intelligent conversation history compression
 - **`rolling_summary.c/h`** - Rolling conversation summary generation with compaction thresholds, `CONTEXT_FULL_THRESHOLD` (0.92) for context pressure detection
 - **`token_manager.c/h`** - Token counting, allocation, and context window management
@@ -68,7 +68,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 #### `lib/db/` - Database Layer
 - **`vector_db.c/h`** - Core vector database with HNSWLIB backend
 - **`vector_db_service.c/h`** - Thread-safe vector database singleton service
-- **`document_store.c/h`** - Document storage in `scaffold.db` (`documents` table, FTS5 index kept in sync by triggers, monotonic per-index ids); the HNSW index is derived from it. Full-text search (`bm25()`) and hybrid search (reciprocal rank fusion of the FTS and vector legs). Imports legacy `documents/<index>/doc_N.json` files on create
+- **`document_store.c/h`** - Document storage in `scaffold.db` (`documents` table, FTS5 index kept in sync by triggers, monotonic per-index ids); the HNSW index is derived from it. Full-text search (`bm25()`) and hybrid search (reciprocal rank fusion of the FTS and vector legs), all searches filterable by session. Index listing with per-index aggregates and kind, and per-session listing. Imports legacy `documents/<index>/doc_N.json` files on create
 - **`metadata_store.c/h`** - Chunk metadata storage layer (separate from vectors)
 - **`task_store.c/h`** - SQLite-based persistent task storage with hierarchies and dependencies
 - **`goal_store.c/h`** - GOAP goal persistence: goal state, world state, plan_document (TEXT column), per-project scoping (`project` column stamped on insert from `goal_project_key()`, which uses the same `project_scope_index_name` helper as the todo store; `goal_store_list_by_project()`; pre-scoping rows keep a NULL project and are never listed or respawned), supervisor PID and heartbeat tracking (`supervisor_heartbeat_at`, written by `goal_store_heartbeat()`), lock/unlock API for atomic read-modify-write sequences, `goal_store_update_plan_document()`, schema migration for existing DBs
@@ -120,7 +120,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`builtin_tools.c/h`** - Registration of built-in tools
 - **`memory_tool.c/h`** - Persistent semantic memory (remember, recall_memories, forget_memory) in a per-project index plus a shared user index
 - **`pdf_tool.c/h`** - PDF processing and vector indexing
-- **`vector_db_tool.c/h`** - Vector database dispatch tool (single `vector_db` tool with `operation` enum: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time); `search_text` `mode` is `hybrid`, `fts` or `vector`
+- **`vector_db_tool.c/h`** - Vector database dispatch tool (single `vector_db` tool with `operation` enum: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions); `search_text` `mode` is `hybrid`, `fts` or `vector`; `search_text` and `search_by_time` filter by `session_id`; `list_indices` reports kind, current project, row and vector counts and timestamp range per index
 - **`subagent_tool.c/h`** - Subagent process spawning and management
 - **`subagent_process.c/h`** - Subagent process I/O and lifecycle management
 - **`messaging_tool.c/h`** - Inter-agent messaging dispatch tool (single `messaging` tool with `operation` enum: send_message, check_messages, subscribe_channel, publish_channel, check_channel_messages, get_agent_info)
@@ -200,7 +200,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`app/view.cpp/hpp`** - `App`, the interactive screen over `Store<AppState>` (subscribed via `AppState::revision`): committed transcript through `Static`, one entry per markdown block or text line so streaming items commit progressively; thinking blocks take the `thinking` theme token; the stream tail; one `Spinner` row per running tool with elapsed seconds; queued input; the status footer (`footer_left`/`footer_right`, right side shrinks first); the `TextInput` prompt. `gap()` is the one spacing rule between items (0 between tool groups), and the first live row (tail, tool, queued input or busy footer) takes it from the last committed item; the idle footer hangs directly off the transcript; an open `Choice` (title + `SelectList`) replaces the prompt until `on_choose` or `on_choose_cancel`
 - Input hooks (`core/hooks.hpp`): `use_input`, `use_focus`, `use_focus_manager`, `use_action`, `use_focus_scope`; `Root::feed_input()` decodes bytes and dispatches to the focused component, its ancestors, then the global keymap
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Commands registered with `slash_command_register_turn` (`/recap`) run on the executor as unsaved turns through `slash_command_run_turn`, which brackets the dispatch with `ui_turn_start(UI_TURN_UNSAVED)`/`ui_turn_end`; `slash_command_is_turn()` tells the REPL which ones. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
-- **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management; `list` and `search` show one table row per chunk through `ui_table`: the ID, a Details cell (type and importance, timestamp, source on separate lines) and the content
+- **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management; `indices` shows each index's kind, document and vector counts and date range; `list` and `search` show one table row per chunk through `ui_table`: the ID, a Details cell (type and importance, timestamp, source on separate lines) and the content
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries; `/tasks` (ID, Status, Priority, Content, grouped by status) and `/tasks ready` (ID, Priority, Content) are tables through `ui_table`, coloured by status
 - **`agent_commands.c/h`** - `/agents` command for subagent and supervisor status; supervisors (ID, PID, Elapsed, Goal) and subagents (ID, Status, Elapsed, Task, under a running/done/failed summary) are tables through `ui_table`
 - **`goal_commands.c/h`** - `/goals` command for GOAP goal listing (current project only: action/state counts, `stalled` status, supervisor log path) and action tree display
@@ -363,7 +363,7 @@ The test directory mirrors the source structure:
 
 #### `test/db/` - Database Tests
 - **`test_vector_db.c`** - Vector database core tests
-- **`test_document_store.c`** - Document store tests: id monotonicity, rows kept without vectors, FTS sync, FTS and hybrid search, time ordering, legacy JSON import
+- **`test_document_store.c`** - Document store tests: id monotonicity, rows kept without vectors, FTS sync, FTS and hybrid search, time ordering, legacy JSON import, index listing, session listing and filters
 - **`test_task_store.c`** - Task store persistence tests
 - **`test_message_store.c`** - Inter-agent messaging storage tests
 - **`test_sqlite_dal.c`** - SQLite Data Access Layer tests

@@ -53,7 +53,7 @@ static void auto_process_pdf_for_vector_storage(const char *file_path, const cha
     for (size_t i = 0; i < chunks->chunks.count; i++) {
         document_chunk_t *chunk = &chunks->chunks.data[i];
         vector_db_service_add_text(g_services, PDF_DOCUMENTS_INDEX,
-                                   chunk->text, "pdf_chunk", "pdf", metadata_json);
+                                   chunk->text, "pdf_chunk", "pdf", metadata_json, NULL);
     }
 
     free_chunking_result(chunks);

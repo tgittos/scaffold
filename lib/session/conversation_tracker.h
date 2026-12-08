@@ -22,6 +22,10 @@ void conversation_tracker_set_services(Services* services);
  * conversation_tracker_set_services() was called. */
 const char* conversation_tracker_index_name(void);
 
+/* Session id recorded on every conversation message written after this call;
+ * NULL clears it. */
+void conversation_tracker_set_session_id(const char* session_id);
+
 int load_conversation_history(ConversationHistory *history);
 int append_conversation_message(ConversationHistory *history, const char *role, const char *content);
 int append_tool_message(ConversationHistory *history, const char *content, const char *tool_call_id, const char *tool_name);

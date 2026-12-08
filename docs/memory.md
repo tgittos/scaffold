@@ -80,12 +80,16 @@ Use the `/memory` slash command for direct memory management:
 # Edit a memory's content (auto re-embeds)
 /memory edit 42 content "Project uses PostgreSQL 16 (upgraded from 15)"
 
-# View all vector indices
+# View every index: kind, document and vector counts, date range
 /memory indices
 
 # View statistics for an index
 /memory stats memory_user
 ```
+
+## Sessions
+
+Each conversation message is stored with the id of the session that wrote it. The `vector_db` tool can list an index's sessions with `list_sessions` (newest first, 20 by default), each with its date range, message count and the first 200 characters of its first user message. Messages stored before session ids existed are grouped as one `legacy` session. `search_by_time` and `search_text` take a `session_id`, so a whole session can be read back; `legacy` selects the messages without one.
 
 ## Context enhancement
 
