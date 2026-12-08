@@ -1,33 +1,50 @@
 #include "../unity/unity.h"
 #include "db/document_store.h"
 #include "db/vector_db_service.h"
+#include "db/sqlite_dal.h"
 #include "services/services.h"
 #include "util/app_home.h"
 
 extern void hnswlib_clear_all(void);
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #include "../test_fs_utils.h"
+
+#define DIM 128
 
 static char g_test_home[256];
 static Services* g_test_services = NULL;
+static sqlite_dal_t* g_dal = NULL;
+static document_store_t* g_store = NULL;
 
 void setUp(void) {
     snprintf(g_test_home, sizeof(g_test_home), "/tmp/test_doc_store_XXXXXX");
     TEST_ASSERT_NOT_NULL(mkdtemp(g_test_home));
     app_home_init(g_test_home);
     hnswlib_clear_all();
-    rmdir_recursive("/tmp/test_doc_store");
 
     g_test_services = services_create_empty();
-    if (g_test_services) {
-        g_test_services->vector_db = vector_db_service_create();
-    }
+    TEST_ASSERT_NOT_NULL(g_test_services);
+    g_test_services->vector_db = vector_db_service_create();
     document_store_set_services(g_test_services);
+
+    sqlite_dal_config_t cfg = SQLITE_DAL_CONFIG_DEFAULT;
+    cfg.default_name = "scaffold.db";
+    g_dal = sqlite_dal_create(&cfg);
+    TEST_ASSERT_NOT_NULL(g_dal);
+    g_store = document_store_create(g_dal);
+    TEST_ASSERT_NOT_NULL(g_store);
 }
 
 void tearDown(void) {
+    document_store_destroy(g_store);
+    g_store = NULL;
+    sqlite_dal_destroy(g_dal);
+    g_dal = NULL;
     document_store_set_services(NULL);
     if (g_test_services) {
         services_destroy(g_test_services);
@@ -35,286 +52,383 @@ void tearDown(void) {
     }
     /* After services_destroy: the vector DB's flush thread reads hnswlib's indexes. */
     hnswlib_clear_all();
-    rmdir_recursive("/tmp/test_doc_store");
     rmdir_recursive(g_test_home);
     app_home_cleanup();
 }
 
-void test_document_store_create_and_destroy(void) {
-    document_store_t* store = document_store_create("/tmp/test_doc_store");
-    TEST_ASSERT_NOT_NULL(store);
-    
-    document_store_destroy(store);
+static void fill_embedding(float* embedding, size_t dim, int seed) {
+    for (size_t j = 0; j < dim; j++) {
+        embedding[j] = (float)((size_t)seed + j) / (float)dim;
+    }
+}
+
+static int64_t add_doc(const char* index_name, const char* content, int seed) {
+    float embedding[DIM];
+    fill_embedding(embedding, DIM, seed);
+    return document_store_add(g_store, index_name, content, embedding, DIM,
+                              "test", "unit_test", NULL);
+}
+
+static int64_t query_int(const char* sql, const char* text, int64_t param) {
+    sqlite3* db = sqlite_dal_get_db(g_dal);
+    sqlite3_stmt* stmt = NULL;
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_prepare_v2(db, sql, -1, &stmt, NULL));
+    sqlite3_bind_text(stmt, 1, text, -1, SQLITE_STATIC);
+    if (sqlite3_bind_parameter_count(stmt) >= 2) sqlite3_bind_int64(stmt, 2, param);
+    int64_t value = -1;
+    if (sqlite3_step(stmt) == SQLITE_ROW) value = sqlite3_column_int64(stmt, 0);
+    sqlite3_finalize(stmt);
+    return value;
+}
+
+static int64_t has_vector(const char* index_name, int64_t id) {
+    return query_int("SELECT has_vector FROM documents WHERE index_name = ? AND id = ?",
+                     index_name, id);
+}
+
+static int64_t fts_match_count(const char* query) {
+    return query_int("SELECT COUNT(*) FROM documents_fts WHERE documents_fts MATCH ?", query, 0);
+}
+
+static void set_timestamp(const char* index_name, int64_t id, int64_t timestamp) {
+    char sql[160];
+    snprintf(sql, sizeof(sql),
+             "UPDATE documents SET timestamp = %lld WHERE index_name = '%s' AND id = %lld",
+             (long long)timestamp, index_name, (long long)id);
+    TEST_ASSERT_EQUAL_INT(0, sqlite_dal_exec(g_dal, sql));
+}
+
+void test_document_store_create_requires_dal(void) {
+    TEST_ASSERT_NULL(document_store_create(NULL));
 }
 
 void test_document_store_services_accessor(void) {
-    g_test_services->document_store = document_store_create(NULL);
-    TEST_ASSERT_NOT_NULL(g_test_services->document_store);
-
-    document_store_t* from_accessor = services_get_document_store(g_test_services);
-    TEST_ASSERT_EQUAL_PTR(g_test_services->document_store, from_accessor);
-
+    g_test_services->document_store = g_store;
+    TEST_ASSERT_EQUAL_PTR(g_store, services_get_document_store(g_test_services));
     TEST_ASSERT_NULL(services_get_document_store(NULL));
-
-    document_store_destroy(g_test_services->document_store);
     g_test_services->document_store = NULL;
 }
 
 void test_document_store_add_and_get(void) {
-    document_store_t* store = document_store_create("/tmp/test_doc_store");
-    TEST_ASSERT_NOT_NULL(store);
-    
     const char* index_name = "test_index";
-    const char* content = "This is test content for document store";
-    float embedding[128];
-    for (int i = 0; i < 128; i++) {
-        embedding[i] = (float)i / 128.0f;
-    }
-    
-    // Ensure index exists
-    int result = document_store_ensure_index(store, index_name, 128, 1000);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Add document
-    result = document_store_add(store, index_name, content, embedding, 128, 
-                               "test", "unit_test", "{\"test\": true}");
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Get document
-    document_t* doc = document_store_get(store, index_name, 0);
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+
+    float embedding[DIM];
+    fill_embedding(embedding, DIM, 0);
+    int64_t id = document_store_add(g_store, index_name, "This is test content", embedding, DIM,
+                                    "test", "unit_test", "{\"test\": true}");
+    TEST_ASSERT_EQUAL_INT64(0, id);
+    TEST_ASSERT_EQUAL_INT64(1, has_vector(index_name, id));
+
+    document_t* doc = document_store_get(g_store, index_name, (size_t)id);
     TEST_ASSERT_NOT_NULL(doc);
-    TEST_ASSERT_EQUAL_STRING(content, doc->content);
+    TEST_ASSERT_EQUAL_STRING("This is test content", doc->content);
     TEST_ASSERT_EQUAL_STRING("test", doc->type);
     TEST_ASSERT_EQUAL_STRING("unit_test", doc->source);
     TEST_ASSERT_NOT_NULL(doc->metadata_json);
-    
+    TEST_ASSERT_NOT_NULL(doc->embedding);
+    TEST_ASSERT_EQUAL_UINT(DIM, doc->embedding_dim);
     document_store_free_document(doc);
-    document_store_destroy(store);
 }
 
 void test_document_store_search(void) {
-    document_store_t* store = document_store_create("/tmp/test_doc_store");
-    TEST_ASSERT_NOT_NULL(store);
-    
     const char* index_name = "search_test_index";
-    
-    // Ensure index exists
-    int result = document_store_ensure_index(store, index_name, 128, 1000);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Add multiple documents
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
     for (int i = 0; i < 3; i++) {
         char content[100];
         snprintf(content, sizeof(content), "Document %d content", i);
-        
-        float embedding[128];
-        for (int j = 0; j < 128; j++) {
-            embedding[j] = (float)(i + j) / 128.0f;
-        }
-        
-        result = document_store_add(store, index_name, content, embedding, 128,
-                                   "test", "unit_test", NULL);
-        TEST_ASSERT_EQUAL_INT(0, result);
+        TEST_ASSERT_EQUAL_INT64(i, add_doc(index_name, content, i));
     }
-    
-    // Search for documents
-    float query_embedding[128];
-    for (int i = 0; i < 128; i++) {
-        query_embedding[i] = (float)i / 128.0f;
-    }
-    
-    document_search_results_t* results = document_store_search(store, index_name,
-                                                              query_embedding, 128, 2);
+
+    float query_embedding[DIM];
+    fill_embedding(query_embedding, DIM, 0);
+    document_search_results_t* results = document_store_search(g_store, index_name,
+                                                               query_embedding, DIM, 2);
     TEST_ASSERT_NOT_NULL(results);
     TEST_ASSERT_TRUE(results->results.count > 0);
     TEST_ASSERT_TRUE(results->results.count <= 2);
-
-    // Check that we got documents back
     for (size_t i = 0; i < results->results.count; i++) {
         TEST_ASSERT_NOT_NULL(results->results.data[i].document);
-        TEST_ASSERT_NOT_NULL(results->results.data[i].document->content);
-        TEST_ASSERT_TRUE(strstr(results->results.data[i].document->content, "Document") != NULL);
+        TEST_ASSERT_NOT_NULL(strstr(results->results.data[i].document->content, "Document"));
     }
-
     document_store_free_results(results);
-    document_store_destroy(store);
 }
 
-void test_document_store_search_by_time(void) {
-    document_store_t* store = document_store_create("/tmp/test_doc_store");
-    TEST_ASSERT_NOT_NULL(store);
-    
+void test_search_by_time_returns_newest_first_within_range_and_limit(void) {
     const char* index_name = "time_test_index";
-    time_t start_time = time(NULL);
-    
-    // Ensure index exists
-    int result = document_store_ensure_index(store, index_name, 128, 1000);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Add documents
-    for (int i = 0; i < 3; i++) {
-        char content[100];
-        snprintf(content, sizeof(content), "Time document %d", i);
-        
-        float embedding[128];
-        for (int j = 0; j < 128; j++) {
-            embedding[j] = (float)(i + j) / 128.0f;
-        }
-        
-        result = document_store_add(store, index_name, content, embedding, 128,
-                                   "test", "unit_test", NULL);
-        TEST_ASSERT_EQUAL_INT(0, result);
-        
-        usleep(100000); // Sleep 100ms between documents
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_EQUAL_INT64(i, add_doc(index_name, "time document", i));
     }
-    
-    time_t end_time = time(NULL) + 1;
-    
-    // Search by time range
-    document_search_results_t* results = document_store_search_by_time(store, index_name,
-                                                                      start_time, end_time, 10);
+    /* Timestamps out of id order, so ordering cannot come from insertion order. */
+    set_timestamp(index_name, 0, 300);
+    set_timestamp(index_name, 1, 100);
+    set_timestamp(index_name, 2, 200);
+    set_timestamp(index_name, 3, 50);
+
+    document_search_results_t* results = document_store_search_by_time(g_store, index_name,
+                                                                       75, 1000, 2);
     TEST_ASSERT_NOT_NULL(results);
-    TEST_ASSERT_EQUAL_INT(3, results->results.count);
-
-    for (size_t i = 0; i < results->results.count; i++) {
-        TEST_ASSERT_NOT_NULL(results->results.data[i].document);
-        TEST_ASSERT_TRUE(results->results.data[i].document->timestamp >= start_time);
-        TEST_ASSERT_TRUE(results->results.data[i].document->timestamp <= end_time);
-    }
-
+    TEST_ASSERT_EQUAL_UINT(2, results->results.count);
+    TEST_ASSERT_EQUAL_UINT(0, results->results.data[0].document->id);
+    TEST_ASSERT_EQUAL_INT64(300, results->results.data[0].document->timestamp);
+    TEST_ASSERT_EQUAL_UINT(2, results->results.data[1].document->id);
     document_store_free_results(results);
-    document_store_destroy(store);
+
+    results = document_store_search_by_time(g_store, index_name, 75, 1000, 0);
+    TEST_ASSERT_NOT_NULL(results);
+    TEST_ASSERT_EQUAL_UINT(3, results->results.count);
+    TEST_ASSERT_EQUAL_UINT(1, results->results.data[2].document->id);
+    document_store_free_results(results);
+
+    TEST_ASSERT_NULL(document_store_search_by_time(g_store, index_name, 1001, 2000, 10));
 }
 
 void test_document_store_update(void) {
-    document_store_t* store = document_store_create("/tmp/test_doc_store");
-    TEST_ASSERT_NOT_NULL(store);
-    
     const char* index_name = "update_test_index";
-    const char* original_content = "Original content";
-    const char* updated_content = "Updated content";
-    
-    float embedding[128];
-    for (int i = 0; i < 128; i++) {
-        embedding[i] = (float)i / 128.0f;
-    }
-    
-    // Ensure index exists
-    int result = document_store_ensure_index(store, index_name, 128, 1000);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Add document
-    result = document_store_add(store, index_name, original_content, embedding, 128,
-                               "test", "unit_test", NULL);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Update document
-    float new_embedding[128];
-    for (int i = 0; i < 128; i++) {
-        new_embedding[i] = (float)(128 - i) / 128.0f;
-    }
-    
-    result = document_store_update(store, index_name, 0, updated_content, 
-                                  new_embedding, 128, "{\"updated\": true}");
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Get updated document
-    document_t* doc = document_store_get(store, index_name, 0);
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    TEST_ASSERT_EQUAL_INT64(0, add_doc(index_name, "Original content", 0));
+
+    float embedding[DIM];
+    fill_embedding(embedding, DIM, 1);
+    TEST_ASSERT_EQUAL_INT(0, document_store_update(g_store, index_name, 0, "Updated content",
+                                                   embedding, DIM, "{\"updated\": true}"));
+
+    document_t* doc = document_store_get(g_store, index_name, 0);
     TEST_ASSERT_NOT_NULL(doc);
-    TEST_ASSERT_EQUAL_STRING(updated_content, doc->content);
-    TEST_ASSERT_NOT_NULL(doc->metadata_json);
-    TEST_ASSERT_TRUE(strstr(doc->metadata_json, "updated") != NULL);
-    
+    TEST_ASSERT_EQUAL_STRING("Updated content", doc->content);
+    TEST_ASSERT_NOT_NULL(strstr(doc->metadata_json, "updated"));
     document_store_free_document(doc);
-    document_store_destroy(store);
 }
 
 void test_document_store_delete(void) {
-    document_store_t* store = document_store_create("/tmp/test_doc_store");
-    TEST_ASSERT_NOT_NULL(store);
-    
     const char* index_name = "delete_test_index";
-    const char* content = "Document to delete";
-    
-    float embedding[128];
-    for (int i = 0; i < 128; i++) {
-        embedding[i] = (float)i / 128.0f;
-    }
-    
-    // Ensure index exists
-    int result = document_store_ensure_index(store, index_name, 128, 1000);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Add document
-    result = document_store_add(store, index_name, content, embedding, 128,
-                               "test", "unit_test", NULL);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Verify document exists
-    document_t* doc = document_store_get(store, index_name, 0);
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    TEST_ASSERT_EQUAL_INT64(0, add_doc(index_name, "Document to delete", 0));
+
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete(g_store, index_name, 0));
+    TEST_ASSERT_NULL(document_store_get(g_store, index_name, 0));
+    TEST_ASSERT_EQUAL_INT(-1, document_store_delete(g_store, index_name, 0));
+}
+
+void test_ids_never_repeat_after_delete_or_lost_vector_index(void) {
+    const char* index_name = "id_test_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    TEST_ASSERT_EQUAL_INT64(0, add_doc(index_name, "first", 0));
+    TEST_ASSERT_EQUAL_INT64(1, add_doc(index_name, "second", 1));
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete(g_store, index_name, 1));
+    TEST_ASSERT_EQUAL_INT64(2, add_doc(index_name, "third", 2));
+
+    /* An index that failed to load comes back empty; ids must not restart at 0. */
+    vector_db_t* db = vector_db_service_get_database(services_get_vector_db(g_test_services));
+    TEST_ASSERT_EQUAL_INT(VECTOR_DB_OK, vector_db_delete_index(db, index_name));
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    TEST_ASSERT_EQUAL_INT64(3, add_doc(index_name, "fourth", 3));
+
+    document_t* doc = document_store_get(g_store, index_name, 0);
     TEST_ASSERT_NOT_NULL(doc);
+    TEST_ASSERT_EQUAL_STRING("first", doc->content);
     document_store_free_document(doc);
-    
-    // Delete document
-    result = document_store_delete(store, index_name, 0);
-    TEST_ASSERT_EQUAL_INT(0, result);
-    
-    // Verify document is deleted (should return NULL)
-    doc = document_store_get(store, index_name, 0);
-    TEST_ASSERT_NULL(doc);
-    
-    document_store_destroy(store);
+}
+
+void test_dimension_mismatch_keeps_row_without_vector(void) {
+    const char* index_name = "mismatch_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+
+    float small[DIM / 2];
+    fill_embedding(small, DIM / 2, 0);
+    int64_t id = document_store_add(g_store, index_name, "wrong dimension", small, DIM / 2,
+                                    "test", "unit_test", NULL);
+    TEST_ASSERT_EQUAL_INT64(0, id);
+    TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, id));
+
+    id = document_store_add(g_store, index_name, "no embedding", NULL, 0, "test", "unit_test", NULL);
+    TEST_ASSERT_EQUAL_INT64(1, id);
+    TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, id));
+
+    document_t* doc = document_store_get(g_store, index_name, 0);
+    TEST_ASSERT_NOT_NULL(doc);
+    TEST_ASSERT_EQUAL_STRING("wrong dimension", doc->content);
+    TEST_ASSERT_NULL(doc->embedding);
+    document_store_free_document(doc);
+
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete(g_store, index_name, 0));
+    TEST_ASSERT_NULL(document_store_get(g_store, index_name, 0));
+}
+
+void test_add_text_without_embeddings_stores_row_and_no_vector(void) {
+    const char* index_name = "no_embeddings_index";
+    g_test_services->document_store = g_store;
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+
+    TEST_ASSERT_EQUAL_INT(0, vector_db_service_add_text(g_test_services, index_name,
+                                                        "stored without vectors", "text", "api", NULL));
+    TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, 0));
+    TEST_ASSERT_EQUAL_UINT(0, vector_db_service_get_index_size(services_get_vector_db(g_test_services),
+                                                               index_name));
+    g_test_services->document_store = NULL;
+}
+
+void test_fts_stays_in_sync_on_insert_update_delete(void) {
+    const char* index_name = "fts_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    TEST_ASSERT_EQUAL_INT64(0, add_doc(index_name, "read failed with EAGAIN", 0));
+    TEST_ASSERT_EQUAL_INT64(1, add_doc(index_name, "call vector_db_get_vector here", 1));
+
+    TEST_ASSERT_EQUAL_INT64(1, fts_match_count("EAGAIN"));
+    TEST_ASSERT_EQUAL_INT64(1, fts_match_count("\"vector_db_get_vector\""));
+
+    TEST_ASSERT_EQUAL_INT(0, document_store_update(g_store, index_name, 0, "read failed with EINTR",
+                                                   NULL, 0, NULL));
+    TEST_ASSERT_EQUAL_INT64(0, fts_match_count("EAGAIN"));
+    TEST_ASSERT_EQUAL_INT64(1, fts_match_count("EINTR"));
+
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete(g_store, index_name, 0));
+    TEST_ASSERT_EQUAL_INT64(0, fts_match_count("EINTR"));
+    TEST_ASSERT_EQUAL_INT64(1, fts_match_count("\"vector_db_get_vector\""));
+}
+
+static void doc_json_path(char* out, size_t len, const char* index_name, int id) {
+    snprintf(out, len, "%s/documents/%s/doc_%d.json", g_test_home, index_name, id);
+}
+
+static void write_file(const char* path, const char* body) {
+    FILE* f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs(body, f);
+    fclose(f);
+}
+
+static void write_fixture(const char* index_name) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/documents", g_test_home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/documents/%s", g_test_home, index_name);
+    mkdir(path, 0755);
+
+    doc_json_path(path, sizeof(path), index_name, 0);
+    write_file(path, "{\"id\": 0, \"content\": \"legacy zero\", \"type\": \"conversation\","
+                     " \"source\": \"user\", \"timestamp\": 1700000000,"
+                     " \"metadata\": {\"role\": \"user\"}}");
+    doc_json_path(path, sizeof(path), index_name, 3);
+    write_file(path, "{\"id\": 3, \"content\": \"legacy three\", \"type\": \"conversation\","
+                     " \"source\": \"assistant\", \"timestamp\": 1700000100}");
+}
+
+static bool path_exists(const char* path) {
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+static void recreate_store(void) {
+    document_store_destroy(g_store);
+    g_store = document_store_create(g_dal);
+    TEST_ASSERT_NOT_NULL(g_store);
+}
+
+static void assert_legacy_rows(const char* index_name) {
+    TEST_ASSERT_EQUAL_INT64(2, query_int("SELECT COUNT(*) FROM documents WHERE index_name = ?",
+                                         index_name, 0));
+    document_t* doc = document_store_get(g_store, index_name, 0);
+    TEST_ASSERT_NOT_NULL(doc);
+    TEST_ASSERT_EQUAL_STRING("legacy zero", doc->content);
+    TEST_ASSERT_EQUAL_INT64(1700000000, doc->timestamp);
+    TEST_ASSERT_EQUAL_STRING("user", doc->source);
+    TEST_ASSERT_NOT_NULL(strstr(doc->metadata_json, "\"role\""));
+    document_store_free_document(doc);
+
+    doc = document_store_get(g_store, index_name, 3);
+    TEST_ASSERT_NOT_NULL(doc);
+    TEST_ASSERT_EQUAL_STRING("legacy three", doc->content);
+    TEST_ASSERT_EQUAL_INT64(1700000100, doc->timestamp);
+    document_store_free_document(doc);
+
+    TEST_ASSERT_EQUAL_INT64(1, has_vector(index_name, 0));
+    TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, 3));
+}
+
+void test_json_import_preserves_ids_and_deletes_files_only_on_success(void) {
+    const char* index_name = "legacy_index";
+    char index_dir[512];
+    snprintf(index_dir, sizeof(index_dir), "%s/documents/%s", g_test_home, index_name);
+
+    /* HNSW holds labels 0..4 with only label 0 still live. */
+    vector_db_t* db = vector_db_service_get_database(services_get_vector_db(g_test_services));
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    for (size_t label = 0; label < 5; label++) {
+        float embedding[DIM];
+        fill_embedding(embedding, DIM, (int)label);
+        vector_t vec = {.data = embedding, .dimension = DIM};
+        TEST_ASSERT_EQUAL_INT(VECTOR_DB_OK, vector_db_add_vector(db, index_name, &vec, label));
+        if (label > 0) {
+            TEST_ASSERT_EQUAL_INT(VECTOR_DB_OK, vector_db_delete_vector(db, index_name, label));
+        }
+    }
+
+    write_fixture(index_name);
+    char bad_path[512];
+    doc_json_path(bad_path, sizeof(bad_path), index_name, 7);
+    write_file(bad_path, "{\"id\": 7, \"content\": ");
+
+    recreate_store();
+    TEST_ASSERT_NULL(document_store_get(g_store, index_name, 0));
+    TEST_ASSERT_TRUE(path_exists(bad_path));
+    char good_path[512];
+    doc_json_path(good_path, sizeof(good_path), index_name, 0);
+    TEST_ASSERT_TRUE(path_exists(good_path));
+
+    TEST_ASSERT_EQUAL_INT(0, unlink(bad_path));
+    recreate_store();
+    assert_legacy_rows(index_name);
+    TEST_ASSERT_FALSE(path_exists(good_path));
+    TEST_ASSERT_FALSE(path_exists(index_dir));
+
+    /* A second import of the same files changes nothing. */
+    write_fixture(index_name);
+    recreate_store();
+    assert_legacy_rows(index_name);
+    TEST_ASSERT_FALSE(path_exists(index_dir));
+
+    TEST_ASSERT_EQUAL_INT64(5, add_doc(index_name, "after import", 5));
 }
 
 void test_document_store_list_indices(void) {
-    document_store_t* store = document_store_create("/tmp/test_doc_store");
-    TEST_ASSERT_NOT_NULL(store);
-    
-    // Create multiple indices
     const char* indices[] = {"index1", "index2", "index3"};
     for (int i = 0; i < 3; i++) {
-        int result = document_store_ensure_index(store, indices[i], 128, 1000);
-        TEST_ASSERT_EQUAL_INT(0, result);
+        TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, indices[i], DIM, 1000));
     }
-    
-    // List indices
+
     size_t count = 0;
-    char** index_list = document_store_list_indices(store, &count);
+    char** index_list = document_store_list_indices(g_store, &count);
     TEST_ASSERT_NOT_NULL(index_list);
     TEST_ASSERT_TRUE(count >= 3);
-    
-    // Check that our indices are in the list
     for (int i = 0; i < 3; i++) {
         int found = 0;
         for (size_t j = 0; j < count; j++) {
-            if (strcmp(index_list[j], indices[i]) == 0) {
-                found = 1;
-                break;
-            }
+            if (strcmp(index_list[j], indices[i]) == 0) found = 1;
         }
         TEST_ASSERT_TRUE(found);
     }
-    
-    // Free the list
-    for (size_t i = 0; i < count; i++) {
-        free(index_list[i]);
-    }
+    for (size_t i = 0; i < count; i++) free(index_list[i]);
     free(index_list);
-    
-    document_store_destroy(store);
 }
 
 int main(void) {
     UNITY_BEGIN();
-    
-    RUN_TEST(test_document_store_create_and_destroy);
+
+    RUN_TEST(test_document_store_create_requires_dal);
     RUN_TEST(test_document_store_services_accessor);
     RUN_TEST(test_document_store_add_and_get);
     RUN_TEST(test_document_store_search);
-    RUN_TEST(test_document_store_search_by_time);
+    RUN_TEST(test_search_by_time_returns_newest_first_within_range_and_limit);
     RUN_TEST(test_document_store_update);
     RUN_TEST(test_document_store_delete);
+    RUN_TEST(test_ids_never_repeat_after_delete_or_lost_vector_index);
+    RUN_TEST(test_dimension_mismatch_keeps_row_without_vector);
+    RUN_TEST(test_add_text_without_embeddings_stores_row_and_no_vector);
+    RUN_TEST(test_fts_stays_in_sync_on_insert_update_delete);
+    RUN_TEST(test_json_import_preserves_ids_and_deletes_files_only_on_success);
     RUN_TEST(test_document_store_list_indices);
-    
+
     return UNITY_END();
 }

@@ -1,9 +1,11 @@
+#define LOG_MODULE     LOG_MOD_DB
+#define LOG_MODULE_STR "db"
+#include "../util/log.h"
 #include "document_store.h"
+#include "sqlite_dal.h"
 #include "vector_db_service.h"
-#include "hnswlib_wrapper.h"
 #include "../util/app_home.h"
 #include "../services/services.h"
-#include "util/ptrarray.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +18,7 @@ PTRARRAY_DEFINE(DocumentArray, document_t)
 DARRAY_DEFINE(DocumentResultArray, document_result_t)
 
 struct document_store {
-    char* base_path;
+    sqlite_dal_t* dal;
     vector_db_t* vector_db;
 };
 
@@ -26,335 +28,538 @@ void document_store_set_services(Services* services) {
     g_services = services;
 }
 
-static int rmdir_recursive(const char* path) {
-    DIR* dir = opendir(path);
-    if (dir == NULL) return 0;
+/* documents_fts is an external-content FTS5 table over documents.content;
+ * the triggers are what keep it in sync. */
+static const char* SCHEMA_SQL =
+    "CREATE TABLE IF NOT EXISTS document_indexes ("
+    "    name TEXT PRIMARY KEY,"
+    "    next_id INTEGER NOT NULL,"
+    "    created_at INTEGER NOT NULL"
+    ");"
+    "CREATE TABLE IF NOT EXISTS documents ("
+    "    rowid INTEGER PRIMARY KEY,"
+    "    index_name TEXT NOT NULL,"
+    "    id INTEGER NOT NULL,"
+    "    content TEXT NOT NULL,"
+    "    type TEXT,"
+    "    source TEXT,"
+    "    timestamp INTEGER NOT NULL,"
+    "    session_id TEXT,"
+    "    metadata_json TEXT,"
+    "    has_vector INTEGER NOT NULL DEFAULT 0,"
+    "    UNIQUE (index_name, id)"
+    ");"
+    "CREATE INDEX IF NOT EXISTS documents_by_time ON documents(index_name, timestamp);"
+    "CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5("
+    "    content, content='documents', content_rowid='rowid');"
+    "CREATE TRIGGER IF NOT EXISTS documents_fts_insert AFTER INSERT ON documents BEGIN"
+    "    INSERT INTO documents_fts(rowid, content) VALUES (new.rowid, new.content);"
+    " END;"
+    "CREATE TRIGGER IF NOT EXISTS documents_fts_delete AFTER DELETE ON documents BEGIN"
+    "    INSERT INTO documents_fts(documents_fts, rowid, content)"
+    "        VALUES ('delete', old.rowid, old.content);"
+    " END;"
+    "CREATE TRIGGER IF NOT EXISTS documents_fts_update AFTER UPDATE OF content ON documents BEGIN"
+    "    INSERT INTO documents_fts(documents_fts, rowid, content)"
+    "        VALUES ('delete', old.rowid, old.content);"
+    "    INSERT INTO documents_fts(rowid, content) VALUES (new.rowid, new.content);"
+    " END;";
 
-    struct dirent* entry;
-    while ((entry = readdir(dir)) != NULL) {
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-            continue;
+#define DOCUMENT_COLUMNS "id, content, type, source, timestamp, metadata_json"
+
+#define INSERT_DOCUMENT_SQL \
+    "INTO documents (index_name, id, content, type, source, timestamp, metadata_json, has_vector) " \
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
+
+typedef struct {
+    const char* index_name;
+    int64_t id;
+} BindIndexId;
+
+static int bind_index_id(sqlite3_stmt* stmt, void* data) {
+    BindIndexId* b = data;
+    sqlite3_bind_text(stmt, 1, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, b->id);
+    return 0;
+}
+
+static void bind_optional_text(sqlite3_stmt* stmt, int col, const char* value) {
+    if (value != NULL) sqlite3_bind_text(stmt, col, value, -1, SQLITE_STATIC);
+    else sqlite3_bind_null(stmt, col);
+}
+
+static int column_strdup(sqlite3_stmt* stmt, int col, char** out) {
+    const unsigned char* text = sqlite3_column_text(stmt, col);
+    *out = text != NULL ? strdup((const char*)text) : NULL;
+    return (text != NULL && *out == NULL) ? -1 : 0;
+}
+
+static void* map_document(sqlite3_stmt* stmt, void* user_data) {
+    (void)user_data;
+    document_t* doc = calloc(1, sizeof(document_t));
+    if (doc == NULL) return NULL;
+
+    doc->id = (size_t)sqlite3_column_int64(stmt, 0);
+    doc->timestamp = (time_t)sqlite3_column_int64(stmt, 4);
+    if (column_strdup(stmt, 1, &doc->content) != 0 || doc->content == NULL ||
+        column_strdup(stmt, 2, &doc->type) != 0 ||
+        column_strdup(stmt, 3, &doc->source) != 0 ||
+        column_strdup(stmt, 5, &doc->metadata_json) != 0) {
+        document_store_free_document(doc);
+        return NULL;
+    }
+    return doc;
+}
+
+static void free_document_item(void* item) {
+    document_store_free_document(item);
+}
+
+static void* map_int64(sqlite3_stmt* stmt, void* user_data) {
+    (void)user_data;
+    int64_t* value = malloc(sizeof(int64_t));
+    if (value != NULL) *value = sqlite3_column_int64(stmt, 0);
+    return value;
+}
+
+/* Runs one statement on a handle whose dal lock the caller holds. */
+static int step_done(sqlite3* db, const char* sql,
+                     sqlite_param_binder_t binder, void* binder_data) {
+    sqlite3_stmt* stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) return -1;
+    if (binder != NULL) binder(stmt, binder_data);
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE ? 0 : -1;
+}
+
+typedef struct {
+    const char* index_name;
+    int64_t next_id;
+} BindNextId;
+
+static int bind_next_id(sqlite3_stmt* stmt, void* data) {
+    BindNextId* b = data;
+    sqlite3_bind_text(stmt, 1, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, b->next_id);
+    sqlite3_bind_int64(stmt, 3, (int64_t)time(NULL));
+    return 0;
+}
+
+/* next_id only ever grows. */
+static int raise_next_id(sqlite3* db, const char* index_name, int64_t next_id) {
+    BindNextId b = {index_name, next_id};
+    return step_done(db,
+        "INSERT INTO document_indexes (name, next_id, created_at) VALUES (?1, ?2, ?3) "
+        "ON CONFLICT(name) DO UPDATE SET next_id = MAX(next_id, excluded.next_id);",
+        bind_next_id, &b);
+}
+
+static int64_t stored_next_id(sqlite3* db, const char* index_name) {
+    sqlite3_stmt* stmt = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT next_id FROM document_indexes WHERE name = ?;",
+                           -1, &stmt, NULL) != SQLITE_OK) {
+        return -1;
+    }
+    sqlite3_bind_text(stmt, 1, index_name, -1, SQLITE_STATIC);
+    int rc = sqlite3_step(stmt);
+    int64_t next_id = 0;
+    if (rc == SQLITE_ROW) next_id = sqlite3_column_int64(stmt, 0);
+    else if (rc != SQLITE_DONE) next_id = -1;
+    sqlite3_finalize(stmt);
+    return next_id;
+}
+
+typedef struct {
+    const char* index_name;
+    int64_t id;
+    const char* content;
+    const char* type;
+    const char* source;
+    int64_t timestamp;
+    const char* metadata_json;
+    int has_vector;
+} BindDocumentRow;
+
+static int bind_document_row(sqlite3_stmt* stmt, void* data) {
+    BindDocumentRow* b = data;
+    sqlite3_bind_text(stmt, 1, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, b->id);
+    sqlite3_bind_text(stmt, 3, b->content, -1, SQLITE_STATIC);
+    bind_optional_text(stmt, 4, b->type);
+    bind_optional_text(stmt, 5, b->source);
+    sqlite3_bind_int64(stmt, 6, b->timestamp);
+    bind_optional_text(stmt, 7, b->metadata_json);
+    sqlite3_bind_int(stmt, 8, b->has_vector);
+    return 0;
+}
+
+static bool vector_present(document_store_t* store, const char* index_name, size_t id) {
+    vector_t vec = {.data = NULL, .dimension = 0};
+    bool present = vector_db_get_vector(store->vector_db, index_name, id, &vec) == VECTOR_DB_OK;
+    free(vec.data);
+    return present;
+}
+
+/* ---- Legacy JSON import ---- */
+
+static char* read_text_file(const char* path) {
+    FILE* file = fopen(path, "r");
+    if (file == NULL) return NULL;
+
+    char* buffer = NULL;
+    long size = -1;
+    if (fseek(file, 0, SEEK_END) == 0) size = ftell(file);
+    if (size >= 0 && fseek(file, 0, SEEK_SET) == 0) {
+        buffer = malloc((size_t)size + 1);
+        if (buffer != NULL) {
+            size_t n = fread(buffer, 1, (size_t)size, file);
+            buffer[n] = '\0';
         }
+    }
+    fclose(file);
+    return buffer;
+}
 
-        char full_path[1024] = {0};
-        snprintf(full_path, sizeof(full_path), "%s/%s", path, entry->d_name);
-        
-        struct stat st;
-        if (stat(full_path, &st) == 0) {
-            if (S_ISDIR(st.st_mode)) {
-                rmdir_recursive(full_path);
-            } else {
-                unlink(full_path);
+static bool parse_doc_filename(const char* name, size_t* out_id) {
+    int consumed = 0;
+    if (sscanf(name, "doc_%zu.json%n", out_id, &consumed) != 1) return false;
+    return consumed > 0 && name[consumed] == '\0';
+}
+
+static int collect_doc_ids(const char* dir_path, size_t** out_ids, size_t* out_count) {
+    *out_ids = NULL;
+    *out_count = 0;
+    DIR* dir = opendir(dir_path);
+    if (dir == NULL) return -1;
+
+    size_t capacity = 0;
+    struct dirent* entry;
+    int rc = 0;
+    while ((entry = readdir(dir)) != NULL) {
+        size_t id;
+        if (!parse_doc_filename(entry->d_name, &id)) continue;
+        if (*out_count == capacity) {
+            capacity = capacity == 0 ? 64 : capacity * 2;
+            size_t* grown = realloc(*out_ids, capacity * sizeof(size_t));
+            if (grown == NULL) { rc = -1; break; }
+            *out_ids = grown;
+        }
+        (*out_ids)[(*out_count)++] = id;
+    }
+    closedir(dir);
+    if (rc != 0) {
+        free(*out_ids);
+        *out_ids = NULL;
+        *out_count = 0;
+    }
+    return rc;
+}
+
+static int import_doc_file(document_store_t* store, sqlite3* db, const char* index_name,
+                           const char* path, size_t id) {
+    char* text = read_text_file(path);
+    cJSON* json = text != NULL ? cJSON_Parse(text) : NULL;
+    free(text);
+    if (json == NULL) return -1;
+
+    cJSON* content = cJSON_GetObjectItem(json, "content");
+    cJSON* timestamp = cJSON_GetObjectItem(json, "timestamp");
+    if (!cJSON_IsString(content) || !cJSON_IsNumber(timestamp)) {
+        cJSON_Delete(json);
+        return -1;
+    }
+
+    cJSON* metadata = cJSON_GetObjectItem(json, "metadata");
+    char* metadata_json = metadata != NULL ? cJSON_PrintUnformatted(metadata) : NULL;
+    if (metadata != NULL && metadata_json == NULL) {
+        cJSON_Delete(json);
+        return -1;
+    }
+
+    BindDocumentRow row = {
+        .index_name = index_name,
+        .id = (int64_t)id,
+        .content = cJSON_GetStringValue(content),
+        .type = cJSON_GetStringValue(cJSON_GetObjectItem(json, "type")),
+        .source = cJSON_GetStringValue(cJSON_GetObjectItem(json, "source")),
+        .timestamp = (int64_t)timestamp->valuedouble,
+        .metadata_json = metadata_json,
+        .has_vector = vector_present(store, index_name, id) ? 1 : 0,
+    };
+    int rc = step_done(db, "INSERT OR IGNORE " INSERT_DOCUMENT_SQL, bind_document_row, &row);
+
+    free(metadata_json);
+    cJSON_Delete(json);
+    return rc;
+}
+
+typedef struct {
+    const char* index_name;
+    const char* ids_json;
+} BindImportedIds;
+
+static int bind_imported_ids(sqlite3_stmt* stmt, void* data) {
+    BindImportedIds* b = data;
+    sqlite3_bind_text(stmt, 1, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, b->ids_json, -1, SQLITE_STATIC);
+    return 0;
+}
+
+static int64_t count_present_ids(document_store_t* store, const char* index_name,
+                                 const size_t* ids, size_t count) {
+    cJSON* array = cJSON_CreateArray();
+    if (array == NULL) return -1;
+    for (size_t i = 0; i < count; i++) {
+        cJSON_AddItemToArray(array, cJSON_CreateNumber((double)ids[i]));
+    }
+    char* ids_json = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    if (ids_json == NULL) return -1;
+
+    BindImportedIds b = {index_name, ids_json};
+    int64_t* found = sqlite_dal_query_one_p(store->dal,
+        "SELECT COUNT(*) FROM documents WHERE index_name = ?1 "
+        "AND id IN (SELECT value FROM json_each(?2));",
+        bind_imported_ids, &b, map_int64, NULL);
+    free(ids_json);
+
+    int64_t result = found != NULL ? *found : -1;
+    free(found);
+    return result;
+}
+
+/* All files of an index go in one transaction. The files are deleted only
+ * once that transaction has committed and every parsed id is present. */
+static void import_legacy_index(document_store_t* store, const char* index_name,
+                                const char* dir_path) {
+    size_t* ids = NULL;
+    size_t count = 0;
+    if (collect_doc_ids(dir_path, &ids, &count) != 0) {
+        LOG_ERROR("Legacy import of %s: cannot list %s", index_name, dir_path);
+        return;
+    }
+
+    size_t path_len = strlen(dir_path) + 64;
+    char* path = malloc(path_len);
+    if (path == NULL) {
+        free(ids);
+        return;
+    }
+
+    sqlite_dal_lock(store->dal);
+    sqlite3* db = sqlite_dal_get_db(store->dal);
+    int rc = sqlite_dal_exec_unlocked(store->dal, "BEGIN IMMEDIATE;");
+    int64_t max_id = -1;
+    for (size_t i = 0; rc == 0 && i < count; i++) {
+        snprintf(path, path_len, "%s/doc_%zu.json", dir_path, ids[i]);
+        rc = import_doc_file(store, db, index_name, path, ids[i]);
+        if (rc != 0) LOG_ERROR("Legacy import of %s: cannot import %s", index_name, path);
+        if ((int64_t)ids[i] > max_id) max_id = (int64_t)ids[i];
+    }
+    if (rc == 0) {
+        int64_t hnsw_count = (int64_t)vector_db_get_index_size(store->vector_db, index_name);
+        rc = raise_next_id(db, index_name, max_id + 1 > hnsw_count ? max_id + 1 : hnsw_count);
+    }
+    if (rc == 0) rc = sqlite_dal_commit_unlocked(store->dal);
+    if (rc != 0) sqlite_dal_rollback_unlocked(store->dal);
+    sqlite_dal_unlock(store->dal);
+
+    if (rc == 0) {
+        int64_t present = count_present_ids(store, index_name, ids, count);
+        if (present != (int64_t)count) {
+            LOG_ERROR("Legacy import of %s: %lld of %zu rows present; keeping %s",
+                      index_name, (long long)present, count, dir_path);
+            rc = -1;
+        }
+    } else {
+        LOG_ERROR("Legacy import of %s failed; keeping %s", index_name, dir_path);
+    }
+
+    if (rc == 0) {
+        for (size_t i = 0; i < count; i++) {
+            snprintf(path, path_len, "%s/doc_%zu.json", dir_path, ids[i]);
+            if (unlink(path) != 0) {
+                LOG_WARN("Legacy import of %s: cannot delete %s", index_name, path);
             }
+        }
+        rmdir(dir_path);
+    }
+
+    free(path);
+    free(ids);
+}
+
+static void import_legacy_documents(document_store_t* store) {
+    char* root = app_home_path("documents");
+    if (root == NULL) return;
+
+    DIR* dir = opendir(root);
+    if (dir == NULL) {
+        free(root);
+        return;
+    }
+
+    size_t path_len = strlen(root) + 512;
+    char* path = malloc(path_len);
+    struct dirent* entry;
+    while (path != NULL && (entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        snprintf(path, path_len, "%s/%s", root, entry->d_name);
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            import_legacy_index(store, entry->d_name, path);
         }
     }
     closedir(dir);
-    return rmdir(path);
+    rmdir(root);
+    free(path);
+    free(root);
 }
 
-static char* get_document_path(document_store_t* store, const char* index_name) {
-    if (store == NULL || index_name == NULL) return NULL;
-    
-    size_t path_len = strlen(store->base_path) + strlen(index_name) + 64;
-    char* path = malloc(path_len);
-    if (path == NULL) return NULL;
-    
-    snprintf(path, path_len, "%s/documents/%s", store->base_path, index_name);
-    
-    mkdir(store->base_path, 0755);
-    char docs_path[512];
-    snprintf(docs_path, sizeof(docs_path), "%s/documents", store->base_path);
-    mkdir(docs_path, 0755);
-    mkdir(path, 0755);
-    
-    return path;
-}
+/* ---- Store lifecycle ---- */
 
-static char* get_document_filename(const char* index_path, size_t id) {
-    size_t path_len = strlen(index_path) + 64;
-    char* filename = malloc(path_len);
-    if (filename == NULL) return NULL;
-    
-    snprintf(filename, path_len, "%s/doc_%zu.json", index_path, id);
-    return filename;
-}
+document_store_t* document_store_create(sqlite_dal_t* dal) {
+    if (dal == NULL) return NULL;
+    if (sqlite_dal_apply_schema(dal, SCHEMA_SQL) != 0) {
+        LOG_ERROR("Failed to apply document store schema");
+        return NULL;
+    }
 
-document_store_t* document_store_create(const char* base_path) {
     document_store_t* store = calloc(1, sizeof(document_store_t));
     if (store == NULL) return NULL;
 
-    if (base_path == NULL) {
-        const char* home = app_home_get();
-        if (home == NULL) {
-            free(store);
-            return NULL;
-        }
-        store->base_path = strdup(home);
-        if (store->base_path == NULL) {
-            free(store);
-            return NULL;
-        }
-    } else {
-        store->base_path = strdup(base_path);
-        if (store->base_path == NULL) {
-            free(store);
-            return NULL;
-        }
-    }
+    store->dal = sqlite_dal_retain(dal);
+    store->vector_db = vector_db_service_get_database(services_get_vector_db(g_services));
 
-    vector_db_service_t* vdb_service = services_get_vector_db(g_services);
-    store->vector_db = vector_db_service_get_database(vdb_service);
-
+    import_legacy_documents(store);
     return store;
 }
 
 void document_store_destroy(document_store_t* store) {
     if (store == NULL) return;
-    free(store->base_path);
+    sqlite_dal_destroy(store->dal);
     free(store);
 }
 
 void document_store_clear_index(document_store_t* store, const char* index_name) {
     if (store == NULL || index_name == NULL) return;
 
-    char index_path[512] = {0};
-    if (store->base_path != NULL) {
-        snprintf(index_path, sizeof(index_path), "%s/documents/%s", store->base_path, index_name);
-        rmdir_recursive(index_path);
-    }
+    sqlite_dal_exec_p(store->dal, "DELETE FROM documents WHERE index_name = ?;",
+                      bind_text1, &(BindText1){index_name});
+    sqlite_dal_exec_p(store->dal, "DELETE FROM document_indexes WHERE name = ?;",
+                      bind_text1, &(BindText1){index_name});
 
     if (store->vector_db != NULL) {
         vector_db_delete_index(store->vector_db, index_name);
     }
 }
 
-static int save_document(document_store_t* store, const char* index_name, size_t id,
-                        const char* content, const char* type, const char* source,
-                        const char* metadata_json, time_t timestamp) {
-    char* index_path = get_document_path(store, index_name);
-    if (index_path == NULL) return -1;
-    
-    char* filename = get_document_filename(index_path, id);
-    if (filename == NULL) {
-        free(index_path);
-        return -1;
-    }
-    
-    cJSON* json = cJSON_CreateObject();
-    if (json == NULL) {
-        free(filename);
-        free(index_path);
-        return -1;
-    }
-    
-    cJSON_AddNumberToObject(json, "id", id);
-    cJSON_AddStringToObject(json, "content", content ? content : "");
-    cJSON_AddStringToObject(json, "type", type ? type : "text");
-    cJSON_AddStringToObject(json, "source", source ? source : "api");
-    cJSON_AddNumberToObject(json, "timestamp", timestamp);
-    
-    if (metadata_json) {
-        cJSON* metadata = cJSON_Parse(metadata_json);
-        if (metadata) {
-            cJSON_AddItemToObject(json, "metadata", metadata);
+/* ---- Documents ---- */
+
+static int64_t insert_new_document(document_store_t* store, const char* index_name,
+                                   const char* content, const char* type,
+                                   const char* source, const char* metadata_json) {
+    sqlite_dal_lock(store->dal);
+    sqlite3* db = sqlite_dal_get_db(store->dal);
+    int64_t id = -1;
+
+    if (sqlite_dal_exec_unlocked(store->dal, "BEGIN IMMEDIATE;") == 0) {
+        /* The vector index can hold labels the table never saw (a vector index
+         * loaded from disk next to a fresh table), so ids start past it too. */
+        int64_t next_id = stored_next_id(db, index_name);
+        int64_t hnsw_count = (int64_t)vector_db_get_index_size(store->vector_db, index_name);
+        int64_t candidate = next_id > hnsw_count ? next_id : hnsw_count;
+
+        BindDocumentRow row = {
+            .index_name = index_name,
+            .id = candidate,
+            .content = content,
+            .type = type != NULL ? type : "text",
+            .source = source != NULL ? source : "api",
+            .timestamp = (int64_t)time(NULL),
+            .metadata_json = metadata_json,
+            .has_vector = 0,
+        };
+        if (next_id >= 0 &&
+            raise_next_id(db, index_name, candidate + 1) == 0 &&
+            step_done(db, "INSERT " INSERT_DOCUMENT_SQL, bind_document_row, &row) == 0 &&
+            sqlite_dal_commit_unlocked(store->dal) == 0) {
+            id = candidate;
+        } else {
+            sqlite_dal_rollback_unlocked(store->dal);
         }
     }
-    
-    char* json_str = cJSON_Print(json);
-    if (json_str == NULL) {
-        cJSON_Delete(json);
-        free(filename);
-        free(index_path);
-        return -1;
+
+    sqlite_dal_unlock(store->dal);
+    return id;
+}
+
+int64_t document_store_add(document_store_t* store, const char* index_name,
+                           const char* content, const float* embedding,
+                           size_t embedding_dim, const char* type,
+                           const char* source, const char* metadata_json) {
+    if (store == NULL || index_name == NULL || content == NULL) return -1;
+
+    int64_t id = insert_new_document(store, index_name, content, type, source, metadata_json);
+    if (id < 0 || embedding == NULL) return id;
+
+    vector_t vec = {.data = (float*)embedding, .dimension = embedding_dim};
+    vector_db_error_t err = vector_db_add_vector(store->vector_db, index_name, &vec, (size_t)id);
+    if (err != VECTOR_DB_OK) {
+        LOG_WARN("Document %s/%lld stored without a vector (error %d)",
+                 index_name, (long long)id, (int)err);
+        return id;
     }
-    
-    FILE* file = fopen(filename, "w");
-    if (file == NULL) {
-        free(json_str);
-        cJSON_Delete(json);
-        free(filename);
-        free(index_path);
-        return -1;
-    }
-    
-    fprintf(file, "%s", json_str);
-    fclose(file);
-    
-    free(json_str);
-    cJSON_Delete(json);
-    free(filename);
-    free(index_path);
-    
-    return 0;
+
+    sqlite_dal_exec_p(store->dal,
+                      "UPDATE documents SET has_vector = 1 WHERE index_name = ? AND id = ?;",
+                      bind_index_id, &(BindIndexId){index_name, id});
+    return id;
 }
 
 static document_t* load_document(document_store_t* store, const char* index_name, size_t id) {
-    char* index_path = get_document_path(store, index_name);
-    if (index_path == NULL) return NULL;
-    
-    char* filename = get_document_filename(index_path, id);
-    if (filename == NULL) {
-        free(index_path);
-        return NULL;
-    }
-    
-    FILE* file = fopen(filename, "r");
-    if (file == NULL) {
-        free(filename);
-        free(index_path);
-        return NULL;
-    }
-    
-    fseek(file, 0, SEEK_END);
-    long file_size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    
-    char* buffer = malloc(file_size + 1);
-    if (buffer == NULL) {
-        fclose(file);
-        free(filename);
-        free(index_path);
-        return NULL;
-    }
-    
-    size_t read_size = fread(buffer, 1, file_size, file);
-    buffer[read_size] = '\0';
-    fclose(file);
-    
-    cJSON* json = cJSON_Parse(buffer);
-    free(buffer);
-    
-    if (json == NULL) {
-        free(filename);
-        free(index_path);
-        return NULL;
-    }
-    
-    document_t* doc = calloc(1, sizeof(document_t));
-    if (doc == NULL) {
-        cJSON_Delete(json);
-        free(filename);
-        free(index_path);
-        return NULL;
-    }
-    
-    cJSON* item = cJSON_GetObjectItem(json, "id");
-    if (item) doc->id = (size_t)item->valuedouble;
-
-    item = cJSON_GetObjectItem(json, "content");
-    if (item && item->valuestring) {
-        doc->content = strdup(item->valuestring);
-        if (!doc->content) goto alloc_error;
-    }
-
-    item = cJSON_GetObjectItem(json, "type");
-    if (item && item->valuestring) {
-        doc->type = strdup(item->valuestring);
-        if (!doc->type) goto alloc_error;
-    }
-
-    item = cJSON_GetObjectItem(json, "source");
-    if (item && item->valuestring) {
-        doc->source = strdup(item->valuestring);
-        if (!doc->source) goto alloc_error;
-    }
-
-    item = cJSON_GetObjectItem(json, "timestamp");
-    if (item) doc->timestamp = (time_t)item->valuedouble;
-
-    item = cJSON_GetObjectItem(json, "metadata");
-    if (item) {
-        doc->metadata_json = cJSON_Print(item);
-        if (!doc->metadata_json) goto alloc_error;
-    }
-
-    cJSON_Delete(json);
-    free(filename);
-    free(index_path);
-
-    return doc;
-
-alloc_error:
-    document_store_free_document(doc);
-    cJSON_Delete(json);
-    free(filename);
-    free(index_path);
-    return NULL;
+    BindIndexId b = {index_name, (int64_t)id};
+    return sqlite_dal_query_one_p(store->dal,
+        "SELECT " DOCUMENT_COLUMNS " FROM documents WHERE index_name = ? AND id = ?;",
+        bind_index_id, &b, map_document, NULL);
 }
 
-int document_store_add(document_store_t* store, const char* index_name,
-                      const char* content, const float* embedding, 
-                      size_t embedding_dim, const char* type,
-                      const char* source, const char* metadata_json) {
-    if (store == NULL || index_name == NULL || embedding == NULL) return -1;
-    
-    size_t id = vector_db_get_index_size(store->vector_db, index_name);
-    
-    vector_t vec = {
-        .data = (float*)embedding,
-        .dimension = embedding_dim
-    };
-    
-    vector_db_error_t err = vector_db_add_vector(store->vector_db, index_name, &vec, id);
-    if (err != VECTOR_DB_OK) {
-        return -1;
+static void attach_embedding(document_store_t* store, const char* index_name, document_t* doc) {
+    vector_t vec = {.data = NULL, .dimension = 0};
+    if (vector_db_get_vector(store->vector_db, index_name, doc->id, &vec) == VECTOR_DB_OK) {
+        doc->embedding = vec.data;
+        doc->embedding_dim = vec.dimension;
+    } else {
+        free(vec.data);
     }
-    
-    time_t timestamp = time(NULL);
-    if (save_document(store, index_name, id, content, type, source, metadata_json, timestamp) != 0) {
-        vector_db_delete_vector(store->vector_db, index_name, id);
-        return -1;
-    }
-    
-    return 0;
 }
 
-document_search_results_t* document_store_search(document_store_t* store, 
-                                               const char* index_name,
-                                               const float* query_embedding,
-                                               size_t embedding_dim,
-                                               size_t k) {
+document_search_results_t* document_store_search(document_store_t* store,
+                                                 const char* index_name,
+                                                 const float* query_embedding,
+                                                 size_t embedding_dim,
+                                                 size_t k) {
     if (store == NULL || index_name == NULL || query_embedding == NULL) return NULL;
-    
-    vector_t query = {
-        .data = (float*)query_embedding,
-        .dimension = embedding_dim
-    };
-    
+
+    vector_t query = {.data = (float*)query_embedding, .dimension = embedding_dim};
     search_results_t* vector_results = vector_db_search(store->vector_db, index_name, &query, k);
     if (vector_results == NULL) return NULL;
-    
-    document_search_results_t* results = calloc(1, sizeof(document_search_results_t));
-    if (results == NULL) {
-        vector_db_free_search_results(vector_results);
-        return NULL;
-    }
 
-    if (DocumentResultArray_init_capacity(&results->results, vector_results->count) != 0) {
+    document_search_results_t* results = calloc(1, sizeof(document_search_results_t));
+    if (results == NULL ||
+        DocumentResultArray_init_capacity(&results->results, vector_results->count) != 0) {
         free(results);
         vector_db_free_search_results(vector_results);
         return NULL;
     }
 
     for (size_t i = 0; i < vector_results->count; i++) {
-        document_result_t result;
-        result.document = load_document(store, index_name, vector_results->results[i].label);
-        result.distance = vector_results->results[i].distance;
-
-        if (result.document) {
-            vector_t vec;
-            vec.data = malloc(embedding_dim * sizeof(float));
-            vec.dimension = embedding_dim;
-
-            if (vec.data && vector_db_get_vector(store->vector_db, index_name,
-                                                vector_results->results[i].label, &vec) == VECTOR_DB_OK) {
-                result.document->embedding = vec.data;
-                result.document->embedding_dim = vec.dimension;
-            } else {
-                free(vec.data);
-            }
-        }
-
+        document_result_t result = {
+            .document = load_document(store, index_name, vector_results->results[i].label),
+            .distance = vector_results->results[i].distance,
+        };
+        if (result.document != NULL) attach_embedding(store, index_name, result.document);
         if (DocumentResultArray_push(&results->results, result) != 0) {
             document_store_free_document(result.document);
         }
@@ -366,164 +571,135 @@ document_search_results_t* document_store_search(document_store_t* store,
 
 document_t* document_store_get(document_store_t* store, const char* index_name, size_t id) {
     if (store == NULL || index_name == NULL) return NULL;
-    
-    document_t* doc = load_document(store, index_name, id);
-    if (doc == NULL) return NULL;
-    
-    vector_t vec;
-    vec.data = NULL;
-    vec.dimension = 0;
 
-    if (vector_db_get_vector(store->vector_db, index_name, id, &vec) == VECTOR_DB_OK) {
-        doc->embedding = vec.data;
-        doc->embedding_dim = vec.dimension;
-    } else {
-        free(vec.data);
-    }
-    
+    document_t* doc = load_document(store, index_name, id);
+    if (doc != NULL) attach_embedding(store, index_name, doc);
     return doc;
 }
 
+typedef struct {
+    const char* index_name;
+    int64_t id;
+    const char* content;
+    const char* metadata_json;
+    int64_t timestamp;
+    int vector_updated;
+} BindUpdate;
+
+static int bind_update(sqlite3_stmt* stmt, void* data) {
+    BindUpdate* b = data;
+    sqlite3_bind_text(stmt, 1, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, b->id);
+    bind_optional_text(stmt, 3, b->content);
+    bind_optional_text(stmt, 4, b->metadata_json);
+    sqlite3_bind_int64(stmt, 5, b->timestamp);
+    sqlite3_bind_int(stmt, 6, b->vector_updated);
+    return 0;
+}
+
 int document_store_update(document_store_t* store, const char* index_name,
-                         size_t id, const char* content, const float* embedding,
-                         size_t embedding_dim, const char* metadata_json) {
+                          size_t id, const char* content, const float* embedding,
+                          size_t embedding_dim, const char* metadata_json) {
     if (store == NULL || index_name == NULL) return -1;
-    
-    document_t* existing = document_store_get(store, index_name, id);
-    if (existing == NULL) return -1;
-    
+
+    BindIndexId key = {index_name, (int64_t)id};
+    if (sqlite_dal_exists_p(store->dal,
+            "SELECT 1 FROM documents WHERE index_name = ? AND id = ?;",
+            bind_index_id, &key) != 1) {
+        return -1;
+    }
+
     if (embedding != NULL) {
-        vector_t vec = {
-            .data = (float*)embedding,
-            .dimension = embedding_dim
-        };
-        
-        vector_db_error_t err = vector_db_update_vector(store->vector_db, index_name, &vec, id);
-        if (err != VECTOR_DB_OK) {
-            document_store_free_document(existing);
+        vector_t vec = {.data = (float*)embedding, .dimension = embedding_dim};
+        if (vector_db_update_vector(store->vector_db, index_name, &vec, id) != VECTOR_DB_OK) {
             return -1;
         }
     }
-    
-    if (save_document(store, index_name, id, 
-                     content ? content : existing->content,
-                     existing->type, existing->source,
-                     metadata_json ? metadata_json : existing->metadata_json,
-                     time(NULL)) != 0) {
-        document_store_free_document(existing);
-        return -1;
-    }
-    
-    document_store_free_document(existing);
-    return 0;
+
+    BindUpdate b = {index_name, (int64_t)id, content, metadata_json,
+                    (int64_t)time(NULL), embedding != NULL ? 1 : 0};
+    int changed = sqlite_dal_exec_p(store->dal,
+        "UPDATE documents SET content = COALESCE(?3, content),"
+        " metadata_json = COALESCE(?4, metadata_json), timestamp = ?5,"
+        " has_vector = MAX(has_vector, ?6)"
+        " WHERE index_name = ?1 AND id = ?2;",
+        bind_update, &b);
+    return changed > 0 ? 0 : -1;
 }
 
 int document_store_delete(document_store_t* store, const char* index_name, size_t id) {
     if (store == NULL || index_name == NULL) return -1;
-    
-    vector_db_error_t err = vector_db_delete_vector(store->vector_db, index_name, id);
-    if (err != VECTOR_DB_OK) {
-        return -1;
-    }
-    
-    char* index_path = get_document_path(store, index_name);
-    if (index_path == NULL) return -1;
-    
-    char* filename = get_document_filename(index_path, id);
-    if (filename == NULL) {
-        free(index_path);
-        return -1;
-    }
-    
-    remove(filename);
-    
-    free(filename);
-    free(index_path);
-    
+
+    int deleted = sqlite_dal_exec_p(store->dal,
+        "DELETE FROM documents WHERE index_name = ? AND id = ?;",
+        bind_index_id, &(BindIndexId){index_name, (int64_t)id});
+    if (deleted <= 0) return -1;
+
+    /* Rows stored without a vector have no label to remove. */
+    vector_db_delete_vector(store->vector_db, index_name, id);
+    return 0;
+}
+
+typedef struct {
+    const char* index_name;
+    int64_t start_time;
+    int64_t end_time;
+    int64_t limit;
+} BindTimeRange;
+
+static int bind_time_range(sqlite3_stmt* stmt, void* data) {
+    BindTimeRange* b = data;
+    sqlite3_bind_text(stmt, 1, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, b->start_time);
+    sqlite3_bind_int64(stmt, 3, b->end_time);
+    sqlite3_bind_int64(stmt, 4, b->limit);
     return 0;
 }
 
 document_search_results_t* document_store_search_by_time(document_store_t* store,
-                                                        const char* index_name,
-                                                        time_t start_time,
-                                                        time_t end_time,
-                                                        size_t limit) {
+                                                         const char* index_name,
+                                                         time_t start_time,
+                                                         time_t end_time,
+                                                         size_t limit) {
     if (store == NULL || index_name == NULL) return NULL;
 
-    char* index_path = get_document_path(store, index_name);
-    if (index_path == NULL) return NULL;
-
-    DIR* dir = opendir(index_path);
-    if (dir == NULL) {
-        free(index_path);
-        return NULL;
-    }
-
-    DocumentArray doc_arr;
-    size_t initial_capacity = limit > 0 ? limit : 100;
-    if (DocumentArray_init_capacity(&doc_arr, initial_capacity, NULL) != 0) {
-        closedir(dir);
-        free(index_path);
-        return NULL;
-    }
-
-    struct dirent* entry;
-    while ((entry = readdir(dir)) != NULL && (limit == 0 || doc_arr.count < limit)) {
-        if (strncmp(entry->d_name, "doc_", 4) == 0) {
-            size_t id;
-            if (sscanf(entry->d_name, "doc_%zu.json", &id) == 1) {
-                document_t* doc = load_document(store, index_name, id);
-                if (doc && doc->timestamp >= start_time && doc->timestamp <= end_time) {
-                    if (DocumentArray_push(&doc_arr, doc) != 0) {
-                        document_store_free_document(doc);
-                        break;
-                    }
-                } else if (doc) {
-                    document_store_free_document(doc);
-                }
-            }
-        }
-    }
-
-    closedir(dir);
-    free(index_path);
-
-    if (doc_arr.count == 0) {
-        DocumentArray_destroy_shallow(&doc_arr);
+    /* SQLite treats a negative LIMIT as no limit. */
+    BindTimeRange b = {index_name, (int64_t)start_time, (int64_t)end_time,
+                       limit > 0 ? (int64_t)limit : -1};
+    void** items = NULL;
+    size_t count = 0;
+    if (sqlite_dal_query_list_p(store->dal,
+            "SELECT " DOCUMENT_COLUMNS " FROM documents"
+            " WHERE index_name = ? AND timestamp BETWEEN ? AND ?"
+            " ORDER BY timestamp DESC, id DESC LIMIT ?;",
+            bind_time_range, &b, map_document, free_document_item, NULL,
+            &items, &count) != 0 || count == 0) {
+        free(items);
         return NULL;
     }
 
     document_search_results_t* results = calloc(1, sizeof(document_search_results_t));
-    if (results == NULL) {
-        DocumentArray_destroy(&doc_arr);
-        return NULL;
-    }
-
-    if (DocumentResultArray_init_capacity(&results->results, doc_arr.count) != 0) {
-        DocumentArray_destroy(&doc_arr);
+    if (results == NULL || DocumentResultArray_init_capacity(&results->results, count) != 0) {
         free(results);
+        for (size_t i = 0; i < count; i++) document_store_free_document(items[i]);
+        free(items);
         return NULL;
     }
 
-    for (size_t i = 0; i < doc_arr.count; i++) {
-        // Distance is meaningless for time-based searches, so zero is used as a sentinel.
-        document_result_t result = {
-            .document = doc_arr.data[i],
-            .distance = 0.0f
-        };
+    for (size_t i = 0; i < count; i++) {
+        /* Distance is meaningless for time-based searches, so zero is used as a sentinel. */
+        document_result_t result = {.document = items[i], .distance = 0.0f};
         if (DocumentResultArray_push(&results->results, result) != 0) {
-            document_store_free_document(doc_arr.data[i]);
+            document_store_free_document(items[i]);
         }
     }
-
-    DocumentArray_destroy_shallow(&doc_arr);
-
+    free(items);
     return results;
 }
 
 void document_store_free_document(document_t* doc) {
     if (doc == NULL) return;
-    
+
     free(doc->content);
     free(doc->embedding);
     free(doc->type);
@@ -544,9 +720,9 @@ void document_store_free_results(document_search_results_t* results) {
 }
 
 int document_store_ensure_index(document_store_t* store, const char* index_name,
-                               size_t dimension, size_t max_elements) {
+                                size_t dimension, size_t max_elements) {
     if (store == NULL || index_name == NULL) return -1;
-    
+
     index_config_t config = {
         .dimension = dimension,
         .max_elements = max_elements > 0 ? max_elements : 10000,
@@ -555,13 +731,13 @@ int document_store_ensure_index(document_store_t* store, const char* index_name,
         .random_seed = 42,
         .metric = "cosine"
     };
-    
+
     vector_db_service_t* vdb_service = services_get_vector_db(g_services);
     return vector_db_service_ensure_index(vdb_service, index_name, &config);
 }
 
 char** document_store_list_indices(document_store_t* store, size_t* count) {
     if (store == NULL || count == NULL) return NULL;
-    
+
     return vector_db_list_indices(store->vector_db, count);
 }

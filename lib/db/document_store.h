@@ -2,6 +2,7 @@
 #define DOCUMENT_STORE_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdbool.h>
 #include <time.h>
 #include "vector_db.h"
@@ -9,6 +10,7 @@
 #include "util/darray.h"
 
 typedef struct Services Services;
+typedef struct sqlite_dal sqlite_dal_t;
 
 typedef struct {
     size_t id;
@@ -39,10 +41,20 @@ typedef struct document_store document_store_t;
 /** Set the Services container for document store operations. */
 void document_store_set_services(Services* services);
 
-document_store_t* document_store_create(const char* base_path);
+/**
+ * Open the document store on a shared SQLite handle (retained, not owned).
+ * Indexes still stored as legacy <home>/documents/<index>/doc_N.json files
+ * are imported first; a fully imported index directory is then removed.
+ */
+document_store_t* document_store_create(sqlite_dal_t* dal);
 void document_store_destroy(document_store_t* store);
 
-int document_store_add(document_store_t* store, const char* index_name,
+/**
+ * Store a document and return its id, or -1 on failure. Ids are never reused
+ * within an index. The row is kept even when the embedding is NULL or cannot
+ * be added to the vector index (e.g. dimension mismatch).
+ */
+int64_t document_store_add(document_store_t* store, const char* index_name,
                        const char* content, const float* embedding,
                        size_t embedding_dim, const char* type,
                        const char* source, const char* metadata_json);
@@ -61,6 +73,7 @@ int document_store_update(document_store_t* store, const char* index_name,
 
 int document_store_delete(document_store_t* store, const char* index_name, size_t id);
 
+/** Newest first, ties broken by id; limit 0 means unlimited. NULL when empty. */
 document_search_results_t* document_store_search_by_time(document_store_t* store,
                                                         const char* index_name,
                                                         time_t start_time,

@@ -17,8 +17,8 @@ vector_db_t* vector_db_service_get_database(vector_db_service_t* service);
 vector_db_error_t vector_db_service_ensure_index(vector_db_service_t* service, const char* name, const index_config_t* config);
 
 /**
- * Add text to the document store after computing its embedding.
- * Gets document_store from Services and wraps document_store_add() with automatic embedding generation.
+ * Add text to the document store, with its embedding when one can be computed.
+ * The document is stored without a vector when embeddings are unavailable.
  */
 int vector_db_service_add_text(Services* services, const char* index_name,
                                const char* text, const char* type,
