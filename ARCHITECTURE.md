@@ -144,7 +144,7 @@ graph TB
     PromptLoader --> PromptFile[PROMPT.md]
     ConfigSystem --> ConfigFile[Config File<br/>scaffold.config.json]
     VectorDBService --> VectorStorage[Vector Storage<br/>~/.local/scaffold/]
-    DocumentStore --> DocStorage[Document JSON<br/>~/.local/scaffold/documents/]
+    DocumentStore --> DocStorage[Documents table<br/>~/.local/scaffold/scaffold.db]
     MetadataStore --> MetaStorage[Metadata JSON<br/>~/.local/scaffold/metadata/]
 
     %% Styling
@@ -265,7 +265,7 @@ graph TB
     VectorDBSvc --> IndexMgmt[Index Management<br/>Multiple indices]
     VectorDBSvc --> VectorOps[Vector Operations<br/>CRUD operations]
     VectorDBSvc --> Search[Similarity Search<br/>K-NN queries]
-    VectorDBSvc --> DocStore[Document Store<br/>JSON persistence]
+    VectorDBSvc --> DocStore[Document Store<br/>SQLite persistence]
     VectorDBSvc --> MetaStore[Metadata Store<br/>Chunk metadata]
 
     EmbeddingsSvc --> EmbedRegistry[Embedding Provider Registry]
@@ -1071,7 +1071,7 @@ graph TB
     subgraph Storage Layer
         VectorDB[Vector Database<br/>vector_db.c/h]
         HNSWLib[HNSWLIB<br/>hnswlib_wrapper.h]
-        DocJSON[Document JSON<br/>~/.local/scaffold/documents/]
+        DocJSON[Documents table<br/>~/.local/scaffold/scaffold.db]
         MetaJSON[Metadata JSON<br/>~/.local/scaffold/metadata/]
         IndexFiles[Index Files<br/>~/.local/scaffold/*.index]
     end
@@ -1103,8 +1103,16 @@ graph TB
 |------|------|--------|
 | Vector Indices | `~/.local/scaffold/*.index` | HNSWLIB binary |
 | Index Metadata | `~/.local/scaffold/*.meta` | JSON |
-| Documents | `~/.local/scaffold/documents/{index}/doc_{id}.json` | JSON |
+| Documents | `~/.local/scaffold/scaffold.db` (`documents`, `document_indexes`, `documents_fts`) | SQLite + FTS5 |
 | Chunk Metadata | `~/.local/scaffold/metadata/{index}/chunk_{id}.json` | JSON |
+
+### Document Store
+`document_store` (`lib/db/document_store.c`) keeps documents in the shared `scaffold.db` handle that `services_create_default()` opens. `documents` holds one row per document, keyed by `(index_name, id)`, with `content`, `type`, `source`, `timestamp`, `metadata_json` and `has_vector`. `documents_fts` is an external-content FTS5 table (default `unicode61` tokenizer) that insert, delete and content-update triggers keep in sync. The HNSW index is derived: its labels are document ids.
+
+- **Ids**: `document_indexes.next_id` only grows. A new id is the larger of `next_id` and the HNSW element count, so ids are never reused after a delete or after an HNSW index fails to load. `document_store_add()` returns the id.
+- **Writes without vectors**: the row is committed first, then the vector is added. A NULL embedding, an embedding failure or a dimension mismatch leaves the row with `has_vector = 0`. `vector_db_service_add_text()` passes no embedding when embeddings are unavailable.
+- **Time search**: `document_store_search_by_time()` is `ORDER BY timestamp DESC, id DESC LIMIT ?` over the `(index_name, timestamp)` index, so the conversation history load reads only its 7-day window.
+- **Legacy import**: `document_store_create()` imports every `~/.local/scaffold/documents/<index>/doc_N.json` directory in one `INSERT OR IGNORE` transaction per index, keeping ids and timestamps, setting `has_vector` from the HNSW index and raising `next_id` to `max(max_id + 1, HNSW element count)`. The files and directory are deleted only after the commit and only when every parsed id is present. Any unreadable or invalid file rolls the index back, keeps all its files and logs an error; the import retries on the next start.
 
 ### Index Configurations
 | Index Type | Max Elements | M | ef_construction | Use Case |

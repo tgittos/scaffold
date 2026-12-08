@@ -105,8 +105,12 @@ This means scaffold remembers things across sessions without you needing to repe
 |------|------|--------|
 | Vector indices | `~/.local/scaffold/*.index` | HNSWLIB binary |
 | Index metadata | `~/.local/scaffold/*.meta` | JSON |
-| Documents | `~/.local/scaffold/documents/{index}/doc_{id}.json` | JSON |
+| Documents | `~/.local/scaffold/scaffold.db` (`documents`, `document_indexes`, `documents_fts`) | SQLite + FTS5 |
 | Chunk metadata | `~/.local/scaffold/metadata/{index}/chunk_{id}.json` | JSON |
+
+Documents written by earlier versions as `documents/{index}/doc_{id}.json` files are imported into `scaffold.db` on startup, keeping their ids and timestamps. The JSON files are deleted once their index has imported completely; if any file cannot be read, that index's files are all kept and the import is retried on the next start.
+
+Documents are stored even when no embedding can be computed (embeddings disabled, a failed embedding call, or a dimension that no longer matches the index). Such rows are kept without a vector and remain visible to time-ordered reads such as the conversation history.
 
 ## Embedding providers
 

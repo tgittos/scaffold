@@ -68,7 +68,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 #### `lib/db/` - Database Layer
 - **`vector_db.c/h`** - Core vector database with HNSWLIB backend
 - **`vector_db_service.c/h`** - Thread-safe vector database singleton service
-- **`document_store.c/h`** - High-level document storage with embeddings and JSON persistence
+- **`document_store.c/h`** - Document storage in `scaffold.db` (`documents` table, FTS5 index kept in sync by triggers, monotonic per-index ids); the HNSW index is derived from it. Imports legacy `documents/<index>/doc_N.json` files on create
 - **`metadata_store.c/h`** - Chunk metadata storage layer (separate from vectors)
 - **`task_store.c/h`** - SQLite-based persistent task storage with hierarchies and dependencies
 - **`goal_store.c/h`** - GOAP goal persistence: goal state, world state, plan_document (TEXT column), per-project scoping (`project` column stamped on insert from `goal_project_key()`, which uses the same `project_scope_index_name` helper as the todo store; `goal_store_list_by_project()`; pre-scoping rows keep a NULL project and are never listed or respawned), supervisor PID and heartbeat tracking (`supervisor_heartbeat_at`, written by `goal_store_heartbeat()`), lock/unlock API for atomic read-modify-write sequences, `goal_store_update_plan_document()`, schema migration for existing DBs
@@ -363,7 +363,7 @@ The test directory mirrors the source structure:
 
 #### `test/db/` - Database Tests
 - **`test_vector_db.c`** - Vector database core tests
-- **`test_document_store.c`** - Document store tests
+- **`test_document_store.c`** - Document store tests: id monotonicity, rows kept without vectors, FTS sync, time ordering, legacy JSON import
 - **`test_task_store.c`** - Task store persistence tests
 - **`test_message_store.c`** - Inter-agent messaging storage tests
 - **`test_sqlite_dal.c`** - SQLite Data Access Layer tests

@@ -88,27 +88,17 @@ int vector_db_service_add_text(Services* services, const char* index_name,
     if (store == NULL) return -1;
 
     embeddings_service_t* emb = services_get_embeddings(services);
-    if (!embeddings_service_is_configured(emb)) {
-        size_t fallback_dim = EMBEDDINGS_DIM_DEFAULT;
-        float *zero_embedding = calloc(fallback_dim, sizeof(float));
-        if (zero_embedding == NULL) return -1;
+    embedding_vector_t embedding = {.data = NULL, .dimension = 0};
+    bool have_embedding = embeddings_service_is_configured(emb) &&
+                          embeddings_service_get_vector(emb, text, &embedding) == 0;
 
-        int result = document_store_add(store, index_name, text, zero_embedding,
-                                       fallback_dim, type, source, metadata_json);
-        free(zero_embedding);
-        return result;
-    }
+    int64_t id = document_store_add(store, index_name, text,
+                                    have_embedding ? embedding.data : NULL,
+                                    have_embedding ? embedding.dimension : 0,
+                                    type, source, metadata_json);
 
-    embedding_vector_t embedding;
-    if (embeddings_service_get_vector(emb, text, &embedding) != 0) {
-        return -1;
-    }
-
-    int result = document_store_add(store, index_name, text, embedding.data,
-                                   embedding.dimension, type, source, metadata_json);
-
-    embeddings_service_free_embedding(&embedding);
-    return result;
+    if (have_embedding) embeddings_service_free_embedding(&embedding);
+    return id < 0 ? -1 : 0;
 }
 
 document_search_results_t* vector_db_service_search_text(Services* services,
