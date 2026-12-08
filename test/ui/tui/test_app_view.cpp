@@ -53,9 +53,10 @@ static void test_footer_text(void) {
 
 static void test_idle_prompt_and_footer(void) {
     const std::vector<std::string> l = lines(view(with_status()));
-    TEST_ASSERT_EQUAL(2, l.size());
+    TEST_ASSERT_EQUAL(3, l.size());
     TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "50.0%/1.0k  gpt-x"));
-    TEST_ASSERT_EQUAL_STRING(">", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
 }
 
 static void test_streaming_tail(void) {
@@ -123,7 +124,7 @@ static void test_narrow_footer_drops_right_first(void) {
     s.status.last_response_tokens = 5;
     s.status.completion_tokens = 20;
     const std::vector<std::string> l = lines(view(s, 30));
-    TEST_ASSERT_EQUAL(2, l.size());
+    TEST_ASSERT_EQUAL(3, l.size());
     TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
     TEST_ASSERT_TRUE(cell_width(l[0]) <= 30);
 }
@@ -213,6 +214,13 @@ static void test_choice_replaces_prompt(void) {
     TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "simple: gpt-a (active)"));
     TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "high: gpt-b"));
     TEST_ASSERT_NULL_MESSAGE(strstr(got.c_str(), "> "), got.c_str());
+
+    AppState s = with_choice();
+    s.status = with_status().status;
+    const std::vector<std::string> l = lines(view(s, 60, 10));
+    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "gpt-x"));
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("Model", l[2].c_str());
 }
 
 static void test_choice_picks_and_cancels(void) {

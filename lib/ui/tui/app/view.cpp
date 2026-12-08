@@ -234,10 +234,12 @@ Element App(const AppProps& p, Hooks& h) {
     for (const std::string& q : s.queued)
         rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
     /* Idle, the footer's └ hangs off the answer above it. */
-    rows.push_back(with_margin(footer(s), s.busy ? live_margin(ItemKind::Notice) : 0));
+    Element status = footer(s);
+    const int input_margin = status ? 1 : 0;
+    rows.push_back(with_margin(std::move(status), s.busy ? live_margin(ItemKind::Notice) : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
-        rows.push_back(Text({.bold = true}, s.choice->title));
+        rows.push_back(with_margin(Text({.bold = true}, s.choice->title), input_margin));
         rows.push_back(SelectList({.items = s.choice->items,
                                    .initial = s.choice->initial,
                                    .focus_id = "choice",
@@ -247,7 +249,8 @@ Element App(const AppProps& p, Hooks& h) {
                                    .on_cancel = p.on_choose_cancel},
                                   "choice"));
     } else {
-        rows.push_back(TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof}, "prompt"));
+        rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
+                           {TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof})}, "prompt"));
     }
     return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));
 }
