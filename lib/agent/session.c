@@ -267,6 +267,19 @@ int session_execute_tool_workflow(AgentSession* session, ToolCall* tool_calls,
                                       user_message, max_tokens);
 }
 
+int session_response_token_budget(AgentSession* session, const char* user_message) {
+    if (session->session_data.config.max_tokens != -1) {
+        return session->session_data.config.max_tokens;
+    }
+    TokenConfig config;
+    token_config_init(&config, session->session_data.config.context_window);
+    TokenUsage usage;
+    if (calculate_token_allocation(&session->session_data, user_message, &config, &usage) != 0) {
+        return config.min_response_tokens;
+    }
+    return usage.available_response_tokens;
+}
+
 /* All payload construction routes through message_dispatcher_build_payload()
  * to guarantee the pre_llm_send plugin hook fires exactly once per request. */
 

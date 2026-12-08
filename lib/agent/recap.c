@@ -205,7 +205,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     }
 
     ConversationHistory empty_history = {0};
-    int max_tokens = 300;
+    int max_tokens = session_response_token_budget(session, prompt);
 
     /* No tools are sent, so the session prompt, which describes them, would
      * invite tool calls nothing can run. */
