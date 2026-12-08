@@ -588,6 +588,29 @@ void test_summary_fits_terminal_120(void) {
     terminal_set_columns_for_test(-1);
 }
 
+void test_summary_keeps_multiline_command_on_one_line(void) {
+    terminal_set_columns_for_test(120);
+    char *summary = extract_arg_summary("shell", "{\"command\": \"python3 -c \\\"\\nimport sqlite3\\n\\tdb = 1\\\"\"}");
+    TEST_ASSERT_NOT_NULL(summary);
+    TEST_ASSERT_EQUAL_STRING("python3 -c \" import sqlite3 db = 1\"", summary);
+    free(summary);
+    terminal_set_columns_for_test(-1);
+}
+
+static void assert_summary(const char *tool, const char *args, const char *expected);
+
+void test_summary_names_what_each_tool_acts_on(void) {
+    assert_summary("python", "{\"code\": \"import os\\nprint(os.getcwd())\"}", "import os print(os.getcwd())");
+    assert_summary("apply_patch",
+        "{\"patch\": \"*** Begin Patch\\n*** Update File: a.c\\n@@\\n-x\\n+y\\n*** Add File: b.h\\n+z\\n*** End Patch\"}",
+        "a.c, b.h");
+    assert_summary("pip", "{\"action\": \"install\", \"package\": \"requests\"}", "install requests");
+    assert_summary("goap", "{\"operation\": \"dispatch_action\", \"action_id\": \"a7\"}", "dispatch_action a7");
+    assert_summary("messaging", "{\"operation\": \"send_message\", \"recipient_id\": \"w2\", \"content\": \"hi\"}", "send_message w2");
+    assert_summary("orchestrator", "{\"operation\": \"list_goals\"}", "list_goals");
+    assert_summary("subagent_status", "{\"subagent_id\": \"sa-3\", \"wait\": true}", "sa-3");
+}
+
 void test_summary_truncates_40(void) {
     printf("\n--- Testing 40-col terminal: line truncated to fit ---\n");
     terminal_set_columns_for_test(40);
@@ -756,6 +779,8 @@ int main(void) {
 
     // Width-aware display tests
     RUN_TEST(test_summary_fits_terminal_120);
+    RUN_TEST(test_summary_keeps_multiline_command_on_one_line);
+    RUN_TEST(test_summary_names_what_each_tool_acts_on);
     RUN_TEST(test_summary_truncates_40);
     RUN_TEST(test_summary_vector_db);
     RUN_TEST(test_summary_forget_memory);
