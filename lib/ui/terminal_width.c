@@ -47,7 +47,8 @@ size_t tool_summary_budget(const char *tool_name) {
     /* Visible prefix before the arg summary: "✓ tool_name (" = 1+1+name+2 */
     size_t tool_len = tool_name ? strlen(tool_name) : 0;
     size_t prefix_width = tool_len + 4;
-    int budget = cols - (int)prefix_width - 4;
+    /* ") " and a running timer of up to "999s" follow the summary */
+    int budget = cols - (int)prefix_width - 6;
     if (budget < 20) budget = 20;
     return (size_t)budget;
 }
