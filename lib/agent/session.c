@@ -62,6 +62,8 @@ int session_init(AgentSession* session) {
     }
 
     init_tool_registry(&session->tools);
+    /* Tools capture registry->services when they register. */
+    session->tools.services = session->services;
     if (register_builtin_tools(&session->tools) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to register built-in tools\n");
     }

@@ -3,6 +3,7 @@
 #include "agent/session_configurator.h"
 #include "agent/agent.h"
 #include "tools/builtin_tools.h"
+#include "services/services.h"
 #include "mock_api_server.h"
 #include "db/hnswlib_wrapper.h"
 
@@ -146,6 +147,21 @@ void test_ralph_init_and_cleanup_session(void) {
     
     // After cleanup, session should be zeroed
     TEST_ASSERT_EQUAL_INT(0, session.session_data.conversation.count);
+}
+
+/* Tools capture registry->services when they register, so session_init must
+ * hand the session's services to the registry before registering tools. */
+void test_session_init_gives_tools_the_session_services(void) {
+    AgentSession session = {0};
+    Services* services = services_create_empty();
+    TEST_ASSERT_NOT_NULL(services);
+    session.services = services;
+
+    TEST_ASSERT_EQUAL_INT(0, session_init(&session));
+    TEST_ASSERT_EQUAL_PTR(services, session.tools.services);
+
+    session_cleanup(&session);
+    services_destroy(services);
 }
 
 void test_session_load_config_null_parameter(void) {
@@ -952,6 +968,7 @@ int main(void) {
     RUN_TEST(test_build_json_payload_with_system_prompt);
     RUN_TEST(test_session_init_null_parameter);
     RUN_TEST(test_ralph_init_and_cleanup_session);
+    RUN_TEST(test_session_init_gives_tools_the_session_services);
     RUN_TEST(test_session_load_config_null_parameter);
     RUN_TEST(test_session_load_config_basic);
     RUN_TEST(test_session_process_message_null_parameters);
