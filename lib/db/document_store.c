@@ -51,6 +51,7 @@ static const char* SCHEMA_SQL =
     "    UNIQUE (index_name, id)"
     ");"
     "CREATE INDEX IF NOT EXISTS documents_by_time ON documents(index_name, timestamp);"
+    "CREATE INDEX IF NOT EXISTS documents_by_session ON documents(index_name, session_id, timestamp);"
     "CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5("
     "    content, content='documents', content_rowid='rowid');"
     "CREATE TRIGGER IF NOT EXISTS documents_fts_insert AFTER INSERT ON documents BEGIN"
@@ -66,11 +67,21 @@ static const char* SCHEMA_SQL =
     "    INSERT INTO documents_fts(rowid, content) VALUES (new.rowid, new.content);"
     " END;";
 
-#define DOCUMENT_COLUMNS "id, content, type, source, timestamp, metadata_json"
+#define DOCUMENT_COLUMNS "id, content, type, source, timestamp, metadata_json, session_id"
 
 #define INSERT_DOCUMENT_SQL \
-    "INTO documents (index_name, id, content, type, source, timestamp, metadata_json, has_vector) " \
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
+    "INTO documents (index_name, id, content, type, source, timestamp, metadata_json, has_vector, session_id) " \
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"
+
+/* Binds parameter N to the session filter; NULL matches every row. */
+#define SESSION_FILTER(n) \
+    " AND (?" #n " IS NULL OR COALESCE(session_id, '" DOCUMENT_STORE_LEGACY_SESSION "') = ?" #n ")"
+
+static bool session_matches(const document_t* doc, const char* session_id) {
+    if (session_id == NULL) return true;
+    const char* own = doc->session_id != NULL ? doc->session_id : DOCUMENT_STORE_LEGACY_SESSION;
+    return strcmp(own, session_id) == 0;
+}
 
 typedef struct {
     const char* index_name;
@@ -105,7 +116,8 @@ static void* map_document(sqlite3_stmt* stmt, void* user_data) {
     if (column_strdup(stmt, 1, &doc->content) != 0 || doc->content == NULL ||
         column_strdup(stmt, 2, &doc->type) != 0 ||
         column_strdup(stmt, 3, &doc->source) != 0 ||
-        column_strdup(stmt, 5, &doc->metadata_json) != 0) {
+        column_strdup(stmt, 5, &doc->metadata_json) != 0 ||
+        column_strdup(stmt, 6, &doc->session_id) != 0) {
         document_store_free_document(doc);
         return NULL;
     }
@@ -180,6 +192,7 @@ typedef struct {
     int64_t timestamp;
     const char* metadata_json;
     int has_vector;
+    const char* session_id;
 } BindDocumentRow;
 
 static int bind_document_row(sqlite3_stmt* stmt, void* data) {
@@ -192,6 +205,7 @@ static int bind_document_row(sqlite3_stmt* stmt, void* data) {
     sqlite3_bind_int64(stmt, 6, b->timestamp);
     bind_optional_text(stmt, 7, b->metadata_json);
     sqlite3_bind_int(stmt, 8, b->has_vector);
+    bind_optional_text(stmt, 9, b->session_id);
     return 0;
 }
 
@@ -460,7 +474,8 @@ void document_store_clear_index(document_store_t* store, const char* index_name)
 
 static int64_t insert_new_document(document_store_t* store, const char* index_name,
                                    const char* content, const char* type,
-                                   const char* source, const char* metadata_json) {
+                                   const char* source, const char* metadata_json,
+                                   const char* session_id) {
     sqlite_dal_lock(store->dal);
     sqlite3* db = sqlite_dal_get_db(store->dal);
     int64_t id = -1;
@@ -481,6 +496,7 @@ static int64_t insert_new_document(document_store_t* store, const char* index_na
             .timestamp = (int64_t)time(NULL),
             .metadata_json = metadata_json,
             .has_vector = 0,
+            .session_id = session_id,
         };
         if (next_id >= 0 &&
             raise_next_id(db, index_name, candidate + 1) == 0 &&
@@ -499,10 +515,12 @@ static int64_t insert_new_document(document_store_t* store, const char* index_na
 int64_t document_store_add(document_store_t* store, const char* index_name,
                            const char* content, const float* embedding,
                            size_t embedding_dim, const char* type,
-                           const char* source, const char* metadata_json) {
+                           const char* source, const char* metadata_json,
+                           const char* session_id) {
     if (store == NULL || index_name == NULL || content == NULL) return -1;
 
-    int64_t id = insert_new_document(store, index_name, content, type, source, metadata_json);
+    int64_t id = insert_new_document(store, index_name, content, type, source, metadata_json,
+                                     session_id);
     if (id < 0 || embedding == NULL) return id;
 
     vector_t vec = {.data = (float*)embedding, .dimension = embedding_dim};
@@ -526,6 +544,14 @@ static document_t* load_document(document_store_t* store, const char* index_name
         bind_index_id, &b, map_document, NULL);
 }
 
+#define CANDIDATE_POOL_PER_RESULT 4
+#define CANDIDATE_POOL_MIN 20
+
+static size_t candidate_pool(size_t k) {
+    size_t pool = k * CANDIDATE_POOL_PER_RESULT;
+    return pool < CANDIDATE_POOL_MIN ? CANDIDATE_POOL_MIN : pool;
+}
+
 static void attach_embedding(document_store_t* store, const char* index_name, document_t* doc) {
     vector_t vec = {.data = NULL, .dimension = 0};
     if (vector_db_get_vector(store->vector_db, index_name, doc->id, &vec) == VECTOR_DB_OK) {
@@ -540,11 +566,15 @@ document_search_results_t* document_store_search(document_store_t* store,
                                                  const char* index_name,
                                                  const float* query_embedding,
                                                  size_t embedding_dim,
-                                                 size_t k) {
+                                                 size_t k,
+                                                 const char* session_id) {
     if (store == NULL || index_name == NULL || query_embedding == NULL) return NULL;
 
+    /* ponytail: post-filtered pool; a session holding a small share of a large
+     * index can return fewer than k. Filter inside hnswlib if that bites. */
+    size_t neighbours = session_id != NULL ? candidate_pool(k) : k;
     vector_t query = {.data = (float*)query_embedding, .dimension = embedding_dim};
-    search_results_t* vector_results = vector_db_search(store->vector_db, index_name, &query, k);
+    search_results_t* vector_results = vector_db_search(store->vector_db, index_name, &query, neighbours);
     if (vector_results == NULL) return NULL;
 
     document_search_results_t* results = calloc(1, sizeof(document_search_results_t));
@@ -555,11 +585,15 @@ document_search_results_t* document_store_search(document_store_t* store,
         return NULL;
     }
 
-    for (size_t i = 0; i < vector_results->count; i++) {
+    for (size_t i = 0; i < vector_results->count && results->results.count < k; i++) {
         document_result_t result = {
             .document = load_document(store, index_name, vector_results->results[i].label),
             .distance = vector_results->results[i].distance,
         };
+        if (result.document != NULL && !session_matches(result.document, session_id)) {
+            document_store_free_document(result.document);
+            continue;
+        }
         if (result.document != NULL) attach_embedding(store, index_name, result.document);
         if (DocumentResultArray_push(&results->results, result) != 0) {
             document_store_free_document(result.document);
@@ -573,8 +607,6 @@ document_search_results_t* document_store_search(document_store_t* store,
 /* ---- Full-text and hybrid search ---- */
 
 #define RRF_K 60
-#define CANDIDATE_POOL_PER_RESULT 4
-#define CANDIDATE_POOL_MIN 20
 
 /* Each token becomes a quoted phrase (embedded quotes doubled) and the
  * phrases are OR-ed. Output is at most four bytes per input byte. */
@@ -606,6 +638,7 @@ typedef struct {
     const char* match;
     const char* index_name;
     int64_t limit;
+    const char* session_id;
 } BindFts;
 
 static int bind_fts(sqlite3_stmt* stmt, void* data) {
@@ -613,6 +646,7 @@ static int bind_fts(sqlite3_stmt* stmt, void* data) {
     sqlite3_bind_text(stmt, 1, b->match, -1, SQLITE_STATIC);
     sqlite3_bind_text(stmt, 2, b->index_name, -1, SQLITE_STATIC);
     sqlite3_bind_int64(stmt, 3, b->limit);
+    bind_optional_text(stmt, 4, b->session_id);
     return 0;
 }
 
@@ -625,7 +659,7 @@ static void* map_fts_result(sqlite3_stmt* stmt, void* user_data) {
         return NULL;
     }
     /* bm25() is lower for better matches. */
-    result->score = -(float)sqlite3_column_double(stmt, 6);
+    result->score = -(float)sqlite3_column_double(stmt, 7);
     return result;
 }
 
@@ -638,7 +672,8 @@ static void free_fts_result(void* item) {
 document_search_results_t* document_store_search_fts(document_store_t* store,
                                                      const char* index_name,
                                                      const char* query_text,
-                                                     size_t k) {
+                                                     size_t k,
+                                                     const char* session_id) {
     if (store == NULL || index_name == NULL || query_text == NULL) return NULL;
 
     char* match = build_fts_query(query_text);
@@ -648,12 +683,12 @@ document_search_results_t* document_store_search_fts(document_store_t* store,
     size_t count = 0;
     int rc = 0;
     if (match[0] != '\0' && k > 0) {
-        BindFts b = {match, index_name, (int64_t)k};
+        BindFts b = {match, index_name, (int64_t)k, session_id};
         rc = sqlite_dal_query_list_p(store->dal,
             "SELECT d.id, d.content, d.type, d.source, d.timestamp, d.metadata_json,"
-            " bm25(documents_fts)"
+            " d.session_id, bm25(documents_fts)"
             " FROM documents_fts JOIN documents d ON d.rowid = documents_fts.rowid"
-            " WHERE documents_fts MATCH ?1 AND d.index_name = ?2"
+            " WHERE documents_fts MATCH ?1 AND d.index_name = ?2" SESSION_FILTER(4)
             " ORDER BY bm25(documents_fts) LIMIT ?3;",
             bind_fts, &b, map_fts_result, free_fts_result, NULL, &items, &count);
     }
@@ -705,13 +740,13 @@ document_search_results_t* document_store_search_hybrid(document_store_t* store,
                                                         const char* query_text,
                                                         const float* query_embedding,
                                                         size_t embedding_dim,
-                                                        size_t k) {
+                                                        size_t k,
+                                                        const char* session_id) {
     if (store == NULL || index_name == NULL || query_text == NULL) return NULL;
 
-    size_t pool = k * CANDIDATE_POOL_PER_RESULT;
-    if (pool < CANDIDATE_POOL_MIN) pool = CANDIDATE_POOL_MIN;
+    size_t pool = candidate_pool(k);
 
-    document_search_results_t* fused = document_store_search_fts(store, index_name, query_text, pool);
+    document_search_results_t* fused = document_store_search_fts(store, index_name, query_text, pool, session_id);
     if (fused == NULL) return NULL;
 
     DocumentResultArray* items = &fused->results;
@@ -719,7 +754,7 @@ document_search_results_t* document_store_search_hybrid(document_store_t* store,
     for (size_t i = 0; i < fts_count; i++) items->data[i].score = rrf_contribution(i);
 
     document_search_results_t* nearest = query_embedding != NULL
-        ? document_store_search(store, index_name, query_embedding, embedding_dim, pool)
+        ? document_store_search(store, index_name, query_embedding, embedding_dim, pool, session_id)
         : NULL;
     for (size_t i = 0; nearest != NULL && i < nearest->results.count; i++) {
         document_result_t* hit = &nearest->results.data[i];
@@ -819,6 +854,7 @@ typedef struct {
     int64_t start_time;
     int64_t end_time;
     int64_t limit;
+    const char* session_id;
 } BindTimeRange;
 
 static int bind_time_range(sqlite3_stmt* stmt, void* data) {
@@ -827,6 +863,7 @@ static int bind_time_range(sqlite3_stmt* stmt, void* data) {
     sqlite3_bind_int64(stmt, 2, b->start_time);
     sqlite3_bind_int64(stmt, 3, b->end_time);
     sqlite3_bind_int64(stmt, 4, b->limit);
+    bind_optional_text(stmt, 5, b->session_id);
     return 0;
 }
 
@@ -834,18 +871,19 @@ document_search_results_t* document_store_search_by_time(document_store_t* store
                                                          const char* index_name,
                                                          time_t start_time,
                                                          time_t end_time,
-                                                         size_t limit) {
+                                                         size_t limit,
+                                                         const char* session_id) {
     if (store == NULL || index_name == NULL) return NULL;
 
     /* SQLite treats a negative LIMIT as no limit. */
     BindTimeRange b = {index_name, (int64_t)start_time, (int64_t)end_time,
-                       limit > 0 ? (int64_t)limit : -1};
+                       limit > 0 ? (int64_t)limit : -1, session_id};
     void** items = NULL;
     size_t count = 0;
     if (sqlite_dal_query_list_p(store->dal,
             "SELECT " DOCUMENT_COLUMNS " FROM documents"
-            " WHERE index_name = ? AND timestamp BETWEEN ? AND ?"
-            " ORDER BY timestamp DESC, id DESC LIMIT ?;",
+            " WHERE index_name = ?1 AND timestamp BETWEEN ?2 AND ?3" SESSION_FILTER(5)
+            " ORDER BY timestamp DESC, id DESC LIMIT ?4;",
             bind_time_range, &b, map_document, free_document_item, NULL,
             &items, &count) != 0 || count == 0) {
         free(items);
@@ -879,6 +917,7 @@ void document_store_free_document(document_t* doc) {
     free(doc->type);
     free(doc->source);
     free(doc->metadata_json);
+    free(doc->session_id);
     free(doc);
 }
 
@@ -910,8 +949,183 @@ int document_store_ensure_index(document_store_t* store, const char* index_name,
     return vector_db_service_ensure_index(vdb_service, index_name, &config);
 }
 
-char** document_store_list_indices(document_store_t* store, size_t* count) {
-    if (store == NULL || count == NULL) return NULL;
+/* ---- Discovery ---- */
 
-    return vector_db_list_indices(store->vector_db, count);
+static void* map_index_info(sqlite3_stmt* stmt, void* user_data) {
+    (void)user_data;
+    document_index_info_t* info = calloc(1, sizeof(document_index_info_t));
+    if (info == NULL) return NULL;
+    if (column_strdup(stmt, 0, &info->name) != 0 || info->name == NULL) {
+        free(info);
+        return NULL;
+    }
+    info->count = (size_t)sqlite3_column_int64(stmt, 1);
+    info->with_vectors = (size_t)sqlite3_column_int64(stmt, 2);
+    info->first_timestamp = (time_t)sqlite3_column_int64(stmt, 3);
+    info->last_timestamp = (time_t)sqlite3_column_int64(stmt, 4);
+    return info;
+}
+
+static void free_index_info_item(void* item) {
+    document_index_info_t* info = item;
+    free(info->name);
+    free(info);
+}
+
+static bool has_index_named(const document_index_info_t* infos, size_t count, const char* name) {
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(infos[i].name, name) == 0) return true;
+    }
+    return false;
+}
+
+static int compare_index_info_by_name(const void* a, const void* b) {
+    return strcmp(((const document_index_info_t*)a)->name, ((const document_index_info_t*)b)->name);
+}
+
+document_index_info_t* document_store_list_indices(document_store_t* store, size_t* count) {
+    if (count == NULL) return NULL;
+    *count = 0;
+    if (store == NULL) return NULL;
+
+    void** items = NULL;
+    size_t row_count = 0;
+    if (sqlite_dal_query_list_p(store->dal,
+            "SELECT i.name, COUNT(d.rowid), COALESCE(SUM(d.has_vector), 0),"
+            " COALESCE(MIN(d.timestamp), 0), COALESCE(MAX(d.timestamp), 0)"
+            " FROM document_indexes i LEFT JOIN documents d ON d.index_name = i.name"
+            " GROUP BY i.name;",
+            NULL, NULL, map_index_info, free_index_info_item, NULL, &items, &row_count) != 0) {
+        return NULL;
+    }
+
+    size_t vector_count = 0;
+    char** vector_names = vector_db_list_indices(store->vector_db, &vector_count);
+    document_index_info_t* infos = calloc(row_count + vector_count + 1, sizeof(document_index_info_t));
+    size_t n = 0;
+    for (size_t i = 0; i < row_count; i++) {
+        document_index_info_t* item = items[i];
+        if (infos != NULL) infos[n++] = *item;
+        else free(item->name);
+        free(item);
+    }
+    free(items);
+
+    for (size_t i = 0; i < vector_count; i++) {
+        if (infos != NULL && !has_index_named(infos, n, vector_names[i])) {
+            infos[n++].name = vector_names[i];
+        } else {
+            free(vector_names[i]);
+        }
+    }
+    free(vector_names);
+    if (infos == NULL) return NULL;
+
+    qsort(infos, n, sizeof(document_index_info_t), compare_index_info_by_name);
+    *count = n;
+    return infos;
+}
+
+void document_store_free_index_info(document_index_info_t* infos, size_t count) {
+    if (infos == NULL) return;
+    for (size_t i = 0; i < count; i++) free(infos[i].name);
+    free(infos);
+}
+
+static bool has_prefix(const char* s, const char* prefix) {
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+const char* document_index_kind(const char* index_name) {
+    if (index_name == NULL) return "other";
+    if (has_prefix(index_name, "memory_")) return "memory";
+    if (has_prefix(index_name, "conversations")) return "conversation";
+    if (has_prefix(index_name, "long_term_memory")) return "legacy_memory";
+    if (has_prefix(index_name, "documents")) return "documents";
+    return "other";
+}
+
+#define SESSION_PREVIEW_CHARS "200"
+
+typedef struct {
+    const char* index_name;
+    int64_t limit;
+} BindSessions;
+
+static int bind_sessions(sqlite3_stmt* stmt, void* data) {
+    BindSessions* b = data;
+    sqlite3_bind_text(stmt, 1, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, b->limit);
+    return 0;
+}
+
+static void* map_session(sqlite3_stmt* stmt, void* user_data) {
+    (void)user_data;
+    document_session_t* session = calloc(1, sizeof(document_session_t));
+    if (session == NULL) return NULL;
+    if (column_strdup(stmt, 0, &session->session_id) != 0 || session->session_id == NULL ||
+        column_strdup(stmt, 4, &session->preview) != 0) {
+        free(session->session_id);
+        free(session);
+        return NULL;
+    }
+    session->first_timestamp = (time_t)sqlite3_column_int64(stmt, 1);
+    session->last_timestamp = (time_t)sqlite3_column_int64(stmt, 2);
+    session->message_count = (size_t)sqlite3_column_int64(stmt, 3);
+    return session;
+}
+
+static void free_session_item(void* item) {
+    document_session_t* session = item;
+    free(session->session_id);
+    free(session->preview);
+    free(session);
+}
+
+document_session_t* document_store_list_sessions(document_store_t* store, const char* index_name,
+                                                 size_t limit, size_t* count) {
+    if (count == NULL) return NULL;
+    *count = 0;
+    if (store == NULL || index_name == NULL) return NULL;
+
+    /* substr() counts characters, not bytes, so the preview never ends
+     * inside a UTF-8 sequence. GROUP BY puts all NULL session ids in one group. */
+    BindSessions b = {index_name, limit > 0 ? (int64_t)limit : -1};
+    void** items = NULL;
+    size_t n = 0;
+    if (sqlite_dal_query_list_p(store->dal,
+            "SELECT COALESCE(s.session_id, '" DOCUMENT_STORE_LEGACY_SESSION "'),"
+            " MIN(s.timestamp), MAX(s.timestamp), COUNT(*),"
+            " (SELECT substr(f.content, 1, " SESSION_PREVIEW_CHARS ") FROM documents f"
+            "  WHERE f.index_name = ?1 AND f.session_id IS s.session_id AND f.source = 'user'"
+            "  ORDER BY f.timestamp, f.id LIMIT 1)"
+            " FROM documents s WHERE s.index_name = ?1"
+            " GROUP BY s.session_id ORDER BY MAX(s.timestamp) DESC, MAX(s.id) DESC LIMIT ?2;",
+            bind_sessions, &b, map_session, free_session_item, NULL, &items, &n) != 0 || n == 0) {
+        free(items);
+        return NULL;
+    }
+
+    document_session_t* sessions = calloc(n, sizeof(document_session_t));
+    for (size_t i = 0; i < n; i++) {
+        document_session_t* item = items[i];
+        if (sessions != NULL) {
+            sessions[i] = *item;
+            free(item);
+        } else {
+            free_session_item(item);
+        }
+    }
+    free(items);
+    if (sessions != NULL) *count = n;
+    return sessions;
+}
+
+void document_store_free_sessions(document_session_t* sessions, size_t count) {
+    if (sessions == NULL) return;
+    for (size_t i = 0; i < count; i++) {
+        free(sessions[i].session_id);
+        free(sessions[i].preview);
+    }
+    free(sessions);
 }

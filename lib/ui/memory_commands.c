@@ -5,6 +5,8 @@
 #include "llm/embeddings_service.h"
 #include "services/services.h"
 #include "tools/memory_tool.h"
+#include "tools/vector_db_tool.h"
+#include "db/document_store.h"
 #include "terminal.h"
 #include "tui/app/ui.h"
 #include <stdio.h>
@@ -354,16 +356,16 @@ static int cmd_edit(const char* args, Services* svc) {
 static int cmd_indices(const char* args, Services* svc) {
     (void)args;
 
-    vector_db_service_t* vdb_service = services_get_vector_db(svc);
-    if (vdb_service == NULL) {
-        ui_printf(UI_OUT, "❌ Failed to access vector database\n");
+    document_store_t* doc_store = services_get_document_store(svc);
+    if (doc_store == NULL) {
+        ui_printf(UI_OUT, "❌ Failed to access document store\n");
         return -1;
     }
 
     size_t count = 0;
-    char** indices = vector_db_service_list_indices(vdb_service, &count);
-
-    if (indices == NULL || count == 0) {
+    document_index_info_t* infos = document_store_list_indices(doc_store, &count);
+    if (infos == NULL || count == 0) {
+        document_store_free_index_info(infos, count);
         ui_printf(UI_OUT, "📭 No indices found\n");
         return 0;
     }
@@ -372,21 +374,21 @@ static int cmd_indices(const char* args, Services* svc) {
     ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n");
 
     for (size_t i = 0; i < count; i++) {
-        size_t size = vector_db_service_get_index_size(vdb_service, indices[i]);
-        size_t capacity = vector_db_service_get_index_capacity(vdb_service, indices[i]);
-
-        ui_printf(UI_OUT, TERM_BOLD "%s" TERM_RESET "\n", indices[i]);
-        ui_printf(UI_OUT, "   Vectors: %zu / %zu", size, capacity);
-
-        if (capacity > 0) {
-            float usage = (float)size / capacity * 100;
-            ui_printf(UI_OUT, " (%.1f%% used)", usage);
+        const document_index_info_t* info = &infos[i];
+        ui_printf(UI_OUT, TERM_BOLD "%s" TERM_RESET " (%s%s)\n", info->name,
+                  document_index_kind(info->name),
+                  vector_db_is_current_project_index(info->name) ? ", current project" : "");
+        ui_printf(UI_OUT, "   Documents: %zu (%zu with vectors)\n", info->count, info->with_vectors);
+        if (info->count > 0) {
+            char* first = format_timestamp(info->first_timestamp);
+            char* last = format_timestamp(info->last_timestamp);
+            ui_printf(UI_OUT, "   Range: %s to %s\n", first ? first : "?", last ? last : "?");
+            free(first);
+            free(last);
         }
-        ui_printf(UI_OUT, "\n\n");
-
-        free(indices[i]);
+        ui_printf(UI_OUT, "\n");
     }
-    free(indices);
+    document_store_free_index_info(infos, count);
 
     return 0;
 }

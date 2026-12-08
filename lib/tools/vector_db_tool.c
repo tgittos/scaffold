@@ -3,6 +3,8 @@
 #include "db/vector_db_service.h"
 #include "db/document_store.h"
 #include "services/services.h"
+#include "session/conversation_tracker.h"
+#include "memory_tool.h"
 #include <cJSON.h>
 #include "../util/document_chunker.h"
 #include "../pdf/pdf_extractor.h"
@@ -46,6 +48,9 @@ static char *document_results_to_json(document_search_results_t *search_results)
             cJSON_AddStringToObject(item, "type", res->document->type ? res->document->type : "text");
             cJSON_AddStringToObject(item, "source", res->document->source ? res->document->source : "unknown");
             cJSON_AddNumberToObject(item, "timestamp", res->document->timestamp);
+            if (res->document->session_id) {
+                cJSON_AddStringToObject(item, "session_id", res->document->session_id);
+            }
             if (res->distance > 0) {
                 cJSON_AddNumberToObject(item, "distance", res->distance);
             }
@@ -70,14 +75,14 @@ static const char *VECTOR_DB_OPERATIONS[] = {
     "create_index", "delete_index", "list_indices",
     "add_vector", "update_vector", "delete_vector", "get_vector",
     "search", "add_text", "add_chunked_text", "add_pdf_document",
-    "search_text", "search_by_time", NULL
+    "search_text", "search_by_time", "list_sessions", NULL
 };
 
 static const char *SEARCH_TEXT_MODES[] = {"hybrid", "fts", "vector", NULL};
 
 static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
-    {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time", VECTOR_DB_OPERATIONS, 1},
-    {"index_name", "string", "Name of the index", NULL, 0},
+    {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions", VECTOR_DB_OPERATIONS, 1},
+    {"index_name", "string", "Name of the index (list_sessions default: this project's conversation index)", NULL, 0},
     {"dimension", "number", "Dimension of vectors (create_index)", NULL, 0},
     {"max_elements", "number", "Maximum number of elements (create_index, default: 10000)", NULL, 0},
     {"M", "number", "M parameter for HNSW algorithm (create_index, default: 16)", NULL, 0},
@@ -96,7 +101,8 @@ static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
     {"overlap_size", "number", "Overlap between chunks (add_chunked_text, add_pdf_document)", NULL, 0},
     {"start_time", "number", "Start timestamp (search_by_time)", NULL, 0},
     {"end_time", "number", "End timestamp (search_by_time)", NULL, 0},
-    {"limit", "number", "Maximum results (search_by_time, default: 100)", NULL, 0},
+    {"limit", "number", "Maximum results (search_by_time, default: 100; list_sessions, default: 20)", NULL, 0},
+    {"session_id", "string", "Only documents from this session, as reported by list_sessions; 'legacy' selects documents with no session (search_by_time, search_text)", NULL, 0},
 };
 
 /* Tool definitions table */
@@ -121,6 +127,7 @@ static const OperationDispatchEntry VECTOR_DB_DISPATCH[] = {
     {"add_pdf_document", execute_vector_db_add_pdf_document_tool_call},
     {"search_text",     execute_vector_db_search_text_tool_call},
     {"search_by_time",  execute_vector_db_search_by_time_tool_call},
+    {"list_sessions",   execute_vector_db_list_sessions_tool_call},
 };
 
 int execute_vector_db_dispatch(const ToolCall *tool_call, ToolResult *result) {
@@ -233,49 +240,56 @@ int execute_vector_db_delete_index_tool_call(const ToolCall *tool_call, ToolResu
     return 0;
 }
 
+bool vector_db_is_current_project_index(const char *name) {
+    const char *memory_index = memory_tool_project_index();
+    return strcmp(name, conversation_tracker_index_name()) == 0 ||
+           (memory_index != NULL && memory_index[0] != '\0' && strcmp(name, memory_index) == 0);
+}
+
+static void add_timestamp_or_null(cJSON *item, const char *key, bool present, time_t value) {
+    if (present) cJSON_AddNumberToObject(item, key, (double)value);
+    else cJSON_AddNullToObject(item, key);
+}
+
 int execute_vector_db_list_indices_tool_call(const ToolCall *tool_call, ToolResult *result) {
     if (tool_call == NULL || result == NULL) return -1;
-    
+
     result->tool_call_id = safe_strdup(tool_call->id);
     if (result->tool_call_id == NULL) return -1;
-    
-    vector_db_service_t* vdb_service = services_get_vector_db(g_services);
-    vector_db_t *db = vector_db_service_get_database(vdb_service);
+
     size_t count = 0;
-    char **indices = vector_db_list_indices(db, &count);
-    
-    cJSON* json = cJSON_CreateObject();
-    if (!json) {
-        result->result = safe_strdup("{\"success\": false, \"error\": \"Memory allocation failed\"}");
-        result->success = 0;
-        return 0;
-    }
-    
-    cJSON_AddBoolToObject(json, "success", cJSON_True);
-    
-    cJSON* indices_array = cJSON_CreateArray();
-    if (!indices_array) {
+    document_index_info_t *infos =
+        document_store_list_indices(services_get_document_store(g_services), &count);
+
+    cJSON *json = cJSON_CreateObject();
+    cJSON *indices = cJSON_AddArrayToObject(json, "indices");
+    if (json == NULL || indices == NULL) {
         cJSON_Delete(json);
+        document_store_free_index_info(infos, count);
         result->result = safe_strdup("{\"success\": false, \"error\": \"Memory allocation failed\"}");
         result->success = 0;
         return 0;
     }
-    
+    cJSON_AddBoolToObject(json, "success", cJSON_True);
+
     for (size_t i = 0; i < count; i++) {
-        cJSON* index_name = cJSON_CreateString(indices[i]);
-        if (index_name) {
-            cJSON_AddItemToArray(indices_array, index_name);
-        }
-        free(indices[i]);
+        const document_index_info_t *info = &infos[i];
+        cJSON *item = cJSON_CreateObject();
+        if (item == NULL) continue;
+        cJSON_AddStringToObject(item, "name", info->name);
+        cJSON_AddStringToObject(item, "kind", document_index_kind(info->name));
+        cJSON_AddBoolToObject(item, "current_project", vector_db_is_current_project_index(info->name));
+        cJSON_AddNumberToObject(item, "count", (double)info->count);
+        cJSON_AddNumberToObject(item, "with_vectors", (double)info->with_vectors);
+        add_timestamp_or_null(item, "first_timestamp", info->count > 0, info->first_timestamp);
+        add_timestamp_or_null(item, "last_timestamp", info->count > 0, info->last_timestamp);
+        cJSON_AddItemToArray(indices, item);
     }
-    
-    cJSON_AddItemToObject(json, "indices", indices_array);
-    
+    document_store_free_index_info(infos, count);
+
     result->result = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
-    result->success = 1;
-    
-    free(indices);
+    result->success = result->result != NULL;
     return 0;
 }
 
@@ -576,7 +590,7 @@ int execute_vector_db_add_text_tool_call(const ToolCall *tool_call, ToolResult *
         return 0;
     }
     
-    int64_t id = vector_db_service_add_text(g_services, index_name, text, "text", "api", metadata);
+    int64_t id = vector_db_service_add_text(g_services, index_name, text, "text", "api", metadata, NULL);
 
     char response[1024] = {0};
     if (id >= 0) {
@@ -657,7 +671,7 @@ int execute_vector_db_add_chunked_text_tool_call(const ToolCall *tool_call, Tool
     for (size_t i = 0; i < chunks->chunks.count; i++) {
         int64_t add_result = vector_db_service_add_text(g_services, index_name,
                                                     chunks->chunks.data[i].text,
-                                                    "chunk", "api", metadata);
+                                                    "chunk", "api", metadata, NULL);
 
         if (add_result >= 0) {
             successful_chunks++;
@@ -772,7 +786,7 @@ int execute_vector_db_add_pdf_document_tool_call(const ToolCall *tool_call, Tool
 
         int64_t add_result = vector_db_service_add_text(g_services, index_name,
                                                     chunks->chunks.data[i].text,
-                                                    "pdf_chunk", "pdf", metadata_json);
+                                                    "pdf_chunk", "pdf", metadata_json, NULL);
 
         if (add_result >= 0) {
             successful_chunks++;
@@ -821,6 +835,7 @@ int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResul
     char *index_name = extract_string_param(tool_call->arguments, "index_name");
     char *query_text = extract_string_param(tool_call->arguments, "query");
     char *mode_name = extract_string_param(tool_call->arguments, "mode");
+    char *session_id = extract_string_param(tool_call->arguments, "session_id");
     double k = extract_number_param(tool_call->arguments, "k", 5);
     search_mode_t mode = SEARCH_MODE_HYBRID;
     const char *error = NULL;
@@ -840,11 +855,12 @@ int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResul
         free(index_name);
         free(query_text);
         free(mode_name);
+        free(session_id);
         return 0;
     }
     
     document_search_results_t *search_results =
-        vector_db_service_search_text(g_services, index_name, query_text, (size_t)k, mode);
+        vector_db_service_search_text(g_services, index_name, query_text, (size_t)k, mode, session_id);
     
     if (search_results != NULL) {
         result->result = document_results_to_json(search_results);
@@ -861,6 +877,7 @@ int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResul
     free(index_name);
     free(query_text);
     free(mode_name);
+    free(session_id);
     return 0;
 }
 
@@ -874,17 +891,18 @@ int execute_vector_db_search_by_time_tool_call(const ToolCall *tool_call, ToolRe
     double start_time = extract_number_param(tool_call->arguments, "start_time", 0);
     double end_time = extract_number_param(tool_call->arguments, "end_time", time(NULL));
     double limit = extract_number_param(tool_call->arguments, "limit", 100);
+    char *session_id = extract_string_param(tool_call->arguments, "session_id");
 
     if (index_name == NULL) {
         result->result = safe_strdup("{\"success\": false, \"error\": \"Missing required index_name\"}");
         result->success = 0;
-        free(index_name);
+        free(session_id);
         return 0;
     }
 
     document_store_t *doc_store = services_get_document_store(g_services);
     document_search_results_t *search_results = document_store_search_by_time(doc_store, index_name,
-                                                                             (time_t)start_time, (time_t)end_time, (size_t)limit);
+                                                                             (time_t)start_time, (time_t)end_time, (size_t)limit, session_id);
 
     if (search_results != NULL) {
         result->result = document_results_to_json(search_results);
@@ -899,5 +917,54 @@ int execute_vector_db_search_by_time_tool_call(const ToolCall *tool_call, ToolRe
     }
 
     free(index_name);
+    free(session_id);
+    return 0;
+}
+#define LIST_SESSIONS_DEFAULT_LIMIT 20
+
+int execute_vector_db_list_sessions_tool_call(const ToolCall *tool_call, ToolResult *result) {
+    if (tool_call == NULL || result == NULL) return -1;
+
+    result->tool_call_id = safe_strdup(tool_call->id);
+    if (result->tool_call_id == NULL) return -1;
+
+    char *requested = extract_string_param(tool_call->arguments, "index_name");
+    double limit = extract_number_param(tool_call->arguments, "limit", LIST_SESSIONS_DEFAULT_LIMIT);
+    const char *index_name = requested != NULL ? requested : conversation_tracker_index_name();
+
+    size_t count = 0;
+    document_session_t *sessions = document_store_list_sessions(
+        services_get_document_store(g_services), index_name, limit > 0 ? (size_t)limit : 0, &count);
+
+    cJSON *json = cJSON_CreateObject();
+    cJSON *array = cJSON_AddArrayToObject(json, "sessions");
+    if (json == NULL || array == NULL) {
+        cJSON_Delete(json);
+        document_store_free_sessions(sessions, count);
+        free(requested);
+        result->result = safe_strdup("{\"success\": false, \"error\": \"Memory allocation failed\"}");
+        result->success = 0;
+        return 0;
+    }
+    cJSON_AddBoolToObject(json, "success", cJSON_True);
+    cJSON_AddStringToObject(json, "index_name", index_name);
+
+    for (size_t i = 0; i < count; i++) {
+        cJSON *item = cJSON_CreateObject();
+        if (item == NULL) continue;
+        cJSON_AddStringToObject(item, "session_id", sessions[i].session_id);
+        cJSON_AddNumberToObject(item, "first_timestamp", (double)sessions[i].first_timestamp);
+        cJSON_AddNumberToObject(item, "last_timestamp", (double)sessions[i].last_timestamp);
+        cJSON_AddNumberToObject(item, "message_count", (double)sessions[i].message_count);
+        if (sessions[i].preview != NULL) cJSON_AddStringToObject(item, "preview", sessions[i].preview);
+        else cJSON_AddNullToObject(item, "preview");
+        cJSON_AddItemToArray(array, item);
+    }
+    document_store_free_sessions(sessions, count);
+    free(requested);
+
+    result->result = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    result->success = result->result != NULL;
     return 0;
 }

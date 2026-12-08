@@ -16,6 +16,7 @@
 
 static Services* g_services = NULL;
 static char g_conversation_index[PROJECT_SCOPE_NAME_MAX] = CONVERSATION_INDEX_UNSCOPED;
+static char* g_session_id = NULL;
 
 void conversation_tracker_set_services(Services* services) {
     g_services = services;
@@ -28,6 +29,11 @@ void conversation_tracker_set_services(Services* services) {
 
 const char* conversation_tracker_index_name(void) {
     return g_conversation_index;
+}
+
+void conversation_tracker_set_session_id(const char* session_id) {
+    free(g_session_id);
+    g_session_id = session_id != NULL ? strdup(session_id) : NULL;
 }
 
 #define CONVERSATION_INDEX g_conversation_index
@@ -112,7 +118,7 @@ static int load_complete_conversation_turns(ConversationHistory* history, time_t
     // Fetch every message in the window (limit=0) so turns are grouped before truncating;
     // the store returns newest first, so restore chronological order below.
     document_search_results_t* results = document_store_search_by_time(
-        store, CONVERSATION_INDEX, start_time, end_time, 0);
+        store, CONVERSATION_INDEX, start_time, end_time, 0, NULL);
 
     if (!results || results->results.count == 0) {
         if (results) document_store_free_results(results);
@@ -399,7 +405,7 @@ static int add_message_to_history(ConversationHistory *history, const char *role
 
                 if (metadata_json) {
                     if (vector_db_service_add_text(g_services, CONVERSATION_INDEX, content_to_store,
-                                                   "conversation", role, metadata_json) < 0) {
+                                                   "conversation", role, metadata_json, g_session_id) < 0) {
                         LOG_WARN("Failed to add conversation message to document store");
                     }
                     free(metadata_json);
@@ -504,7 +510,7 @@ ConversationHistory* search_conversation_history(const char *query, size_t max_r
     }
     
     document_search_results_t* results = vector_db_service_search_text(
-        g_services, CONVERSATION_INDEX, query, max_results, SEARCH_MODE_HYBRID);
+        g_services, CONVERSATION_INDEX, query, max_results, SEARCH_MODE_HYBRID, NULL);
     
     if (results == NULL || results->results.count == 0) {
         if (results) document_store_free_results(results);
@@ -634,7 +640,7 @@ time_t conversation_tracker_last_message_time(void) {
 
     time_t now = time(NULL);
     document_search_results_t* results = document_store_search_by_time(
-        store, CONVERSATION_INDEX, 0, now, 1);
+        store, CONVERSATION_INDEX, 0, now, 1, NULL);
     if (results == NULL) return 0;
 
     document_t* doc = results->results.count > 0 ? results->results.data[0].document : NULL;

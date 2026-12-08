@@ -66,7 +66,7 @@ static int64_t add_doc(const char* index_name, const char* content, int seed) {
     float embedding[DIM];
     fill_embedding(embedding, DIM, seed);
     return document_store_add(g_store, index_name, content, embedding, DIM,
-                              "test", "unit_test", NULL);
+                              "test", "unit_test", NULL, NULL);
 }
 
 static int64_t query_int(const char* sql, const char* text, int64_t param) {
@@ -116,7 +116,7 @@ void test_document_store_add_and_get(void) {
     float embedding[DIM];
     fill_embedding(embedding, DIM, 0);
     int64_t id = document_store_add(g_store, index_name, "This is test content", embedding, DIM,
-                                    "test", "unit_test", "{\"test\": true}");
+                                    "test", "unit_test", "{\"test\": true}", NULL);
     TEST_ASSERT_EQUAL_INT64(0, id);
     TEST_ASSERT_EQUAL_INT64(1, has_vector(index_name, id));
 
@@ -143,7 +143,7 @@ void test_document_store_search(void) {
     float query_embedding[DIM];
     fill_embedding(query_embedding, DIM, 0);
     document_search_results_t* results = document_store_search(g_store, index_name,
-                                                               query_embedding, DIM, 2);
+                                                               query_embedding, DIM, 2, NULL);
     TEST_ASSERT_NOT_NULL(results);
     TEST_ASSERT_TRUE(results->results.count > 0);
     TEST_ASSERT_TRUE(results->results.count <= 2);
@@ -167,7 +167,7 @@ void test_search_by_time_returns_newest_first_within_range_and_limit(void) {
     set_timestamp(index_name, 3, 50);
 
     document_search_results_t* results = document_store_search_by_time(g_store, index_name,
-                                                                       75, 1000, 2);
+                                                                       75, 1000, 2, NULL);
     TEST_ASSERT_NOT_NULL(results);
     TEST_ASSERT_EQUAL_UINT(2, results->results.count);
     TEST_ASSERT_EQUAL_UINT(0, results->results.data[0].document->id);
@@ -175,13 +175,13 @@ void test_search_by_time_returns_newest_first_within_range_and_limit(void) {
     TEST_ASSERT_EQUAL_UINT(2, results->results.data[1].document->id);
     document_store_free_results(results);
 
-    results = document_store_search_by_time(g_store, index_name, 75, 1000, 0);
+    results = document_store_search_by_time(g_store, index_name, 75, 1000, 0, NULL);
     TEST_ASSERT_NOT_NULL(results);
     TEST_ASSERT_EQUAL_UINT(3, results->results.count);
     TEST_ASSERT_EQUAL_UINT(1, results->results.data[2].document->id);
     document_store_free_results(results);
 
-    TEST_ASSERT_NULL(document_store_search_by_time(g_store, index_name, 1001, 2000, 10));
+    TEST_ASSERT_NULL(document_store_search_by_time(g_store, index_name, 1001, 2000, 10, NULL));
 }
 
 void test_document_store_update(void) {
@@ -238,11 +238,11 @@ void test_dimension_mismatch_keeps_row_without_vector(void) {
     float small[DIM / 2];
     fill_embedding(small, DIM / 2, 0);
     int64_t id = document_store_add(g_store, index_name, "wrong dimension", small, DIM / 2,
-                                    "test", "unit_test", NULL);
+                                    "test", "unit_test", NULL, NULL);
     TEST_ASSERT_EQUAL_INT64(0, id);
     TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, id));
 
-    id = document_store_add(g_store, index_name, "no embedding", NULL, 0, "test", "unit_test", NULL);
+    id = document_store_add(g_store, index_name, "no embedding", NULL, 0, "test", "unit_test", NULL, NULL);
     TEST_ASSERT_EQUAL_INT64(1, id);
     TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, id));
 
@@ -262,7 +262,7 @@ void test_add_text_without_embeddings_stores_row_and_no_vector(void) {
     TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
 
     TEST_ASSERT_EQUAL_INT64(0, vector_db_service_add_text(g_test_services, index_name,
-                                                          "stored without vectors", "text", "api", NULL));
+                                                          "stored without vectors", "text", "api", NULL, NULL));
     TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, 0));
     TEST_ASSERT_EQUAL_UINT(0, vector_db_service_get_index_size(services_get_vector_db(g_test_services),
                                                                index_name));
@@ -363,13 +363,13 @@ void test_fts_matches_exact_identifiers_within_index(void) {
     add_doc("other_index", "EAGAIN in another index", 4);
 
     document_search_results_t* r = document_store_search_fts(g_store, index_name,
-                                                             "vector_db_get_vector", 10);
+                                                             "vector_db_get_vector", 10, NULL);
     TEST_ASSERT_NOT_NULL(r);
     TEST_ASSERT_EQUAL_UINT(1, r->results.count);
     TEST_ASSERT_EQUAL_INT64(ident, (int64_t)r->results.data[0].document->id);
     document_store_free_results(r);
 
-    r = document_store_search_fts(g_store, index_name, "EAGAIN", 10);
+    r = document_store_search_fts(g_store, index_name, "EAGAIN", 10, NULL);
     TEST_ASSERT_NOT_NULL(r);
     TEST_ASSERT_EQUAL_UINT(1, r->results.count);
     TEST_ASSERT_EQUAL_INT64(eagain, (int64_t)r->results.data[0].document->id);
@@ -383,12 +383,12 @@ void test_fts_query_syntax_never_errors(void) {
 
     const char* queries[] = {"\"foo AND (", "foo*", "NEAR(foo", "col:foo", "^foo", "", "   ", "(", "\"\""};
     for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); i++) {
-        document_search_results_t* r = document_store_search_fts(g_store, index_name, queries[i], 5);
+        document_search_results_t* r = document_store_search_fts(g_store, index_name, queries[i], 5, NULL);
         TEST_ASSERT_NOT_NULL_MESSAGE(r, queries[i]);
         document_store_free_results(r);
     }
 
-    document_search_results_t* r = document_store_search_fts(g_store, index_name, "\"foo AND (", 5);
+    document_search_results_t* r = document_store_search_fts(g_store, index_name, "\"foo AND (", 5, NULL);
     TEST_ASSERT_NOT_NULL(r);
     TEST_ASSERT_TRUE(results_contain(r, id));
     document_store_free_results(r);
@@ -410,7 +410,7 @@ void test_hybrid_ranks_document_found_by_both_legs_first(void) {
     float query[DIM];
     fill_embedding(query, DIM, 0);
     document_search_results_t* r = document_store_search_hybrid(g_store, index_name, "alpha",
-                                                                query, DIM, 3);
+                                                                query, DIM, 3, NULL);
     TEST_ASSERT_NOT_NULL(r);
     TEST_ASSERT_EQUAL_UINT(3, r->results.count);
     TEST_ASSERT_EQUAL_INT64(both, (int64_t)r->results.data[0].document->id);
@@ -426,7 +426,7 @@ void test_hybrid_without_query_embedding_runs_fts_leg_only(void) {
     int64_t match = add_doc(index_name, "the EAGAIN retry loop", 1);
 
     document_search_results_t* r = document_store_search_hybrid(g_store, index_name, "EAGAIN",
-                                                                NULL, 0, 5);
+                                                                NULL, 0, 5, NULL);
     TEST_ASSERT_NOT_NULL(r);
     TEST_ASSERT_EQUAL_UINT(1, r->results.count);
     TEST_ASSERT_EQUAL_INT64(match, (int64_t)r->results.data[0].document->id);
@@ -478,6 +478,14 @@ void test_json_import_preserves_ids_and_deletes_files_only_on_success(void) {
     TEST_ASSERT_EQUAL_INT64(5, add_doc(index_name, "after import", 5));
 }
 
+static const document_index_info_t* find_index_info(const document_index_info_t* infos, size_t count,
+                                                    const char* name) {
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(infos[i].name, name) == 0) return &infos[i];
+    }
+    return NULL;
+}
+
 void test_document_store_list_indices(void) {
     const char* indices[] = {"index1", "index2", "index3"};
     for (int i = 0; i < 3; i++) {
@@ -485,18 +493,211 @@ void test_document_store_list_indices(void) {
     }
 
     size_t count = 0;
-    char** index_list = document_store_list_indices(g_store, &count);
+    document_index_info_t* index_list = document_store_list_indices(g_store, &count);
     TEST_ASSERT_NOT_NULL(index_list);
     TEST_ASSERT_TRUE(count >= 3);
     for (int i = 0; i < 3; i++) {
-        int found = 0;
-        for (size_t j = 0; j < count; j++) {
-            if (strcmp(index_list[j], indices[i]) == 0) found = 1;
-        }
-        TEST_ASSERT_TRUE(found);
+        TEST_ASSERT_NOT_NULL(find_index_info(index_list, count, indices[i]));
     }
-    for (size_t i = 0; i < count; i++) free(index_list[i]);
-    free(index_list);
+    document_store_free_index_info(index_list, count);
+}
+
+void test_list_indices_reports_counts_and_ranges_after_deletes(void) {
+    const char* memory = "memory_proj";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, memory, DIM, 1000));
+    for (int i = 0; i < 3; i++) {
+        TEST_ASSERT_EQUAL_INT64(i, add_doc(memory, "memory row", i));
+    }
+    TEST_ASSERT_EQUAL_INT64(3, document_store_add(g_store, memory, "no vector", NULL, 0,
+                                                  "test", "unit_test", NULL, NULL));
+    set_timestamp(memory, 0, 100);
+    set_timestamp(memory, 1, 200);
+    set_timestamp(memory, 2, 300);
+    set_timestamp(memory, 3, 400);
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete(g_store, memory, 0));
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete(g_store, memory, 3));
+
+    /* Rows written with embeddings off leave no vector index behind. */
+    const char* rows_only = "conversations_rows_only";
+    TEST_ASSERT_EQUAL_INT64(0, document_store_add(g_store, rows_only, "hello", NULL, 0,
+                                                  "conversation", "user", NULL, NULL));
+    set_timestamp(rows_only, 0, 50);
+
+    const char* vectors_only = "vectors_only";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, vectors_only, DIM, 1000));
+
+    size_t count = 0;
+    document_index_info_t* infos = document_store_list_indices(g_store, &count);
+    TEST_ASSERT_NOT_NULL(infos);
+    TEST_ASSERT_EQUAL_UINT(3, count);
+
+    const document_index_info_t* m = find_index_info(infos, count, memory);
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_EQUAL_UINT(2, m->count);
+    TEST_ASSERT_EQUAL_UINT(2, m->with_vectors);
+    TEST_ASSERT_EQUAL_INT64(200, m->first_timestamp);
+    TEST_ASSERT_EQUAL_INT64(300, m->last_timestamp);
+
+    const document_index_info_t* r = find_index_info(infos, count, rows_only);
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(1, r->count);
+    TEST_ASSERT_EQUAL_UINT(0, r->with_vectors);
+    TEST_ASSERT_EQUAL_INT64(50, r->first_timestamp);
+    TEST_ASSERT_EQUAL_INT64(50, r->last_timestamp);
+
+    const document_index_info_t* v = find_index_info(infos, count, vectors_only);
+    TEST_ASSERT_NOT_NULL(v);
+    TEST_ASSERT_EQUAL_UINT(0, v->count);
+    TEST_ASSERT_EQUAL_INT64(0, v->first_timestamp);
+
+    document_store_free_index_info(infos, count);
+}
+
+void test_index_kind_comes_from_name_prefix(void) {
+    TEST_ASSERT_EQUAL_STRING("memory", document_index_kind("memory_scaffold_abc"));
+    TEST_ASSERT_EQUAL_STRING("memory", document_index_kind("memory_user"));
+    TEST_ASSERT_EQUAL_STRING("conversation", document_index_kind("conversations_scaffold_abc"));
+    TEST_ASSERT_EQUAL_STRING("conversation", document_index_kind("conversations_unscoped"));
+    TEST_ASSERT_EQUAL_STRING("legacy_memory", document_index_kind("long_term_memory"));
+    TEST_ASSERT_EQUAL_STRING("documents", document_index_kind("documents"));
+    TEST_ASSERT_EQUAL_STRING("other", document_index_kind("my_notes"));
+    TEST_ASSERT_EQUAL_STRING("other", document_index_kind("memory"));
+}
+
+static int64_t add_message(const char* index_name, const char* role, const char* content,
+                           const char* session_id, int64_t timestamp) {
+    int64_t id = document_store_add(g_store, index_name, content, NULL, 0,
+                                    "conversation", role, NULL, session_id);
+    TEST_ASSERT_TRUE(id >= 0);
+    set_timestamp(index_name, id, timestamp);
+    return id;
+}
+
+void test_list_sessions_groups_two_sessions_and_legacy_rows(void) {
+    const char* index_name = "conversations_sessions";
+    add_message(index_name, "user", "legacy question", NULL, 10);
+    add_message(index_name, "assistant", "legacy answer", NULL, 20);
+    add_message(index_name, "assistant", "greeting before any user message", "sess-a", 100);
+    add_message(index_name, "user", "first question in a", "sess-a", 110);
+    add_message(index_name, "user", "second question in a", "sess-a", 120);
+    add_message(index_name, "user", "only question in b", "sess-b", 200);
+    add_message(index_name, "assistant", "answer in b", "sess-b", 210);
+    add_message("conversations_other", "user", "other index", "sess-a", 500);
+
+    size_t count = 0;
+    document_session_t* sessions = document_store_list_sessions(g_store, index_name, 0, &count);
+    TEST_ASSERT_NOT_NULL(sessions);
+    TEST_ASSERT_EQUAL_UINT(3, count);
+
+    TEST_ASSERT_EQUAL_STRING("sess-b", sessions[0].session_id);
+    TEST_ASSERT_EQUAL_UINT(2, sessions[0].message_count);
+    TEST_ASSERT_EQUAL_INT64(200, sessions[0].first_timestamp);
+    TEST_ASSERT_EQUAL_INT64(210, sessions[0].last_timestamp);
+    TEST_ASSERT_EQUAL_STRING("only question in b", sessions[0].preview);
+
+    TEST_ASSERT_EQUAL_STRING("sess-a", sessions[1].session_id);
+    TEST_ASSERT_EQUAL_UINT(3, sessions[1].message_count);
+    TEST_ASSERT_EQUAL_INT64(100, sessions[1].first_timestamp);
+    TEST_ASSERT_EQUAL_INT64(120, sessions[1].last_timestamp);
+    TEST_ASSERT_EQUAL_STRING("first question in a", sessions[1].preview);
+
+    TEST_ASSERT_EQUAL_STRING(DOCUMENT_STORE_LEGACY_SESSION, sessions[2].session_id);
+    TEST_ASSERT_EQUAL_UINT(2, sessions[2].message_count);
+    TEST_ASSERT_EQUAL_INT64(10, sessions[2].first_timestamp);
+    TEST_ASSERT_EQUAL_INT64(20, sessions[2].last_timestamp);
+    TEST_ASSERT_EQUAL_STRING("legacy question", sessions[2].preview);
+    document_store_free_sessions(sessions, count);
+
+    sessions = document_store_list_sessions(g_store, index_name, 1, &count);
+    TEST_ASSERT_EQUAL_UINT(1, count);
+    TEST_ASSERT_EQUAL_STRING("sess-b", sessions[0].session_id);
+    document_store_free_sessions(sessions, count);
+}
+
+static size_t utf8_codepoints(const char* s) {
+    size_t n = 0;
+    for (; *s != '\0'; s++) {
+        if (((unsigned char)*s & 0xC0) != 0x80) n++;
+    }
+    return n;
+}
+
+void test_session_preview_is_200_characters_cut_on_utf8_boundary(void) {
+    const char* index_name = "conversations_preview";
+    /* 199 ASCII bytes then 3-byte characters: a byte cut at 200 would split one. */
+    char message[512];
+    memset(message, 'a', 199);
+    message[199] = '\0';
+    strcat(message, "\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac");
+    add_message(index_name, "user", message, "sess-utf8", 100);
+
+    size_t count = 0;
+    document_session_t* sessions = document_store_list_sessions(g_store, index_name, 0, &count);
+    TEST_ASSERT_EQUAL_UINT(1, count);
+    TEST_ASSERT_EQUAL_UINT(200, utf8_codepoints(sessions[0].preview));
+    TEST_ASSERT_EQUAL_UINT(202, strlen(sessions[0].preview));
+    TEST_ASSERT_EQUAL_STRING("\xe2\x82\xac", sessions[0].preview + 199);
+    document_store_free_sessions(sessions, count);
+}
+
+static bool all_in_session(document_search_results_t* r, const char* session_id) {
+    for (size_t i = 0; i < r->results.count; i++) {
+        const char* sid = r->results.data[i].document->session_id;
+        if (session_id == NULL ? sid != NULL : (sid == NULL || strcmp(sid, session_id) != 0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void test_session_filter_on_time_fts_and_hybrid_search(void) {
+    const char* index_name = "conversations_filter";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    float embedding[DIM];
+    const char* sessions[] = {"sess-a", "sess-b", NULL};
+    for (int i = 0; i < 6; i++) {
+        fill_embedding(embedding, DIM, i);
+        int64_t id = document_store_add(g_store, index_name, "deploy failed with EAGAIN",
+                                        embedding, DIM, "conversation", "user", NULL,
+                                        sessions[i % 3]);
+        TEST_ASSERT_EQUAL_INT64(i, id);
+        set_timestamp(index_name, id, 100 + i);
+    }
+
+    document_search_results_t* r = document_store_search_by_time(g_store, index_name, 0, 1000, 0, "sess-a");
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(2, r->results.count);
+    TEST_ASSERT_EQUAL_UINT(3, r->results.data[0].document->id);
+    TEST_ASSERT_EQUAL_UINT(0, r->results.data[1].document->id);
+    TEST_ASSERT_TRUE(all_in_session(r, "sess-a"));
+    document_store_free_results(r);
+
+    r = document_store_search_by_time(g_store, index_name, 0, 1000, 0, DOCUMENT_STORE_LEGACY_SESSION);
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(2, r->results.count);
+    TEST_ASSERT_TRUE(all_in_session(r, NULL));
+    document_store_free_results(r);
+
+    TEST_ASSERT_NULL(document_store_search_by_time(g_store, index_name, 0, 1000, 0, "sess-none"));
+
+    r = document_store_search_fts(g_store, index_name, "EAGAIN", 10, "sess-b");
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(2, r->results.count);
+    TEST_ASSERT_TRUE(all_in_session(r, "sess-b"));
+    document_store_free_results(r);
+
+    fill_embedding(embedding, DIM, 0);
+    r = document_store_search_hybrid(g_store, index_name, "EAGAIN", embedding, DIM, 10, "sess-b");
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(2, r->results.count);
+    TEST_ASSERT_TRUE(all_in_session(r, "sess-b"));
+    document_store_free_results(r);
+
+    r = document_store_search(g_store, index_name, embedding, DIM, 1, "sess-b");
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(1, r->results.count);
+    TEST_ASSERT_TRUE(all_in_session(r, "sess-b"));
+    document_store_free_results(r);
 }
 
 int main(void) {
@@ -519,6 +720,11 @@ int main(void) {
     RUN_TEST(test_hybrid_without_query_embedding_runs_fts_leg_only);
     RUN_TEST(test_json_import_preserves_ids_and_deletes_files_only_on_success);
     RUN_TEST(test_document_store_list_indices);
+    RUN_TEST(test_list_indices_reports_counts_and_ranges_after_deletes);
+    RUN_TEST(test_index_kind_comes_from_name_prefix);
+    RUN_TEST(test_list_sessions_groups_two_sessions_and_legacy_rows);
+    RUN_TEST(test_session_preview_is_200_characters_cut_on_utf8_boundary);
+    RUN_TEST(test_session_filter_on_time_fts_and_hybrid_search);
 
     return UNITY_END();
 }

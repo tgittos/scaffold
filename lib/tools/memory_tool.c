@@ -127,7 +127,7 @@ int execute_remember_tool_call(const ToolCall *tool_call, ToolResult *result) {
     }
 
     int64_t memory_id = vector_db_service_add_text(g_services, index_name,
-                                                   content, "memory", "memory_tool", metadata);
+                                                   content, "memory", "memory_tool", metadata, NULL);
 
     if (memory_id >= 0) {
         document_t* stored = document_store_get(services_get_document_store(g_services),
@@ -292,7 +292,7 @@ static char* recall_from_both_scopes(const char* query, size_t k) {
     for (int i = 0; i < 2; i++) {
         const char* index_name = index_for_scope(scopes[i]);
         if (index_name == NULL) continue;
-        found[i] = vector_db_service_search_text(g_services, index_name, query, k, SEARCH_MODE_HYBRID);
+        found[i] = vector_db_service_search_text(g_services, index_name, query, k, SEARCH_MODE_HYBRID, NULL);
         if (found[i] != NULL) total += found[i]->results.count;
     }
 
