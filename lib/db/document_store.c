@@ -457,17 +457,17 @@ void document_store_destroy(document_store_t* store) {
     free(store);
 }
 
-void document_store_clear_index(document_store_t* store, const char* index_name) {
-    if (store == NULL || index_name == NULL) return;
+int document_store_delete_index(document_store_t* store, const char* index_name) {
+    if (store == NULL || index_name == NULL) return -1;
 
-    sqlite_dal_exec_p(store->dal, "DELETE FROM documents WHERE index_name = ?;",
-                      bind_text1, &(BindText1){index_name});
-    sqlite_dal_exec_p(store->dal, "DELETE FROM document_indexes WHERE name = ?;",
-                      bind_text1, &(BindText1){index_name});
+    int rows = sqlite_dal_exec_p(store->dal, "DELETE FROM documents WHERE index_name = ?;",
+                                 bind_text1, &(BindText1){index_name});
+    int registered = sqlite_dal_exec_p(store->dal, "DELETE FROM document_indexes WHERE name = ?;",
+                                       bind_text1, &(BindText1){index_name});
+    int had_vectors = store->vector_db != NULL &&
+                      vector_db_delete_index(store->vector_db, index_name) == VECTOR_DB_OK;
 
-    if (store->vector_db != NULL) {
-        vector_db_delete_index(store->vector_db, index_name);
-    }
+    return rows > 0 || registered > 0 || had_vectors ? 0 : -1;
 }
 
 /* ---- Documents ---- */
@@ -1072,6 +1072,8 @@ static void* map_session(sqlite3_stmt* stmt, void* user_data) {
     session->first_timestamp = (time_t)sqlite3_column_int64(stmt, 1);
     session->last_timestamp = (time_t)sqlite3_column_int64(stmt, 2);
     session->message_count = (size_t)sqlite3_column_int64(stmt, 3);
+    session->content_bytes = (size_t)sqlite3_column_int64(stmt, 5);
+    session->with_vectors = (size_t)sqlite3_column_int64(stmt, 6);
     return session;
 }
 
@@ -1099,6 +1101,7 @@ document_session_t* document_store_list_sessions(document_store_t* store, const 
             " (SELECT substr(f.content, 1, " SESSION_PREVIEW_CHARS ") FROM documents f"
             "  WHERE f.index_name = ?1 AND f.session_id IS s.session_id AND f.source = 'user'"
             "  ORDER BY f.timestamp, f.id LIMIT 1)"
+            ", SUM(LENGTH(CAST(s.content AS BLOB))), SUM(s.has_vector)"
             " FROM documents s WHERE s.index_name = ?1"
             " GROUP BY s.session_id ORDER BY MAX(s.timestamp) DESC, MAX(s.id) DESC LIMIT ?2;",
             bind_sessions, &b, map_session, free_session_item, NULL, &items, &n) != 0 || n == 0) {
