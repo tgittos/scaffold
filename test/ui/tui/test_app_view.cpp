@@ -141,13 +141,23 @@ static void test_idle_footer_hangs_off_answer(void) {
     TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "└ 5 tokens"));
 }
 
+static void test_prompt_gap_below_output(void) {
+    AppState s = with_status();
+    reduce(s, ev::Print{false, "Resumed session"}, 0);
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("Resumed session", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
+}
+
 static void test_queued_above_prompt(void) {
     AppState s = with_status();
     s.queued = {"next thing"};
     const std::vector<std::string> l = lines(view(s));
     TEST_ASSERT_EQUAL_STRING("(queued) next thing", l[0].c_str());
-    TEST_ASSERT_EQUAL_STRING(">", l[1].c_str());
-    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "gpt-x"));
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
 }
 
 static void test_narrow_status_keeps_model(void) {
@@ -187,7 +197,7 @@ static void test_spacing_matrix(void) {
         AppState s;
         for (const Event& e : c.events) reduce(s, e, 0);
         std::string got = view(s);
-        const size_t prompt = got.rfind("\n>");
+        const size_t prompt = got.rfind("\n\n>");
         if (prompt != std::string::npos) got.erase(prompt);
         TEST_ASSERT_EQUAL_STRING_MESSAGE(c.expected, got.c_str(), c.name);
     }
@@ -306,6 +316,7 @@ int main(void) {
     RUN_TEST(test_tool_row);
     RUN_TEST(test_live_rows_gap_below_transcript);
     RUN_TEST(test_idle_footer_hangs_off_answer);
+    RUN_TEST(test_prompt_gap_below_output);
     RUN_TEST(test_queued_above_prompt);
     RUN_TEST(test_narrow_status_keeps_model);
     RUN_TEST(test_spacing_matrix);
