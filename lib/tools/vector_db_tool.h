@@ -28,6 +28,8 @@ int execute_vector_db_add_pdf_document_tool_call(const ToolCall *tool_call, Tool
 int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResult *result);
 int execute_vector_db_search_by_time_tool_call(const ToolCall *tool_call, ToolResult *result);
 int execute_vector_db_list_sessions_tool_call(const ToolCall *tool_call, ToolResult *result);
+int execute_vector_db_delete_session_tool_call(const ToolCall *tool_call, ToolResult *result);
+int execute_vector_db_prune_sessions_tool_call(const ToolCall *tool_call, ToolResult *result);
 int execute_vector_db_get_documents_tool_call(const ToolCall *tool_call, ToolResult *result);
 
 #endif

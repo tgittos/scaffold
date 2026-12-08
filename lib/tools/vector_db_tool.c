@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <errno.h>
 
 static Services* g_services = NULL;
@@ -81,13 +82,14 @@ static const char *VECTOR_DB_OPERATIONS[] = {
     "create_index", "delete_index", "list_indices",
     "add_vector", "update_vector", "delete_vector", "get_vector",
     "search", "add_text", "add_chunked_text", "add_pdf_document",
-    "search_text", "search_by_time", "list_sessions", "get_documents", NULL
+    "search_text", "search_by_time", "list_sessions", "delete_session", "prune_sessions",
+    "get_documents", NULL
 };
 
 static const char *SEARCH_TEXT_MODES[] = {"hybrid", "fts", "vector", NULL};
 
 static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
-    {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, get_documents", VECTOR_DB_OPERATIONS, 1},
+    {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, delete_session, prune_sessions, get_documents", VECTOR_DB_OPERATIONS, 1},
     {"index_name", "string", "Name of the index (list_sessions default: this project's conversation index)", NULL, 0},
     {"dimension", "number", "Dimension of vectors (create_index)", NULL, 0},
     {"max_elements", "number", "Maximum number of elements (create_index, default: 10000)", NULL, 0},
@@ -109,7 +111,10 @@ static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
     {"start_time", "number", "Start timestamp (search_by_time)", NULL, 0},
     {"end_time", "number", "End timestamp (search_by_time)", NULL, 0},
     {"limit", "number", "Maximum results (search_by_time, default: 100; list_sessions, default: 20)", NULL, 0},
-    {"session_id", "string", "Only documents from this session, as reported by list_sessions; 'legacy' selects documents with no session (search_by_time, search_text)", NULL, 0},
+    {"session_id", "string", "A session as reported by list_sessions; 'legacy' selects documents with no session (search_by_time, search_text: filter; delete_session: the session to delete from this project's conversations)", NULL, 0},
+    {"older_than_days", "number", "Sessions last active more than this many days ago (prune_sessions)", NULL, 0},
+    {"include_legacy", "boolean", "Also prune the legacy session (prune_sessions, default: false)", NULL, 0},
+    {"confirm", "boolean", "delete_session: required to delete the current session. prune_sessions: without it, only lists what would be deleted", NULL, 0},
 };
 
 /* Tool definitions table */
@@ -135,6 +140,8 @@ static const OperationDispatchEntry VECTOR_DB_DISPATCH[] = {
     {"search_text",     execute_vector_db_search_text_tool_call},
     {"search_by_time",  execute_vector_db_search_by_time_tool_call},
     {"list_sessions",   execute_vector_db_list_sessions_tool_call},
+    {"delete_session",  execute_vector_db_delete_session_tool_call},
+    {"prune_sessions",  execute_vector_db_prune_sessions_tool_call},
     {"get_documents",   execute_vector_db_get_documents_tool_call},
 };
 
@@ -979,6 +986,122 @@ int execute_vector_db_list_sessions_tool_call(const ToolCall *tool_call, ToolRes
     result->result = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
     result->success = result->result != NULL;
+    return 0;
+}
+
+static bool bool_param(const char *arguments, const char *name) {
+    cJSON *args = cJSON_Parse(arguments);
+    bool value = cJSON_IsTrue(cJSON_GetObjectItem(args, name));
+    cJSON_Delete(args);
+    return value;
+}
+
+static void finish_json(ToolResult *result, cJSON *json, bool success) {
+    cJSON_AddBoolToObject(json, "success", success);
+    result->result = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    result->success = success && result->result != NULL;
+}
+
+static void fail_with(ToolResult *result, const char *error) {
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "error", error);
+    finish_json(result, json, false);
+}
+
+/* Session deletion is limited to this project's conversation index. */
+int execute_vector_db_delete_session_tool_call(const ToolCall *tool_call, ToolResult *result) {
+    if (tool_call == NULL || result == NULL) return -1;
+    result->tool_call_id = safe_strdup(tool_call->id);
+    if (result->tool_call_id == NULL) return -1;
+
+    const char *index_name = conversation_tracker_index_name();
+    char *session_id = extract_string_param(tool_call->arguments, "session_id");
+    if (session_id == NULL) {
+        fail_with(result, "Missing session_id");
+        return 0;
+    }
+    const char *current = conversation_tracker_session_id();
+    bool is_current = current != NULL && strcmp(current, session_id) == 0;
+    if (is_current && !bool_param(tool_call->arguments, "confirm")) {
+        fail_with(result, "This is the current session; pass confirm: true to delete it");
+        free(session_id);
+        return 0;
+    }
+
+    int deleted = document_store_delete_session(services_get_document_store(g_services),
+                                                index_name, session_id);
+    if (deleted <= 0) {
+        fail_with(result, deleted < 0 ? "Failed to delete session" : "No messages in that session");
+        free(session_id);
+        return 0;
+    }
+
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "index_name", index_name);
+    cJSON_AddStringToObject(json, "session_id", session_id);
+    cJSON_AddNumberToObject(json, "deleted", deleted);
+    if (is_current) {
+        cJSON_AddStringToObject(json, "warning", "Deleted the current session's stored messages");
+    }
+    finish_json(result, json, true);
+    free(session_id);
+    return 0;
+}
+
+/* Never prunes the current session; legacy only on request, since its rows predate session ids. */
+int execute_vector_db_prune_sessions_tool_call(const ToolCall *tool_call, ToolResult *result) {
+    if (tool_call == NULL || result == NULL) return -1;
+    result->tool_call_id = safe_strdup(tool_call->id);
+    if (result->tool_call_id == NULL) return -1;
+
+    double days = extract_number_param(tool_call->arguments, "older_than_days", 0);
+    if (!(days > 0)) {
+        fail_with(result, "older_than_days must be greater than 0");
+        return 0;
+    }
+    bool include_legacy = bool_param(tool_call->arguments, "include_legacy");
+    bool confirm = bool_param(tool_call->arguments, "confirm");
+    const char *index_name = conversation_tracker_index_name();
+    const char *current = conversation_tracker_session_id();
+    time_t cutoff = time(NULL) - (time_t)(days * 86400);
+
+    document_store_t *store = services_get_document_store(g_services);
+    size_t count = 0;
+    document_session_t *sessions = document_store_list_sessions(store, index_name, 0, &count);
+
+    cJSON *json = cJSON_CreateObject();
+    cJSON *array = cJSON_AddArrayToObject(json, "sessions");
+    cJSON_AddStringToObject(json, "index_name", index_name);
+    double deleted_messages = 0;
+    for (size_t i = 0; i < count; i++) {
+        const document_session_t *s = &sessions[i];
+        bool legacy = strcmp(s->session_id, DOCUMENT_STORE_LEGACY_SESSION) == 0;
+        if (s->last_timestamp >= cutoff || (legacy && !include_legacy) ||
+            (current != NULL && strcmp(current, s->session_id) == 0)) {
+            continue;
+        }
+        if (confirm) {
+            int deleted = document_store_delete_session(store, index_name, s->session_id);
+            if (deleted <= 0) continue;
+            deleted_messages += deleted;
+        }
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "session_id", s->session_id);
+        cJSON_AddNumberToObject(item, "message_count", (double)s->message_count);
+        cJSON_AddNumberToObject(item, "content_bytes", (double)s->content_bytes);
+        cJSON_AddNumberToObject(item, "last_timestamp", (double)s->last_timestamp);
+        cJSON_AddItemToArray(array, item);
+    }
+    document_store_free_sessions(sessions, count);
+
+    if (confirm) {
+        cJSON_AddNumberToObject(json, "deleted_messages", deleted_messages);
+    } else {
+        cJSON_AddBoolToObject(json, "preview", 1);
+        cJSON_AddStringToObject(json, "message", "Nothing deleted; pass confirm: true to delete these sessions");
+    }
+    finish_json(result, json, true);
     return 0;
 }
 

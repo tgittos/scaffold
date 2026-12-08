@@ -148,6 +148,14 @@ int document_store_delete(document_store_t* store, const char* index_name, size_
  */
 int document_store_delete_index(document_store_t* store, const char* index_name);
 
+/**
+ * Delete every row of one session in an index, with its vector labels, in one
+ * transaction. "legacy" selects rows with no session id. Returns the number
+ * of rows deleted, or -1 on error.
+ */
+int document_store_delete_session(document_store_t* store, const char* index_name,
+                                  const char* session_id);
+
 /** Newest first, ties broken by id; limit 0 means unlimited. NULL when empty. */
 document_search_results_t* document_store_search_by_time(document_store_t* store,
                                                         const char* index_name,
