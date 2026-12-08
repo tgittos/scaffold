@@ -9,6 +9,7 @@
 #include "../util/interrupt.h"
 #include "../tools/tool_extension.h"
 #include <cJSON.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -474,6 +475,22 @@ static bool is_informational_check(const char *tool_name, const char *arguments)
     return false;
 }
 
+/* A tool row is one line: runs of whitespace, newlines included, become one space. */
+static char *collapse_whitespace(const char *text) {
+    char *out = malloc(strlen(text) + 1);
+    if (!out) return NULL;
+    size_t n = 0;
+    for (const char *p = text; *p; p++) {
+        if (isspace((unsigned char)*p)) {
+            if (n > 0 && out[n - 1] != ' ') out[n++] = ' ';
+        } else {
+            out[n++] = *p;
+        }
+    }
+    out[n] = '\0';
+    return out;
+}
+
 char* extract_arg_summary(const char *tool_name, const char *arguments) {
     if (!arguments || strlen(arguments) == 0) {
         return NULL;
@@ -535,6 +552,21 @@ char* extract_arg_summary(const char *tool_name, const char *arguments) {
             value = composed;
             label = "#";
         }
+    } else if (tool_name && strcmp(tool_name, "python") == 0) {
+        value = cJSON_GetStringValue(cJSON_GetObjectItem(json, "code"));
+        label = "";
+    } else if (tool_name && strcmp(tool_name, "apply_patch") == 0) {
+        /* the files the patch touches, from its "*** <Op> File: <path>" headers */
+        const char *patch = cJSON_GetStringValue(cJSON_GetObjectItem(json, "patch"));
+        size_t n = 0;
+        for (const char *p = patch; p && (p = strstr(p, " File: ")) != NULL && n < sizeof(composed); ) {
+            p += strlen(" File: ");
+            size_t len = strcspn(p, "\r\n");
+            n += snprintf(composed + n, sizeof(composed) - n, "%s%.*s", n ? ", " : "", (int)len, p);
+            p += len;
+        }
+        value = composed;
+        label = "";
     } else if (tool_name && (strcmp(tool_name, "shell") == 0 || strcmp(tool_name, "shell_execute") == 0)) {
         if (command && cJSON_IsString(command)) {
             value = cJSON_GetStringValue(command);
@@ -593,6 +625,24 @@ char* extract_arg_summary(const char *tool_name, const char *arguments) {
     } else if (text && cJSON_IsString(text)) {
         value = cJSON_GetStringValue(text);
         label = "text: ";
+    } else if (cJSON_IsString(cJSON_GetObjectItem(json, "operation")) ||
+               cJSON_IsString(cJSON_GetObjectItem(json, "action"))) {
+        /* "<operation> <what it acts on>" */
+        const char *operation = cJSON_GetStringValue(cJSON_GetObjectItem(json, "operation"));
+        if (operation == NULL) operation = cJSON_GetStringValue(cJSON_GetObjectItem(json, "action"));
+        static const char *const targets[] = {
+            "goal_id", "action_id", "name", "recipient_id", "channel", "package", NULL
+        };
+        const char *target = NULL;
+        for (int i = 0; targets[i] && target == NULL; i++) {
+            target = cJSON_GetStringValue(cJSON_GetObjectItem(json, targets[i]));
+        }
+        snprintf(composed, sizeof(composed), "%s%s%s", operation, target ? " " : "", target ? target : "");
+        value = composed;
+        label = "";
+    } else if (cJSON_IsString(cJSON_GetObjectItem(json, "subagent_id"))) {
+        value = cJSON_GetStringValue(cJSON_GetObjectItem(json, "subagent_id"));
+        label = "";
     } else {
         cJSON *mode = cJSON_GetObjectItem(json, "mode");
         if (mode && cJSON_IsString(mode)) {
@@ -651,7 +701,9 @@ char* extract_arg_summary(const char *tool_name, const char *arguments) {
         size_t label_width = ui_text_width(label);
         size_t value_cells = budget > label_width + 4 ? budget - label_width : 4;
         char value_shown[sizeof(summary) - 16];  /* room for the longest label */
-        ui_text_truncate(value_shown, sizeof(value_shown), value, value_cells, "...");
+        char *one_line = collapse_whitespace(value);
+        ui_text_truncate(value_shown, sizeof(value_shown), one_line ? one_line : value, value_cells, "...");
+        free(one_line);
         snprintf(summary, sizeof(summary), "%s%s", label ? label : "", value_shown);
     }
 
