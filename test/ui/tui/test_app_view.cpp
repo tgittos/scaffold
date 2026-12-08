@@ -69,7 +69,27 @@ static void test_streaming_tail(void) {
     TEST_ASSERT_EQUAL_STRING("done para", l[2].c_str());
     TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
     TEST_ASSERT_EQUAL_STRING("still go", l[4].c_str());
-    TEST_ASSERT_NOT_NULL(strstr(l[5].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[5].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[6].c_str(), "Working..."));
+}
+
+static void test_busy_footer_gap_below_any_row(void) {
+    const std::vector<std::pair<const char*, std::vector<Event>>> cases = {
+        {"nothing streaming", {ev::TurnStart{TurnKind::User, "q"}}},
+        {"thinking tail", {ev::TurnStart{TurnKind::User, "q"}, ev::ThinkingDelta{"hmm"}}},
+        {"answer tail", {ev::TurnStart{TurnKind::User, "q"}, ev::TextDelta{"part"}}},
+        {"tool row", {ev::TurnStart{TurnKind::User, "q"}, ev::ToolStart{"1", "shell", ""}}},
+    };
+    for (const auto& [name, events] : cases) {
+        AppState s = with_status();
+        for (const Event& e : events) reduce(s, e, 0);
+        const std::vector<std::string> l = lines(view(s));
+        size_t y = 0;
+        while (y < l.size() && l[y].find("Working...") == std::string::npos) y++;
+        TEST_ASSERT_TRUE_MESSAGE(y > 0 && y < l.size(), name);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("", l[y - 1].c_str(), name);
+        TEST_ASSERT_TRUE_MESSAGE(y >= 2 && !l[y - 2].empty(), name);
+    }
 }
 
 static void test_tool_row(void) {
@@ -91,7 +111,8 @@ static void test_live_rows_gap_below_transcript(void) {
     l = lines(view(s));
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "● shell"));
-    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "Working..."));
 
     reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
     reduce(s, ev::ToolStart{"2", "shell", ""}, 0);
@@ -244,7 +265,7 @@ static void test_choice_picks_and_cancels(void) {
 }
 
 static void test_thinking_is_dim(void) {
-    test::Replay r(Text({}, ""), {60, 10});
+    test::Replay r(Text({}, ""), {60, 12});
     Store<AppState> store(r.root().scheduler(), with_status());
     store.dispatch([](AppState& s) {
         reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
@@ -273,6 +294,7 @@ int main(void) {
     RUN_TEST(test_footer_text);
     RUN_TEST(test_idle_prompt_and_footer);
     RUN_TEST(test_streaming_tail);
+    RUN_TEST(test_busy_footer_gap_below_any_row);
     RUN_TEST(test_tool_row);
     RUN_TEST(test_live_rows_gap_below_transcript);
     RUN_TEST(test_idle_footer_hangs_off_answer);

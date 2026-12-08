@@ -233,10 +233,11 @@ Element App(const AppProps& p, Hooks& h) {
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
     for (const std::string& q : s.queued)
         rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
-    /* Idle, the footer's └ hangs off the answer above it. */
+    /* Busy, the footer sits a row below whatever is above it; idle, its └ hangs off the answer. */
     Element status = footer(s);
     const int input_margin = status ? 1 : 0;
-    rows.push_back(with_margin(std::move(status), s.busy ? live_margin(ItemKind::Notice) : 0));
+    const bool above = last || rows.size() > transcript_rows;
+    rows.push_back(with_margin(std::move(status), s.busy && above ? 1 : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
         rows.push_back(with_margin(Text({.bold = true}, s.choice->title), input_margin));
