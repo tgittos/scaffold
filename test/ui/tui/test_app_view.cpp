@@ -52,11 +52,20 @@ static void test_footer_text(void) {
 }
 
 static void test_idle_prompt_and_footer(void) {
-    const std::vector<std::string> l = lines(view(with_status()));
-    TEST_ASSERT_EQUAL(3, l.size());
-    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "50.0%/1.0k  gpt-x"));
+    std::vector<std::string> l = lines(view(with_status()));
+    TEST_ASSERT_EQUAL(2, l.size());
+    TEST_ASSERT_EQUAL_STRING(">", l[0].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "50.0%/1.0k  gpt-x"));
+
+    AppState s = with_status();
+    s.status.last_response_tokens = 5;
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(4, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
+    TEST_ASSERT_NULL(strstr(l[0].c_str(), "gpt-x"));
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
 }
 
 static void test_streaming_tail(void) {
@@ -132,22 +141,22 @@ static void test_idle_footer_hangs_off_answer(void) {
     TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "└ 5 tokens"));
 }
 
-static void test_queued_above_footer(void) {
+static void test_queued_above_prompt(void) {
     AppState s = with_status();
     s.queued = {"next thing"};
     const std::vector<std::string> l = lines(view(s));
     TEST_ASSERT_EQUAL_STRING("(queued) next thing", l[0].c_str());
-    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "gpt-x"));
+    TEST_ASSERT_EQUAL_STRING(">", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "gpt-x"));
 }
 
-static void test_narrow_footer_drops_right_first(void) {
+static void test_narrow_status_keeps_model(void) {
     AppState s = with_status();
-    s.status.last_response_tokens = 5;
-    s.status.completion_tokens = 20;
+    s.status.model = "a-very-long-model-name-for-the-test";
     const std::vector<std::string> l = lines(view(s, 30));
-    TEST_ASSERT_EQUAL(3, l.size());
-    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
-    TEST_ASSERT_TRUE(cell_width(l[0]) <= 30);
+    TEST_ASSERT_EQUAL(2, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "model-name-for-the-test"));
+    TEST_ASSERT_EQUAL(30, cell_width(l[1]));
 }
 
 struct SpacingCase {
@@ -239,9 +248,8 @@ static void test_choice_replaces_prompt(void) {
     AppState s = with_choice();
     s.status = with_status().status;
     const std::vector<std::string> l = lines(view(s, 60, 10));
-    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "gpt-x"));
-    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
-    TEST_ASSERT_EQUAL_STRING("Model", l[2].c_str());
+    TEST_ASSERT_EQUAL_STRING("Model", l[0].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l.back().c_str(), "gpt-x"));
 }
 
 static void test_choice_picks_and_cancels(void) {
@@ -298,8 +306,8 @@ int main(void) {
     RUN_TEST(test_tool_row);
     RUN_TEST(test_live_rows_gap_below_transcript);
     RUN_TEST(test_idle_footer_hangs_off_answer);
-    RUN_TEST(test_queued_above_footer);
-    RUN_TEST(test_narrow_footer_drops_right_first);
+    RUN_TEST(test_queued_above_prompt);
+    RUN_TEST(test_narrow_status_keeps_model);
     RUN_TEST(test_spacing_matrix);
     RUN_TEST(test_long_text_item_renders_linearly);
     RUN_TEST(test_prompt_keeps_input_when_rows_change);
