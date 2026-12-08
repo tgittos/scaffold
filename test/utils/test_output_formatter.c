@@ -612,6 +612,34 @@ void test_summary_truncates_40(void) {
     terminal_set_columns_for_test(-1);
 }
 
+static void assert_summary(const char *tool, const char *args, const char *expected) {
+    terminal_set_columns_for_test(120);
+    char *summary = extract_arg_summary(tool, args);
+    TEST_ASSERT_NOT_NULL(summary);
+    TEST_ASSERT_EQUAL_STRING(expected, summary);
+    free(summary);
+    terminal_set_columns_for_test(-1);
+}
+
+void test_summary_vector_db(void) {
+    assert_summary("vector_db", "{\"operation\": \"list_indices\"}", "list_indices");
+    assert_summary("vector_db", "{\"operation\": \"delete_index\", \"index_name\": \"scratch\"}",
+                   "delete_index scratch");
+    assert_summary("vector_db",
+                   "{\"operation\": \"search_text\", \"index_name\": \"memory_x\", \"query\": \"inkling\"}",
+                   "search_text memory_x \"inkling\"");
+    assert_summary("vector_db",
+                   "{\"operation\": \"get_documents\", \"index_name\": \"conv\", \"ids\": [3, 7]}",
+                   "get_documents conv [3,7]");
+    assert_summary("vector_db",
+                   "{\"operation\": \"search_by_time\", \"index_name\": \"conv\", \"session_id\": \"legacy\"}",
+                   "search_by_time conv session legacy");
+}
+
+void test_summary_forget_memory(void) {
+    assert_summary("forget_memory", "{\"memory_id\": 42}", "#42");
+}
+
 void test_task_tool_display(void) {
     printf("\n--- Testing task tool display ---\n");
 
@@ -729,6 +757,8 @@ int main(void) {
     // Width-aware display tests
     RUN_TEST(test_summary_fits_terminal_120);
     RUN_TEST(test_summary_truncates_40);
+    RUN_TEST(test_summary_vector_db);
+    RUN_TEST(test_summary_forget_memory);
 
     return UNITY_END();
 }

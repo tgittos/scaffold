@@ -499,8 +499,43 @@ char* extract_arg_summary(const char *tool_name, const char *arguments) {
     cJSON *key = cJSON_GetObjectItem(json, "key");
     cJSON *collection = cJSON_GetObjectItem(json, "collection");
     cJSON *text = cJSON_GetObjectItem(json, "text");
+    char composed[sizeof(summary)] = {0};
 
-    if (tool_name && (strcmp(tool_name, "shell") == 0 || strcmp(tool_name, "shell_execute") == 0)) {
+    if (tool_name && strcmp(tool_name, "vector_db") == 0) {
+        /* "<operation> <index_name>" then whichever argument names what is read or written */
+        const char *operation = cJSON_GetStringValue(cJSON_GetObjectItem(json, "operation"));
+        const char *index_name = cJSON_GetStringValue(cJSON_GetObjectItem(json, "index_name"));
+        const char *session_id = cJSON_GetStringValue(cJSON_GetObjectItem(json, "session_id"));
+        const char *quoted = cJSON_GetStringValue(query);
+        if (quoted == NULL) quoted = cJSON_GetStringValue(text);
+        cJSON *ids = cJSON_GetObjectItem(json, "ids");
+        char *ids_str = cJSON_IsArray(ids) ? cJSON_PrintUnformatted(ids) : NULL;
+        const char *pdf_path = cJSON_GetStringValue(cJSON_GetObjectItem(json, "pdf_path"));
+
+        size_t n = 0;
+        if (operation) n += snprintf(composed + n, sizeof(composed) - n, "%s", operation);
+        if (index_name && n < sizeof(composed))
+            n += snprintf(composed + n, sizeof(composed) - n, " %s", index_name);
+        if (quoted && n < sizeof(composed))
+            n += snprintf(composed + n, sizeof(composed) - n, " \"%s\"", quoted);
+        else if (ids_str && n < sizeof(composed))
+            n += snprintf(composed + n, sizeof(composed) - n, " %s", ids_str);
+        else if (pdf_path && n < sizeof(composed))
+            n += snprintf(composed + n, sizeof(composed) - n, " %s", pdf_path);
+        if (session_id && n < sizeof(composed))
+            snprintf(composed + n, sizeof(composed) - n, " session %s", session_id);
+        free(ids_str);
+
+        value = composed[0] == ' ' ? composed + 1 : composed;
+        label = "";
+    } else if (tool_name && strcmp(tool_name, "forget_memory") == 0) {
+        cJSON *memory_id = cJSON_GetObjectItem(json, "memory_id");
+        if (cJSON_IsNumber(memory_id)) {
+            snprintf(composed, sizeof(composed), "%.0f", memory_id->valuedouble);
+            value = composed;
+            label = "#";
+        }
+    } else if (tool_name && (strcmp(tool_name, "shell") == 0 || strcmp(tool_name, "shell_execute") == 0)) {
         if (command && cJSON_IsString(command)) {
             value = cJSON_GetStringValue(command);
             label = "";
