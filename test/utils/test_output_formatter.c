@@ -577,7 +577,7 @@ void test_summary_fits_terminal_120(void) {
     /* 100-char command: at 120 cols the budget is well above 100, so no truncation. */
     static const char *long_cmd =
         "{\"command\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}";
-    /* strlen of command value = 102 chars, budget = 120 - 5 - 4 - 4 = 107 */
+    /* strlen of command value = 102 chars, budget = 120 - 5 - 4 - 6 = 105 */
     char *summary = extract_arg_summary("shell", long_cmd);
     TEST_ASSERT_NOT_NULL_MESSAGE(summary, "extract_arg_summary must return non-NULL for a valid command");
     /* The returned summary must be the full command without truncation (no "..."). */

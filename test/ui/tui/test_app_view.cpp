@@ -108,6 +108,22 @@ static void test_tool_row(void) {
     TEST_ASSERT_NOT_NULL(strstr(view(s).c_str(), "● shell (ls -la) 3s"));
 }
 
+/* Args too long for the row are cut; the tool name and timer stay on one line. */
+static void test_tool_row_long_args_keep_name_and_timer(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::ToolStart{"1", "shell", std::string(80, 'x')}, -123000);
+    bool found = false;
+    for (const std::string& l : lines(view(s, 40))) {
+        TEST_ASSERT_NOT_EQUAL(0, l.compare(0, 5, "shell"));
+        if (l.rfind("● shell (", 0) == 0) {
+            found = true;
+            TEST_ASSERT_EQUAL_STRING("123s", l.substr(l.size() - 4).c_str());
+        }
+    }
+    TEST_ASSERT_TRUE(found);
+}
+
 static void test_live_rows_gap_below_transcript(void) {
     AppState s = with_status();
     reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
@@ -314,6 +330,7 @@ int main(void) {
     RUN_TEST(test_streaming_tail);
     RUN_TEST(test_busy_footer_gap_below_any_row);
     RUN_TEST(test_tool_row);
+    RUN_TEST(test_tool_row_long_args_keep_name_and_timer);
     RUN_TEST(test_live_rows_gap_below_transcript);
     RUN_TEST(test_idle_footer_hangs_off_answer);
     RUN_TEST(test_prompt_gap_below_output);
