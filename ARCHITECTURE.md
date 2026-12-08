@@ -1046,7 +1046,7 @@ graph TB
 - **Separate API URL**: `embedding_api_url` can differ from `openai_api_url`
 - **Model Selection**: Configurable via `embedding_model` setting
 - **Dimension Probing**: on first use (and first use after reinitialize) the service embeds a short probe text and caches the vector dimension the model actually returns; all index creation uses that value, so models of the same provider (e.g. 384-dim vs 1536-dim OpenAI models) work correctly
-- **Hard Disable on Probe Failure**: if the probe request fails, the embedding feature is disabled for the session — no static-dimension fallback. Consumers get zero embeddings of the default size (1536) and semantic search is unavailable; no crash
+- **Hard Disable on Probe Failure**: if the probe request fails, the embedding feature is disabled for the session — no static-dimension fallback. Documents are stored without vectors, hybrid search runs full-text only, and vector-only search is unavailable; no crash
 - **Per-Request Failures Are Logged, Not Displayed**: a failed embedding request (e.g. empty text from an empty model reply) is reported through `LOG_ERROR` in the `llm` module, not the terminal, and the text is not stored
 - **Local Models**: Supports Qwen3-Embedding, all-MiniLM, all-mpnet, and others
 
@@ -1111,6 +1111,8 @@ graph TB
 
 - **Ids**: `document_indexes.next_id` only grows. A new id is the larger of `next_id` and the HNSW element count, so ids are never reused after a delete or after an HNSW index fails to load. `document_store_add()` returns the id.
 - **Writes without vectors**: the row is committed first, then the vector is added. A NULL embedding, an embedding failure or a dimension mismatch leaves the row with `has_vector = 0`. `vector_db_service_add_text()` passes no embedding when embeddings are unavailable.
+- **Full-text search**: `document_store_search_fts()` splits the query on whitespace, quotes each token as an FTS5 phrase (embedded quotes doubled) and ORs the phrases, so any input is a valid query; results are ranked by `bm25()` and scoped to the index.
+- **Hybrid search**: `document_store_search_hybrid()` runs the FTS leg and, when given a query embedding, the vector leg, each over `max(4k, 20)` candidates, and fuses them with reciprocal rank fusion: each leg adds `1/(60 + rank)` (rank from 1). A document found by both legs ranks above one found by either alone. `vector_db_service_search_text()` selects hybrid, FTS-only or vector-only with `search_mode_t`; hybrid without embeddings runs the FTS leg only, vector-only returns NULL.
 - **Time search**: `document_store_search_by_time()` is `ORDER BY timestamp DESC, id DESC LIMIT ?` over the `(index_name, timestamp)` index, so the conversation history load reads only its 7-day window.
 - **Legacy import**: `document_store_create()` imports every `~/.local/scaffold/documents/<index>/doc_N.json` directory in one `INSERT OR IGNORE` transaction per index, keeping ids and timestamps, setting `has_vector` from the HNSW index and raising `next_id` to `max(max_id + 1, HNSW element count)`. The files and directory are deleted only after the commit and only when every parsed id is present. Any unreadable or invalid file rolls the index back, keeps all its files and logs an error; the import retries on the next start.
 
@@ -1121,7 +1123,7 @@ graph TB
 | Documents | 10,000 | 16 | 200 | PDF and document storage |
 
 ### Memory and Todo Scopes
-Memory, conversation-history, and todo indices are all per project. `project_scope_index_name()` (`lib/util/project_scope.c`) resolves the nearest ancestor of the working directory containing a `.git` entry, falling back to the working directory, and names the index `<prefix>_<basename>_<fnv1a64(root)>`. The memory tool and conversation tracker resolve their names once, when their services are set. Project memories go to `memory_<…>`; `remember` with `scope=user` writes `memory_user`, which every project shares. `recall_memories` searches both and merges by distance. History is stored in `conversations_<…>`, so the startup recap only covers the current project.
+Memory, conversation-history, and todo indices are all per project. `project_scope_index_name()` (`lib/util/project_scope.c`) resolves the nearest ancestor of the working directory containing a `.git` entry, falling back to the working directory, and names the index `<prefix>_<basename>_<fnv1a64(root)>`. The memory tool and conversation tracker resolve their names once, when their services are set. Project memories go to `memory_<…>`; `remember` with `scope=user` writes `memory_user`, which every project shares. `recall_memories` runs a hybrid search on both and merges by fused score; with embeddings off it is full-text only, and `remember` stores the row without a vector (no HNSW index is created) and reports `"vector": false`. History is stored in `conversations_<…>`, so the startup recap only covers the current project.
 
 Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls `project_scope_index_name("todos", …)` on each store read/write. The session key is computed from the current working directory at the time of each call, so todos from one project are never visible in another. The `/tasks` slash command (`lib/ui/task_commands.c`) uses the same `todo_session_key()` for consistency.
 
@@ -1148,7 +1150,7 @@ Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls
 
 ### Memory Tools (3 tools)
 - **`remember`**: Store information in long-term semantic memory
-- **`recall_memories`**: Search and retrieve relevant memories using semantic similarity
+- **`recall_memories`**: Search and retrieve relevant memories by keywords and semantic similarity (hybrid search)
 - **`forget_memory`**: Delete a memory by ID
 
 ### PDF Processing Tools
@@ -1196,7 +1198,7 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default)
 
 ### Vector Database Tool (1 dispatch tool)
-- **`vector_db`**: Vector database operations (operation: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time)
+- **`vector_db`**: Vector database operations (operation: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time); `search_text` takes `mode`: `hybrid` (default), `fts` or `vector`
 
 ## Storage and Persistence
 

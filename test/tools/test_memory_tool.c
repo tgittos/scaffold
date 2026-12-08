@@ -157,7 +157,7 @@ void test_register_memory_tools(void) {
         }
         if (strcmp(registry.functions.data[i].name, "recall_memories") == 0) {
             found_recall = 1;
-            TEST_ASSERT_EQUAL_STRING("Search long-term memory using semantic similarity. "
+            TEST_ASSERT_EQUAL_STRING("Search long-term memory by keywords and semantic similarity. "
                                    "Searches both the current project's memories and user-wide memories; each result reports its scope. "
                                    "Use at session start to recall user preferences or context from prior conversations.",
                                    registry.functions.data[i].description);
@@ -198,38 +198,50 @@ void test_remember_tool_missing_content(void) {
     free(result.result);
 }
 
-void test_remember_tool_no_api_key(void) {
-    // Clear the API key env var to simulate unconfigured state
+static int run_tool(int (*exec)(const ToolCall*, ToolResult*), const char* args, char** out) {
+    ToolCall call = { .id = "scope_test", .name = "t", .arguments = (char*)args };
+    ToolResult result = {0};
+    exec(&call, &result);
+    int success = result.success;
+    if (out) *out = result.result; else free(result.result);
+    free(result.tool_call_id);
+    return success;
+}
+
+static void disable_embeddings(void) {
     unsetenv("OPENAI_API_KEY");
     config_set("openai_api_key", "");
     embeddings_service_t* embeddings = services_get_embeddings(test_services);
-    if (embeddings) embeddings_service_reinitialize(embeddings);
+    embeddings_service_reinitialize(embeddings);
+    TEST_ASSERT_FALSE(embeddings_service_is_configured(embeddings));
+}
 
-    ToolCall tool_call = {
-        .id = "test_id",
-        .name = "remember",
-        .arguments = "{\"content\": \"Test memory content\"}"
-    };
-
-    ToolResult result = {0};
-    int exec_result = execute_remember_tool_call(&tool_call, &result);
-
-    int got_exec_result = exec_result;
-    int got_result_not_null = (result.result != NULL);
-    int got_success = result.success;
-    int got_error_message = (result.result && strstr(result.result, "Embeddings service not configured") != NULL);
-
-    free(result.tool_call_id);
-    free(result.result);
-
-    // Restore API key for subsequent tests
+static void enable_embeddings(void) {
     setenv("OPENAI_API_KEY", "mock-test-key", 1);
-    if (embeddings) embeddings_service_reinitialize(embeddings);
+    embeddings_service_reinitialize(services_get_embeddings(test_services));
+}
 
-    TEST_ASSERT_EQUAL_INT(0, got_exec_result);
-    TEST_ASSERT_TRUE(got_result_not_null);
-    TEST_ASSERT_EQUAL_INT(0, got_success);
-    TEST_ASSERT_TRUE(got_error_message);
+void test_remember_and_recall_without_embeddings(void) {
+    disable_embeddings();
+
+    char* out = NULL;
+    int stored = run_tool(execute_remember_tool_call,
+        "{\"content\": \"Builds fail with EAGAIN under the sandbox\"}", &out);
+    int says_no_vector = out != NULL && strstr(out, "\"vector\": false") != NULL;
+    free(out);
+
+    out = NULL;
+    int recalled = run_tool(execute_recall_memories_tool_call,
+        "{\"query\": \"why does EAGAIN happen\", \"k\": 5}", &out);
+    int found = out != NULL && strstr(out, "Builds fail with EAGAIN") != NULL;
+    free(out);
+
+    enable_embeddings();
+
+    TEST_ASSERT_EQUAL_INT(1, stored);
+    TEST_ASSERT_TRUE(says_no_vector);
+    TEST_ASSERT_EQUAL_INT(1, recalled);
+    TEST_ASSERT_TRUE(found);
 }
 
 void test_remember_tool_with_valid_content(void) {
@@ -248,6 +260,7 @@ void test_remember_tool_with_valid_content(void) {
     TEST_ASSERT_EQUAL_INT(1, result.success);
     TEST_ASSERT_TRUE(strstr(result.result, "\"success\": true") != NULL);
     TEST_ASSERT_TRUE(strstr(result.result, "Memory stored successfully") != NULL);
+    TEST_ASSERT_TRUE(strstr(result.result, "\"vector\": true") != NULL);
 
     free(result.tool_call_id);
     free(result.result);
@@ -270,40 +283,6 @@ void test_recall_memories_missing_query(void) {
 
     free(result.tool_call_id);
     free(result.result);
-}
-
-void test_recall_memories_no_api_key(void) {
-    // Clear the API key env var to simulate unconfigured state
-    unsetenv("OPENAI_API_KEY");
-    config_set("openai_api_key", "");
-    embeddings_service_t* embeddings = services_get_embeddings(test_services);
-    if (embeddings) embeddings_service_reinitialize(embeddings);
-
-    ToolCall tool_call = {
-        .id = "test_id",
-        .name = "recall_memories",
-        .arguments = "{\"query\": \"test query\"}"
-    };
-
-    ToolResult result = {0};
-    int exec_result = execute_recall_memories_tool_call(&tool_call, &result);
-
-    int got_exec_result = exec_result;
-    int got_result_not_null = (result.result != NULL);
-    int got_success = result.success;
-    int got_error_message = (result.result && strstr(result.result, "Embeddings service not configured") != NULL);
-
-    free(result.tool_call_id);
-    free(result.result);
-
-    // Restore API key for subsequent tests
-    setenv("OPENAI_API_KEY", "mock-test-key", 1);
-    if (embeddings) embeddings_service_reinitialize(embeddings);
-
-    TEST_ASSERT_EQUAL_INT(0, got_exec_result);
-    TEST_ASSERT_TRUE(got_result_not_null);
-    TEST_ASSERT_EQUAL_INT(0, got_success);
-    TEST_ASSERT_TRUE(got_error_message);
 }
 
 void test_recall_memories_with_valid_query(void) {
@@ -460,16 +439,6 @@ static void make_repo(const char* name, char* out, size_t out_size) {
     TEST_ASSERT_EQUAL_INT(0, mkdir(git, 0755));
 }
 
-static int run_tool(int (*exec)(const ToolCall*, ToolResult*), const char* args, char** out) {
-    ToolCall call = { .id = "scope_test", .name = "t", .arguments = (char*)args };
-    ToolResult result = {0};
-    exec(&call, &result);
-    int success = result.success;
-    if (out) *out = result.result; else free(result.result);
-    free(result.tool_call_id);
-    return success;
-}
-
 static int recall_contains(const char* needle) {
     char* out = NULL;
     run_tool(execute_recall_memories_tool_call, "{\"query\": \"capital of France\", \"k\": 5}", &out);
@@ -529,10 +498,9 @@ int main(void) {
 
     RUN_TEST(test_register_memory_tools);
     RUN_TEST(test_remember_tool_missing_content);
-    RUN_TEST(test_remember_tool_no_api_key);
+    RUN_TEST(test_remember_and_recall_without_embeddings);
     RUN_TEST(test_remember_tool_with_valid_content);
     RUN_TEST(test_recall_memories_missing_query);
-    RUN_TEST(test_recall_memories_no_api_key);
     RUN_TEST(test_recall_memories_with_valid_query);
     RUN_TEST(test_forget_memory_tool_missing_id);
     RUN_TEST(test_forget_memory_tool_nonexistent_id);

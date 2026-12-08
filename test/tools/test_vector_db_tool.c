@@ -4,6 +4,7 @@
 #include "db/vector_db.h"
 #include "db/document_store.h"
 #include "services/services.h"
+#include "llm/embeddings_service.h"
 #include "util/config.h"
 #include "util/app_home.h"
 #include "../mock_api_server.h"
@@ -556,6 +557,81 @@ void test_vector_db_add_text_error_handling(void) {
     free(bad_result.result);
 }
 
+static int run_search_text(const char* args, char** out) {
+    ToolCall call = {.id = "search_text_id", .name = "vector_db_search_text", .arguments = (char*)args};
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_vector_db_search_text_tool_call(&call, &result));
+    int success = result.success;
+    *out = result.result;
+    free(result.tool_call_id);
+    return success;
+}
+
+static void add_text(const char* index_name, const char* text) {
+    char args[512];
+    snprintf(args, sizeof(args), "{\"index_name\": \"%s\", \"text\": \"%s\"}", index_name, text);
+    ToolCall call = {.id = "add_text_id", .name = "vector_db_add_text", .arguments = args};
+    ToolResult result = {0};
+    execute_vector_db_add_text_tool_call(&call, &result);
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    free(result.tool_call_id);
+    free(result.result);
+}
+
+void test_vector_db_search_text_modes(void) {
+    add_text("mode_index", "read failed with EAGAIN");
+    add_text("mode_index", "unrelated note about lunch");
+
+    const char* modes[] = {"", ", \"mode\": \"hybrid\"", ", \"mode\": \"fts\"", ", \"mode\": \"vector\""};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        char args[256];
+        snprintf(args, sizeof(args), "{\"index_name\": \"mode_index\", \"query\": \"EAGAIN\"%s}", modes[i]);
+        char* out = NULL;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, run_search_text(args, &out), modes[i]);
+        TEST_ASSERT_NOT_NULL(strstr(out, "\"success\":true"));
+        if (strstr(modes[i], "vector") == NULL) {
+            TEST_ASSERT_NOT_NULL(strstr(out, "read failed with EAGAIN"));
+        }
+        if (strstr(modes[i], "fts") != NULL) {
+            TEST_ASSERT_NULL(strstr(out, "lunch"));
+        }
+        free(out);
+    }
+
+    char* out = NULL;
+    TEST_ASSERT_EQUAL_INT(0, run_search_text(
+        "{\"index_name\": \"mode_index\", \"query\": \"EAGAIN\", \"mode\": \"fuzzy\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "Invalid mode"));
+    free(out);
+}
+
+void test_vector_db_search_text_without_embeddings(void) {
+    unsetenv("OPENAI_API_KEY");
+    unsetenv("EMBEDDING_API_URL");
+    config_set("openai_api_key", "");
+    embeddings_service_t* embeddings = services_get_embeddings(test_services);
+    embeddings_service_reinitialize(embeddings);
+    TEST_ASSERT_FALSE(embeddings_service_is_configured(embeddings));
+
+    add_text("no_embeddings_index", "read failed with EAGAIN");
+
+    char* out = NULL;
+    TEST_ASSERT_EQUAL_INT(1, run_search_text(
+        "{\"index_name\": \"no_embeddings_index\", \"query\": \"EAGAIN\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "read failed with EAGAIN"));
+    free(out);
+
+    TEST_ASSERT_EQUAL_INT(1, run_search_text(
+        "{\"index_name\": \"no_embeddings_index\", \"query\": \"EAGAIN\", \"mode\": \"fts\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "read failed with EAGAIN"));
+    free(out);
+
+    TEST_ASSERT_EQUAL_INT(0, run_search_text(
+        "{\"index_name\": \"no_embeddings_index\", \"query\": \"EAGAIN\", \"mode\": \"vector\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "Embeddings service not configured"));
+    free(out);
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -572,6 +648,8 @@ int main(void) {
     RUN_TEST(test_vector_db_error_handling);
     RUN_TEST(test_vector_db_add_text);
     RUN_TEST(test_vector_db_add_text_error_handling);
+    RUN_TEST(test_vector_db_search_text_modes);
+    RUN_TEST(test_vector_db_search_text_without_embeddings);
     
     return UNITY_END();
 }

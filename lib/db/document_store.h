@@ -27,7 +27,11 @@ PTRARRAY_DECLARE(DocumentArray, document_t)
 
 typedef struct {
     document_t* document;
+    /* Vector distance; 0 when the result did not come from the vector index. */
     float distance;
+    /* Higher is better: -bm25() for full-text results, the fused score for
+     * hybrid results, 0 otherwise. */
+    float score;
 } document_result_t;
 
 DARRAY_DECLARE(DocumentResultArray, document_result_t)
@@ -64,6 +68,31 @@ document_search_results_t* document_store_search(document_store_t* store,
                                                 const float* query_embedding,
                                                 size_t embedding_dim,
                                                 size_t k);
+
+/**
+ * Full-text search ranked by bm25(). Each whitespace-separated token of
+ * query_text is matched as a quoted FTS5 phrase and the phrases are OR-ed, so
+ * no input is an FTS5 syntax error. Returns an empty result set when nothing
+ * matches and NULL only on failure.
+ */
+document_search_results_t* document_store_search_fts(document_store_t* store,
+                                                     const char* index_name,
+                                                     const char* query_text,
+                                                     size_t k);
+
+/**
+ * Reciprocal rank fusion of the full-text leg and, when query_embedding is
+ * non-NULL, the vector leg. Each leg contributes 1/(60 + rank) per document
+ * (rank from 1) over a pool of max(4k, 20) candidates. Results are ordered by
+ * fused score. Returns an empty result set when nothing matches and NULL only
+ * on failure.
+ */
+document_search_results_t* document_store_search_hybrid(document_store_t* store,
+                                                        const char* index_name,
+                                                        const char* query_text,
+                                                        const float* query_embedding,
+                                                        size_t embedding_dim,
+                                                        size_t k);
 
 document_t* document_store_get(document_store_t* store, const char* index_name, size_t id);
 

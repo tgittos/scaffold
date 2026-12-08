@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <ctype.h>
 #include <cJSON.h>
 
 PTRARRAY_DEFINE(DocumentArray, document_t)
@@ -567,6 +568,179 @@ document_search_results_t* document_store_search(document_store_t* store,
 
     vector_db_free_search_results(vector_results);
     return results;
+}
+
+/* ---- Full-text and hybrid search ---- */
+
+#define RRF_K 60
+#define CANDIDATE_POOL_PER_RESULT 4
+#define CANDIDATE_POOL_MIN 20
+
+/* Each token becomes a quoted phrase (embedded quotes doubled) and the
+ * phrases are OR-ed. Output is at most four bytes per input byte. */
+static char* build_fts_query(const char* text) {
+    char* out = malloc(strlen(text) * 4 + 1);
+    if (out == NULL) return NULL;
+
+    char* w = out;
+    const char* p = text;
+    while (*p != '\0') {
+        while (*p != '\0' && isspace((unsigned char)*p)) p++;
+        if (*p == '\0') break;
+        if (w != out) {
+            memcpy(w, " OR ", 4);
+            w += 4;
+        }
+        *w++ = '"';
+        for (; *p != '\0' && !isspace((unsigned char)*p); p++) {
+            if (*p == '"') *w++ = '"';
+            *w++ = *p;
+        }
+        *w++ = '"';
+    }
+    *w = '\0';
+    return out;
+}
+
+typedef struct {
+    const char* match;
+    const char* index_name;
+    int64_t limit;
+} BindFts;
+
+static int bind_fts(sqlite3_stmt* stmt, void* data) {
+    BindFts* b = data;
+    sqlite3_bind_text(stmt, 1, b->match, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, b->index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 3, b->limit);
+    return 0;
+}
+
+static void* map_fts_result(sqlite3_stmt* stmt, void* user_data) {
+    document_result_t* result = calloc(1, sizeof(document_result_t));
+    if (result == NULL) return NULL;
+    result->document = map_document(stmt, user_data);
+    if (result->document == NULL) {
+        free(result);
+        return NULL;
+    }
+    /* bm25() is lower for better matches. */
+    result->score = -(float)sqlite3_column_double(stmt, 6);
+    return result;
+}
+
+static void free_fts_result(void* item) {
+    document_result_t* result = item;
+    document_store_free_document(result->document);
+    free(result);
+}
+
+document_search_results_t* document_store_search_fts(document_store_t* store,
+                                                     const char* index_name,
+                                                     const char* query_text,
+                                                     size_t k) {
+    if (store == NULL || index_name == NULL || query_text == NULL) return NULL;
+
+    char* match = build_fts_query(query_text);
+    if (match == NULL) return NULL;
+
+    void** items = NULL;
+    size_t count = 0;
+    int rc = 0;
+    if (match[0] != '\0' && k > 0) {
+        BindFts b = {match, index_name, (int64_t)k};
+        rc = sqlite_dal_query_list_p(store->dal,
+            "SELECT d.id, d.content, d.type, d.source, d.timestamp, d.metadata_json,"
+            " bm25(documents_fts)"
+            " FROM documents_fts JOIN documents d ON d.rowid = documents_fts.rowid"
+            " WHERE documents_fts MATCH ?1 AND d.index_name = ?2"
+            " ORDER BY bm25(documents_fts) LIMIT ?3;",
+            bind_fts, &b, map_fts_result, free_fts_result, NULL, &items, &count);
+    }
+    free(match);
+    if (rc != 0) {
+        free(items);
+        return NULL;
+    }
+
+    document_search_results_t* results = calloc(1, sizeof(document_search_results_t));
+    if (results == NULL || DocumentResultArray_init_capacity(&results->results, count) != 0) {
+        free(results);
+        for (size_t i = 0; i < count; i++) free_fts_result(items[i]);
+        free(items);
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        document_result_t* item = items[i];
+        if (DocumentResultArray_push(&results->results, *item) != 0) {
+            document_store_free_document(item->document);
+        }
+        free(item);
+    }
+    free(items);
+    return results;
+}
+
+static float rrf_contribution(size_t zero_based_rank) {
+    return 1.0f / (float)(RRF_K + zero_based_rank + 1);
+}
+
+static document_result_t* find_result(DocumentResultArray* results, size_t count, size_t id) {
+    for (size_t i = 0; i < count; i++) {
+        if (results->data[i].document->id == id) return &results->data[i];
+    }
+    return NULL;
+}
+
+static int compare_by_score_desc(const void* a, const void* b) {
+    const document_result_t* ra = a;
+    const document_result_t* rb = b;
+    if (ra->score != rb->score) return ra->score < rb->score ? 1 : -1;
+    return (ra->document->id > rb->document->id) - (ra->document->id < rb->document->id);
+}
+
+document_search_results_t* document_store_search_hybrid(document_store_t* store,
+                                                        const char* index_name,
+                                                        const char* query_text,
+                                                        const float* query_embedding,
+                                                        size_t embedding_dim,
+                                                        size_t k) {
+    if (store == NULL || index_name == NULL || query_text == NULL) return NULL;
+
+    size_t pool = k * CANDIDATE_POOL_PER_RESULT;
+    if (pool < CANDIDATE_POOL_MIN) pool = CANDIDATE_POOL_MIN;
+
+    document_search_results_t* fused = document_store_search_fts(store, index_name, query_text, pool);
+    if (fused == NULL) return NULL;
+
+    DocumentResultArray* items = &fused->results;
+    size_t fts_count = items->count;
+    for (size_t i = 0; i < fts_count; i++) items->data[i].score = rrf_contribution(i);
+
+    document_search_results_t* nearest = query_embedding != NULL
+        ? document_store_search(store, index_name, query_embedding, embedding_dim, pool)
+        : NULL;
+    for (size_t i = 0; nearest != NULL && i < nearest->results.count; i++) {
+        document_result_t* hit = &nearest->results.data[i];
+        if (hit->document == NULL) continue;
+
+        document_result_t* both = find_result(items, fts_count, hit->document->id);
+        if (both != NULL) {
+            both->score += rrf_contribution(i);
+            both->distance = hit->distance;
+            continue;
+        }
+        document_result_t moved = {hit->document, hit->distance, rrf_contribution(i)};
+        if (DocumentResultArray_push(items, moved) == 0) hit->document = NULL;
+    }
+    document_store_free_results(nearest);
+
+    qsort(items->data, items->count, sizeof(document_result_t), compare_by_score_desc);
+    while (items->count > k) {
+        document_store_free_document(items->data[--items->count].document);
+    }
+    return fused;
 }
 
 document_t* document_store_get(document_store_t* store, const char* index_name, size_t id) {

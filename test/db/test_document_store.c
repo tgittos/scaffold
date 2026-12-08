@@ -261,8 +261,8 @@ void test_add_text_without_embeddings_stores_row_and_no_vector(void) {
     g_test_services->document_store = g_store;
     TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
 
-    TEST_ASSERT_EQUAL_INT(0, vector_db_service_add_text(g_test_services, index_name,
-                                                        "stored without vectors", "text", "api", NULL));
+    TEST_ASSERT_EQUAL_INT64(0, vector_db_service_add_text(g_test_services, index_name,
+                                                          "stored without vectors", "text", "api", NULL));
     TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, 0));
     TEST_ASSERT_EQUAL_UINT(0, vector_db_service_get_index_size(services_get_vector_db(g_test_services),
                                                                index_name));
@@ -347,6 +347,92 @@ static void assert_legacy_rows(const char* index_name) {
     TEST_ASSERT_EQUAL_INT64(0, has_vector(index_name, 3));
 }
 
+static bool results_contain(const document_search_results_t* results, int64_t id) {
+    for (size_t i = 0; i < results->results.count; i++) {
+        if ((int64_t)results->results.data[i].document->id == id) return true;
+    }
+    return false;
+}
+
+void test_fts_matches_exact_identifiers_within_index(void) {
+    const char* index_name = "fts_search_index";
+    int64_t ident = add_doc(index_name, "call vector_db_get_vector to read a label", 0);
+    add_doc(index_name, "the vector db can get a vector", 1);
+    int64_t eagain = add_doc(index_name, "read failed with EAGAIN", 2);
+    add_doc(index_name, "eagerly trying again", 3);
+    add_doc("other_index", "EAGAIN in another index", 4);
+
+    document_search_results_t* r = document_store_search_fts(g_store, index_name,
+                                                             "vector_db_get_vector", 10);
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(1, r->results.count);
+    TEST_ASSERT_EQUAL_INT64(ident, (int64_t)r->results.data[0].document->id);
+    document_store_free_results(r);
+
+    r = document_store_search_fts(g_store, index_name, "EAGAIN", 10);
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(1, r->results.count);
+    TEST_ASSERT_EQUAL_INT64(eagain, (int64_t)r->results.data[0].document->id);
+    TEST_ASSERT_EQUAL_STRING("read failed with EAGAIN", r->results.data[0].document->content);
+    document_store_free_results(r);
+}
+
+void test_fts_query_syntax_never_errors(void) {
+    const char* index_name = "fts_syntax_index";
+    int64_t id = add_doc(index_name, "foo bar", 0);
+
+    const char* queries[] = {"\"foo AND (", "foo*", "NEAR(foo", "col:foo", "^foo", "", "   ", "(", "\"\""};
+    for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); i++) {
+        document_search_results_t* r = document_store_search_fts(g_store, index_name, queries[i], 5);
+        TEST_ASSERT_NOT_NULL_MESSAGE(r, queries[i]);
+        document_store_free_results(r);
+    }
+
+    document_search_results_t* r = document_store_search_fts(g_store, index_name, "\"foo AND (", 5);
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_TRUE(results_contain(r, id));
+    document_store_free_results(r);
+}
+
+/* "both" is second in the FTS leg and third in the vector leg; "keyword" tops
+ * the FTS leg and "nearest" tops the vector leg. "keyword"'s vector is far
+ * enough away that more than a full candidate pool of filler documents sits
+ * between it and the query. */
+void test_hybrid_ranks_document_found_by_both_legs_first(void) {
+    const char* index_name = "hybrid_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    int64_t keyword = add_doc(index_name, "alpha alpha alpha", 1000);
+    int64_t nearest = add_doc(index_name, "nearest neighbour", 0);
+    add_doc(index_name, "filler one", 1);
+    int64_t both = add_doc(index_name, "alpha appears once in this longer sentence", 2);
+    for (int i = 3; i < 30; i++) add_doc(index_name, "filler", i);
+
+    float query[DIM];
+    fill_embedding(query, DIM, 0);
+    document_search_results_t* r = document_store_search_hybrid(g_store, index_name, "alpha",
+                                                                query, DIM, 3);
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(3, r->results.count);
+    TEST_ASSERT_EQUAL_INT64(both, (int64_t)r->results.data[0].document->id);
+    TEST_ASSERT_TRUE(results_contain(r, keyword));
+    TEST_ASSERT_TRUE(results_contain(r, nearest));
+    TEST_ASSERT_TRUE(r->results.data[0].score > r->results.data[1].score);
+    document_store_free_results(r);
+}
+
+void test_hybrid_without_query_embedding_runs_fts_leg_only(void) {
+    const char* index_name = "hybrid_fts_only_index";
+    add_doc(index_name, "nothing relevant", 0);
+    int64_t match = add_doc(index_name, "the EAGAIN retry loop", 1);
+
+    document_search_results_t* r = document_store_search_hybrid(g_store, index_name, "EAGAIN",
+                                                                NULL, 0, 5);
+    TEST_ASSERT_NOT_NULL(r);
+    TEST_ASSERT_EQUAL_UINT(1, r->results.count);
+    TEST_ASSERT_EQUAL_INT64(match, (int64_t)r->results.data[0].document->id);
+    document_store_free_results(r);
+}
+
 void test_json_import_preserves_ids_and_deletes_files_only_on_success(void) {
     const char* index_name = "legacy_index";
     char index_dir[512];
@@ -427,6 +513,10 @@ int main(void) {
     RUN_TEST(test_dimension_mismatch_keeps_row_without_vector);
     RUN_TEST(test_add_text_without_embeddings_stores_row_and_no_vector);
     RUN_TEST(test_fts_stays_in_sync_on_insert_update_delete);
+    RUN_TEST(test_fts_matches_exact_identifiers_within_index);
+    RUN_TEST(test_fts_query_syntax_never_errors);
+    RUN_TEST(test_hybrid_ranks_document_found_by_both_legs_first);
+    RUN_TEST(test_hybrid_without_query_embedding_runs_fts_leg_only);
     RUN_TEST(test_json_import_preserves_ids_and_deletes_files_only_on_success);
     RUN_TEST(test_document_store_list_indices);
 

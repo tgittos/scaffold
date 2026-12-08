@@ -19,19 +19,28 @@ vector_db_error_t vector_db_service_ensure_index(vector_db_service_t* service, c
 /**
  * Add text to the document store, with its embedding when one can be computed.
  * The document is stored without a vector when embeddings are unavailable.
+ * Returns the new document id, or -1 on failure.
  */
-int vector_db_service_add_text(Services* services, const char* index_name,
+int64_t vector_db_service_add_text(Services* services, const char* index_name,
                                const char* text, const char* type,
                                const char* source, const char* metadata_json);
 
+typedef enum {
+    SEARCH_MODE_HYBRID,
+    SEARCH_MODE_FTS,
+    SEARCH_MODE_VECTOR,
+} search_mode_t;
+
 /**
- * Search the document store by text query.
- * Gets document_store from Services, computes the embedding, and delegates to document_store_search().
+ * Search the document store by text query. Hybrid mode runs only the
+ * full-text leg when no query embedding can be computed; vector mode returns
+ * NULL in that case.
  */
 document_search_results_t* vector_db_service_search_text(Services* services,
                                                          const char* index_name,
                                                          const char* query_text,
-                                                         size_t k);
+                                                         size_t k,
+                                                         search_mode_t mode);
 
 char** vector_db_service_list_indices(vector_db_service_t* service, size_t* count);
 size_t vector_db_service_get_index_size(vector_db_service_t* service, const char* index_name);
