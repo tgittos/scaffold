@@ -9,6 +9,8 @@
 #include "util/app_home.h"
 #include "session/conversation_tracker.h"
 #include "lib/tools/memory_tool.h"
+#include "ui/memory_commands.h"
+#include "agent/session.h"
 #include <cJSON.h>
 #include "../mock_api_server.h"
 #include "../mock_embeddings.h"
@@ -813,6 +815,29 @@ void test_delete_session_gates_current_session(void) {
     conversation_tracker_set_services(NULL);
 }
 
+void test_memory_sessions_command_uses_the_same_gates(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-old", "old question", "old answer");
+    write_conversation("sess-now", "question", "answer");
+    age_session("sess-old", 30);
+    AgentSession session = {.services = test_services};
+
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions", &session));
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions prune 7", &session));
+    TEST_ASSERT_EQUAL_INT(2, session_count());
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions prune 7 --confirm", &session));
+    TEST_ASSERT_EQUAL_INT(1, session_count());
+
+    TEST_ASSERT_EQUAL_INT(-1, process_memory_command("sessions delete sess-now", &session));
+    TEST_ASSERT_EQUAL_INT(1, session_count());
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions delete sess-now --confirm", &session));
+    TEST_ASSERT_EQUAL_INT(0, session_count());
+    TEST_ASSERT_EQUAL_INT(-1, process_memory_command("sessions prune soon", &session));
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
 void test_prune_sessions_previews_then_deletes_old_sessions(void) {
     conversation_tracker_set_services(test_services);
     write_conversation(NULL, "legacy question", "legacy answer");
@@ -972,6 +997,7 @@ int main(void) {
     RUN_TEST(test_delete_index_removes_rows_and_spares_project_conversations);
     RUN_TEST(test_delete_session_gates_current_session);
     RUN_TEST(test_prune_sessions_previews_then_deletes_old_sessions);
+    RUN_TEST(test_memory_sessions_command_uses_the_same_gates);
     RUN_TEST(test_search_by_time_and_search_text_filter_by_session);
     RUN_TEST(test_get_documents_preserves_id_order_and_reports_missing);
     

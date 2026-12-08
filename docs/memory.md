@@ -90,6 +90,16 @@ Use the `/memory` slash command for direct memory management:
 
 # View statistics for an index
 /memory stats memory_user
+
+# List this project's conversation sessions with sizes
+/memory sessions
+
+# Preview, then delete, sessions last active more than 30 days ago
+/memory sessions prune 30
+/memory sessions prune 30 --confirm
+
+# Delete one session (--confirm is needed for the current one)
+/memory sessions delete 4fb5eef2-6dff-4755-b7a3-1e117d047c0d
 ```
 
 ## Sessions

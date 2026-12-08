@@ -15,6 +15,8 @@
 #include <time.h>
 #include <ctype.h>
 #include <errno.h>
+#include <stdbool.h>
+#include <cJSON.h>
 
 static void print_help(void) {
     ui_printf(UI_OUT, "\n" TERM_BOLD "Memory Management Commands" TERM_RESET "\n");
@@ -24,6 +26,9 @@ static void print_help(void) {
     ui_printf(UI_OUT, TERM_BOLD "/memory show <chunk_id>" TERM_RESET " - Show details of a specific chunk\n");
     ui_printf(UI_OUT, TERM_BOLD "/memory edit <chunk_id> <field> <value>" TERM_RESET " - Edit chunk metadata\n");
     ui_printf(UI_OUT, TERM_BOLD "/memory indices" TERM_RESET " - List all available indices\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory sessions" TERM_RESET " - List this project's conversation sessions with sizes\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory sessions delete <id> [--confirm]" TERM_RESET " - Delete a session (--confirm for the current one)\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory sessions prune <days> [--include-legacy] [--confirm]" TERM_RESET " - Preview, then delete, sessions older than <days>\n");
     ui_printf(UI_OUT, TERM_BOLD "/memory stats [index]" TERM_RESET " - Show statistics for an index\n");
     ui_printf(UI_OUT, TERM_BOLD "/memory help" TERM_RESET " - Show this help message\n\n");
 }
@@ -393,6 +398,113 @@ static int cmd_indices(const char* args, Services* svc) {
     return 0;
 }
 
+/* Runs a vector_db session operation, so the command enforces the tool's gates. */
+static cJSON* run_session_operation(int (*execute)(const ToolCall*, ToolResult*), cJSON* args) {
+    char* arguments = cJSON_PrintUnformatted(args);
+    cJSON_Delete(args);
+    if (arguments == NULL) return NULL;
+    ToolCall call = {.id = "memory_sessions", .name = "vector_db", .arguments = arguments};
+    ToolResult result = {0};
+    execute(&call, &result);
+    cJSON* json = result.result != NULL ? cJSON_Parse(result.result) : NULL;
+    free(result.tool_call_id);
+    free(result.result);
+    free(arguments);
+    return json;
+}
+
+static double json_number(const cJSON* obj, const char* key) {
+    const cJSON* item = cJSON_GetObjectItem(obj, key);
+    return cJSON_IsNumber(item) ? item->valuedouble : 0;
+}
+
+static void print_session(const cJSON* s, bool details) {
+    char* last = format_timestamp((time_t)json_number(s, "last_timestamp"));
+    ui_printf(UI_OUT, TERM_BOLD "%s" TERM_RESET "%s\n", cJSON_GetStringValue(cJSON_GetObjectItem(s, "session_id")),
+              cJSON_IsTrue(cJSON_GetObjectItem(s, "current")) ? " (current)" : "");
+    const double bytes = json_number(s, "content_bytes");
+    if (bytes < 1024) ui_printf(UI_OUT, "   Messages: %.0f, %.0f B", json_number(s, "message_count"), bytes);
+    else ui_printf(UI_OUT, "   Messages: %.0f, %.1f KB", json_number(s, "message_count"), bytes / 1024.0);
+    if (details) ui_printf(UI_OUT, " (%.0f with vectors)", json_number(s, "with_vectors"));
+    ui_printf(UI_OUT, "\n   Last active: %s\n", last ? last : "?");
+    free(last);
+    const char* preview = cJSON_GetStringValue(cJSON_GetObjectItem(s, "preview"));
+    if (details && preview != NULL) {
+        char shown[256];
+        ui_text_truncate(shown, sizeof(shown), preview, 72, "...");
+        for (char* c = shown; *c; c++) if (*c == '\n') *c = ' ';
+        ui_printf(UI_OUT, "   %s\n", shown);
+    }
+}
+
+static bool print_failure(const cJSON* json) {
+    if (json != NULL && cJSON_IsTrue(cJSON_GetObjectItem(json, "success"))) return false;
+    const char* error = cJSON_GetStringValue(cJSON_GetObjectItem(json, "error"));
+    ui_printf(UI_OUT, "❌ %s\n", error ? error : "Session operation failed");
+    return true;
+}
+
+static int cmd_sessions(const char* args, Services* svc) {
+    (void)svc;
+    char verb[16] = {0};
+    char target[128] = {0};
+    if (args != NULL) sscanf(args, "%15s %127s", verb, target);
+    const bool confirm = args != NULL && strstr(args, "--confirm") != NULL;
+
+    if (verb[0] == '\0') {
+        cJSON* json = run_session_operation(execute_vector_db_list_sessions_tool_call, cJSON_CreateObject());
+        if (print_failure(json)) { cJSON_Delete(json); return -1; }
+        const cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+        ui_printf(UI_OUT, "\n" TERM_BOLD "Sessions (%d most recent)" TERM_RESET "\n", cJSON_GetArraySize(sessions));
+        ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n");
+        const cJSON* s = NULL;
+        cJSON_ArrayForEach(s, sessions) { print_session(s, true); ui_printf(UI_OUT, "\n"); }
+        cJSON_Delete(json);
+        return 0;
+    }
+
+    if (strcmp(verb, "delete") == 0 && target[0] != '\0' && target[0] != '-') {
+        cJSON* req = cJSON_CreateObject();
+        cJSON_AddStringToObject(req, "session_id", target);
+        if (confirm) cJSON_AddBoolToObject(req, "confirm", 1);
+        cJSON* json = run_session_operation(execute_vector_db_delete_session_tool_call, req);
+        if (print_failure(json)) { cJSON_Delete(json); return -1; }
+        ui_printf(UI_OUT, "🗑️  Deleted %.0f messages from session %s\n", json_number(json, "deleted"), target);
+        const char* warning = cJSON_GetStringValue(cJSON_GetObjectItem(json, "warning"));
+        if (warning) ui_printf(UI_OUT, "⚠️  %s\n", warning);
+        cJSON_Delete(json);
+        return 0;
+    }
+
+    char* end = NULL;
+    double days = strcmp(verb, "prune") == 0 ? strtod(target, &end) : 0;
+    if (days > 0 && end != NULL && *end == '\0') {
+        cJSON* req = cJSON_CreateObject();
+        cJSON_AddNumberToObject(req, "older_than_days", days);
+        if (strstr(args, "--include-legacy") != NULL) cJSON_AddBoolToObject(req, "include_legacy", 1);
+        if (confirm) cJSON_AddBoolToObject(req, "confirm", 1);
+        cJSON* json = run_session_operation(execute_vector_db_prune_sessions_tool_call, req);
+        if (print_failure(json)) { cJSON_Delete(json); return -1; }
+        const cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+        const int n = cJSON_GetArraySize(sessions);
+        if (confirm) {
+            ui_printf(UI_OUT, "🗑️  Deleted %d sessions (%.0f messages)\n", n, json_number(json, "deleted_messages"));
+        } else if (n == 0) {
+            ui_printf(UI_OUT, "📭 No sessions older than %g days\n", days);
+        } else {
+            ui_printf(UI_OUT, "\n" TERM_BOLD "Would delete %d sessions" TERM_RESET "\n", n);
+            const cJSON* s = NULL;
+            cJSON_ArrayForEach(s, sessions) print_session(s, false);
+            ui_printf(UI_OUT, "\nRun again with --confirm to delete them.\n");
+        }
+        cJSON_Delete(json);
+        return 0;
+    }
+
+    ui_printf(UI_OUT, "Usage: /memory sessions [delete <id> [--confirm] | prune <days> [--include-legacy] [--confirm]]\n");
+    return -1;
+}
+
 static int cmd_stats(const char* args, Services* svc) {
     const char* index_name = memory_tool_project_index();
 
@@ -477,6 +589,8 @@ int process_memory_command(const char *args, AgentSession *session) {
         return cmd_indices(subargs, svc);
     } else if (strcmp(subcommand, "stats") == 0) {
         return cmd_stats(subargs, svc);
+    } else if (strcmp(subcommand, "sessions") == 0) {
+        return cmd_sessions(subargs, svc);
     } else {
         ui_printf(UI_OUT, "❌ Unknown subcommand: %s\n", subcommand);
         print_help();
