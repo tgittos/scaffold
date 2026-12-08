@@ -78,6 +78,38 @@ static void test_tool_row(void) {
     TEST_ASSERT_NOT_NULL(strstr(view(s).c_str(), "● shell (ls -la) 3s"));
 }
 
+static void test_live_rows_gap_below_transcript(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
+    std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("> q", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "Working..."));
+
+    reduce(s, ev::ToolStart{"1", "shell", ""}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "● shell"));
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "Working..."));
+
+    reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
+    reduce(s, ev::ToolStart{"2", "shell", ""}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "✓ shell"));
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "● shell"));
+}
+
+static void test_idle_footer_hangs_off_answer(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::TextDelta{"a"}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+    s.status.last_response_tokens = 5;
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("a", l[0].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "└ 5 tokens"));
+}
+
 static void test_queued_above_footer(void) {
     AppState s = with_status();
     s.queued = {"next thing"};
@@ -234,6 +266,8 @@ int main(void) {
     RUN_TEST(test_idle_prompt_and_footer);
     RUN_TEST(test_streaming_tail);
     RUN_TEST(test_tool_row);
+    RUN_TEST(test_live_rows_gap_below_transcript);
+    RUN_TEST(test_idle_footer_hangs_off_answer);
     RUN_TEST(test_queued_above_footer);
     RUN_TEST(test_narrow_footer_drops_right_first);
     RUN_TEST(test_spacing_matrix);
