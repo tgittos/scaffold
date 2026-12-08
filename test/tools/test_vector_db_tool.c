@@ -739,6 +739,57 @@ void test_list_sessions_defaults_to_project_conversations(void) {
     conversation_tracker_set_services(NULL);
 }
 
+void test_list_sessions_reports_size_and_current(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-old", "12345", "123");
+    write_conversation("sess-now", "question", "answer");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_sessions_tool_call, "{}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+    cJSON* old = find_by_string(sessions, "session_id", "sess-old");
+    cJSON* now = find_by_string(sessions, "session_id", "sess-now");
+    TEST_ASSERT_NOT_NULL(old);
+    TEST_ASSERT_NOT_NULL(now);
+    TEST_ASSERT_EQUAL_INT(8, (int)number_of(old, "content_bytes"));
+    TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(old, "with_vectors"));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(old, "current")));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(now, "current")));
+    cJSON_Delete(json);
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+void test_delete_index_removes_rows_and_spares_project_conversations(void) {
+    conversation_tracker_set_services(test_services);
+    add_text("scratch_index", "throwaway row");
+    add_text(conversation_tracker_index_name(), "kept conversation");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_delete_index_tool_call,
+                           "{\"index_name\": \"scratch_index\"}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON_Delete(json);
+    document_search_results_t* rows = document_store_search_by_time(
+        services_get_document_store(test_services), "scratch_index", 0, INT64_MAX, 10, NULL);
+    TEST_ASSERT_NULL(rows);
+
+    char args[256];
+    snprintf(args, sizeof(args), "{\"index_name\": \"%s\"}", conversation_tracker_index_name());
+    json = run_tool(execute_vector_db_delete_index_tool_call, args, &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+    rows = document_store_search_by_time(services_get_document_store(test_services),
+                                         conversation_tracker_index_name(), 0, INT64_MAX, 10, NULL);
+    TEST_ASSERT_NOT_NULL(rows);
+    TEST_ASSERT_EQUAL_UINT(1, rows->results.count);
+    document_store_free_results(rows);
+
+    conversation_tracker_set_services(NULL);
+}
+
 void test_search_by_time_and_search_text_filter_by_session(void) {
     conversation_tracker_set_services(test_services);
     write_conversation("sess-a", "deploy failed with EAGAIN", "retry the deploy");
@@ -830,6 +881,8 @@ int main(void) {
     RUN_TEST(test_vector_db_search_text_without_embeddings);
     RUN_TEST(test_list_indices_reports_kind_counts_and_current_project);
     RUN_TEST(test_list_sessions_defaults_to_project_conversations);
+    RUN_TEST(test_list_sessions_reports_size_and_current);
+    RUN_TEST(test_delete_index_removes_rows_and_spares_project_conversations);
     RUN_TEST(test_search_by_time_and_search_text_filter_by_session);
     RUN_TEST(test_get_documents_preserves_id_order_and_reports_missing);
     

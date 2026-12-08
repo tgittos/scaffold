@@ -226,20 +226,21 @@ int execute_vector_db_delete_index_tool_call(const ToolCall *tool_call, ToolResu
         return 0;
     }
     
-    vector_db_service_t* vdb_service = services_get_vector_db(g_services);
-    vector_db_t *db = vector_db_service_get_database(vdb_service);
-    vector_db_error_t err = vector_db_delete_index(db, index_name);
-
+    const char *conversation_index = conversation_tracker_index_name();
     char response[512] = {0};
-    if (err == VECTOR_DB_OK) {
-        snprintf(response, sizeof(response), 
-                "{\"success\": true, \"message\": \"Index '%s' deleted successfully\"}", 
+    if (conversation_index != NULL && strcmp(index_name, conversation_index) == 0) {
+        snprintf(response, sizeof(response),
+                "{\"success\": false, \"error\": \"Refusing to delete this project's conversation index\"}");
+        result->success = 0;
+    } else if (document_store_delete_index(services_get_document_store(g_services), index_name) == 0) {
+        snprintf(response, sizeof(response),
+                "{\"success\": true, \"message\": \"Index '%s' deleted successfully\"}",
                 index_name);
         result->success = 1;
     } else {
-        snprintf(response, sizeof(response), 
-                "{\"success\": false, \"error\": \"%s\"}", 
-                vector_db_error_string(err));
+        snprintf(response, sizeof(response),
+                "{\"success\": false, \"error\": \"%s\"}",
+                vector_db_error_string(VECTOR_DB_ERROR_INDEX_NOT_FOUND));
         result->success = 0;
     }
     
@@ -957,6 +958,7 @@ int execute_vector_db_list_sessions_tool_call(const ToolCall *tool_call, ToolRes
     cJSON_AddBoolToObject(json, "success", cJSON_True);
     cJSON_AddStringToObject(json, "index_name", index_name);
 
+    const char *current = conversation_tracker_session_id();
     for (size_t i = 0; i < count; i++) {
         cJSON *item = cJSON_CreateObject();
         if (item == NULL) continue;
@@ -964,6 +966,9 @@ int execute_vector_db_list_sessions_tool_call(const ToolCall *tool_call, ToolRes
         cJSON_AddNumberToObject(item, "first_timestamp", (double)sessions[i].first_timestamp);
         cJSON_AddNumberToObject(item, "last_timestamp", (double)sessions[i].last_timestamp);
         cJSON_AddNumberToObject(item, "message_count", (double)sessions[i].message_count);
+        cJSON_AddNumberToObject(item, "content_bytes", (double)sessions[i].content_bytes);
+        cJSON_AddNumberToObject(item, "with_vectors", (double)sessions[i].with_vectors);
+        cJSON_AddBoolToObject(item, "current", current != NULL && strcmp(current, sessions[i].session_id) == 0);
         if (sessions[i].preview != NULL) cJSON_AddStringToObject(item, "preview", sessions[i].preview);
         else cJSON_AddNullToObject(item, "preview");
         cJSON_AddItemToArray(array, item);

@@ -94,7 +94,7 @@ Use the `/memory` slash command for direct memory management:
 
 ## Sessions
 
-Each conversation message is stored with the id of the session that wrote it. The `vector_db` tool can list an index's sessions with `list_sessions` (newest first, 20 by default), each with its date range, message count and the first 200 characters of its first user message. Messages stored before session ids existed are grouped as one `legacy` session. `search_by_time` and `search_text` take a `session_id`, so a whole session can be read back; `legacy` selects the messages without one.
+Each conversation message is stored with the id of the session that wrote it. The `vector_db` tool can list an index's sessions with `list_sessions` (newest first, 20 by default), each with its date range, message count, size in bytes, how many messages have a vector, whether it is the current session, and the first 200 characters of its first user message. `delete_index` removes an index's messages and its files; it refuses this project's conversation index. Messages stored before session ids existed are grouped as one `legacy` session. `search_by_time` and `search_text` take a `session_id`, so a whole session can be read back; `legacy` selects the messages without one.
 
 ## Context enhancement
 

@@ -62,6 +62,9 @@ typedef struct {
     time_t first_timestamp;
     time_t last_timestamp;
     size_t message_count;
+    /* Bytes of stored content, and rows with a vector. */
+    size_t content_bytes;
+    size_t with_vectors;
     /* First 200 characters of the session's first user message; NULL when
      * the session has none. */
     char* preview;
@@ -137,6 +140,13 @@ int document_store_update(document_store_t* store, const char* index_name,
                          size_t embedding_dim, const char* metadata_json);
 
 int document_store_delete(document_store_t* store, const char* index_name, size_t id);
+
+/**
+ * Delete an index: its rows (and their FTS entries), its document_indexes row,
+ * its in-memory vector index and its .index/.index.meta files. A recreated
+ * index starts its ids at 0. Returns 0, or -1 when no such index exists.
+ */
+int document_store_delete_index(document_store_t* store, const char* index_name);
 
 /** Newest first, ties broken by id; limit 0 means unlimited. NULL when empty. */
 document_search_results_t* document_store_search_by_time(document_store_t* store,

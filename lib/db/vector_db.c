@@ -204,6 +204,18 @@ vector_db_error_t vector_db_create_index(vector_db_t* db, const char* index_name
     return VECTOR_DB_OK;
 }
 
+/* Saved indexes are reloaded at startup, so a deleted index must lose its files. */
+static void remove_index_files(const char* index_name) {
+    char* dir = vector_db_get_default_directory();
+    if (dir == NULL) return;
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/%s.index", dir, index_name);
+    unlink(path);
+    snprintf(path, sizeof(path), "%s/%s.index.meta", dir, index_name);
+    unlink(path);
+    free(dir);
+}
+
 vector_db_error_t vector_db_delete_index(vector_db_t* db, const char* index_name) {
     if (!db || !index_name) {
         return VECTOR_DB_ERROR_INVALID_PARAM;
@@ -229,14 +241,15 @@ vector_db_error_t vector_db_delete_index(vector_db_t* db, const char* index_name
             pthread_rwlock_unlock(&entry->lock);
             pthread_rwlock_destroy(&entry->lock);
             free(entry);
-            
+
             pthread_mutex_unlock(&db->mutex);
+            remove_index_files(index_name);
             return VECTOR_DB_OK;
         }
         prev = entry;
         entry = entry->next;
     }
-    
+
     pthread_mutex_unlock(&db->mutex);
     return VECTOR_DB_ERROR_INDEX_NOT_FOUND;
 }

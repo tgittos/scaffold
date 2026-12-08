@@ -7,7 +7,6 @@
 #include "services/services.h"
 
 extern void hnswlib_clear_all(void);
-extern void document_store_clear_index(document_store_t* store, const char* index_name);
 #include "llm/embeddings_service.h"
 #include "util/app_home.h"
 #include "../mock_embeddings.h"

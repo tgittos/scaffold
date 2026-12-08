@@ -640,6 +640,52 @@ void test_session_preview_is_200_characters_cut_on_utf8_boundary(void) {
     document_store_free_sessions(sessions, count);
 }
 
+void test_list_sessions_reports_content_bytes_and_vectors(void) {
+    const char* index_name = "conversations_sizes";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    add_message(index_name, "user", "12345", "sess-a", 100);
+    TEST_ASSERT_TRUE(add_doc(index_name, "1234567890", 1) >= 0);
+    sqlite_dal_exec(g_dal, "UPDATE documents SET session_id = 'sess-a'"
+                           " WHERE index_name = 'conversations_sizes' AND has_vector = 1;");
+
+    size_t count = 0;
+    document_session_t* sessions = document_store_list_sessions(g_store, index_name, 0, &count);
+    TEST_ASSERT_EQUAL_UINT(1, count);
+    TEST_ASSERT_EQUAL_UINT(2, sessions[0].message_count);
+    TEST_ASSERT_EQUAL_UINT(15, sessions[0].content_bytes);
+    TEST_ASSERT_EQUAL_UINT(1, sessions[0].with_vectors);
+    document_store_free_sessions(sessions, count);
+}
+
+static bool file_exists(const char* name) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", g_test_home, name);
+    return access(path, F_OK) == 0;
+}
+
+void test_delete_index_removes_rows_fts_and_files(void) {
+    const char* index_name = "doomed_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, "kept_index", DIM, 1000));
+    TEST_ASSERT_TRUE(add_doc(index_name, "zebracorn content", 0) >= 0);
+    TEST_ASSERT_TRUE(add_doc("kept_index", "zebracorn kept", 1) >= 0);
+    vector_db_t* db = vector_db_service_get_database(services_get_vector_db(g_test_services));
+    TEST_ASSERT_EQUAL_INT(VECTOR_DB_OK, vector_db_save_all(db, g_test_home));
+    TEST_ASSERT_TRUE(file_exists("doomed_index.index"));
+    TEST_ASSERT_TRUE(file_exists("doomed_index.index.meta"));
+
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete_index(g_store, index_name));
+
+    TEST_ASSERT_EQUAL_INT64(0, query_int("SELECT COUNT(*) FROM documents WHERE index_name = ?", index_name, 0));
+    TEST_ASSERT_EQUAL_INT64(0, query_int("SELECT COUNT(*) FROM document_indexes WHERE name = ?", index_name, 0));
+    TEST_ASSERT_EQUAL_INT64(1, fts_match_count("zebracorn"));
+    TEST_ASSERT_FALSE(vector_db_has_index(db, index_name));
+    TEST_ASSERT_FALSE(file_exists("doomed_index.index"));
+    TEST_ASSERT_FALSE(file_exists("doomed_index.index.meta"));
+    TEST_ASSERT_TRUE(file_exists("kept_index.index"));
+    TEST_ASSERT_EQUAL_INT(-1, document_store_delete_index(g_store, index_name));
+}
+
 static bool all_in_session(document_search_results_t* r, const char* session_id) {
     for (size_t i = 0; i < r->results.count; i++) {
         const char* sid = r->results.data[i].document->session_id;
@@ -724,6 +770,8 @@ int main(void) {
     RUN_TEST(test_index_kind_comes_from_name_prefix);
     RUN_TEST(test_list_sessions_groups_two_sessions_and_legacy_rows);
     RUN_TEST(test_session_preview_is_200_characters_cut_on_utf8_boundary);
+    RUN_TEST(test_list_sessions_reports_content_bytes_and_vectors);
+    RUN_TEST(test_delete_index_removes_rows_fts_and_files);
     RUN_TEST(test_session_filter_on_time_fts_and_hybrid_search);
 
     return UNITY_END();
