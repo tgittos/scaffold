@@ -155,13 +155,12 @@ struct Tty {
         return -1;
     }
 
-    /* The prompt is the last row and the footer sits one blank row above it. */
+    /* The status row is the last row, directly under the prompt. */
     void assert_prompt_and_footer_at_bottom() {
         const int y = last_row();
-        TEST_ASSERT_TRUE_MESSAGE(y >= 2, screen().c_str());
-        TEST_ASSERT_EQUAL_STRING_MESSAGE(">", vt.row(y).c_str(), screen().c_str());
-        TEST_ASSERT_EQUAL_STRING_MESSAGE("", vt.row(y - 1).c_str(), screen().c_str());
-        TEST_ASSERT_TRUE_MESSAGE(vt.row(y - 2).find("test-model") != std::string::npos, screen().c_str());
+        TEST_ASSERT_TRUE_MESSAGE(y >= 1, screen().c_str());
+        TEST_ASSERT_TRUE_MESSAGE(vt.row(y).find("test-model") != std::string::npos, screen().c_str());
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(">", vt.row(y - 1).c_str(), screen().c_str());
     }
 
     int count(const std::string& needle) const {
@@ -378,7 +377,7 @@ static void test_resize_mid_stream(void) {
     for (size_t i = 0; i < before.size(); i++) TEST_ASSERT_EQUAL_STRING(before[i].c_str(), t.vt.scrollback()[i].c_str());
     /* The footer is repainted at the new width: its right side ends at 60. */
     const int y = t.last_row();
-    const std::string footer = t.vt.row(y - 2);
+    const std::string footer = t.vt.row(y);
     int cells = 0;
     for (unsigned char c : footer) cells += (c & 0xC0) != 0x80;
     TEST_ASSERT_TRUE_MESSAGE(footer.find("test-model") != std::string::npos, t.screen().c_str());

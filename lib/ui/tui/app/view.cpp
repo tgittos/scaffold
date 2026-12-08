@@ -125,22 +125,25 @@ Element tool_row(const ToolRowProps& p, Hooks& h) {
                     Box({.padding_left = 1}, {Text({.wrap = TextWrap::TruncateEnd}, std::move(spans))})});
 }
 
-Element footer(const AppState& s) {
+Element activity_row(const AppState& s) {
     const std::string left = footer_left(s.status, s.busy);
+    if (left.empty()) return nullptr;
+    return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left);
+}
+
+Element status_row(const AppState& s) {
     const std::string right = footer_right(s.status);
-    if (left.empty() && right.empty()) return nullptr;
+    if (right.empty()) return nullptr;
     std::string color = "dim";
     if (s.status.context_window > 0 && s.status.prompt_tokens > 0) {
         const double pct = s.status.prompt_tokens * 100.0 / s.status.context_window;
         if (pct > 90.0) color = "error";
         else if (pct > 70.0) color = "warning";
     }
-    /* The right side shrinks first, so the row never wraps. */
     return Box({.width = Dim::pct(100)},
-               {Box({.shrink = 0}, {Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left)}), Spacer(),
-                Box({.shrink = 1, .min_width = Dim::cells(0)},
-                    {Text({.color = color, .wrap = TextWrap::TruncateStart}, right)})},
-               "footer");
+               {Spacer(), Box({.shrink = 1, .min_width = Dim::cells(0)},
+                              {Text({.color = color, .wrap = TextWrap::TruncateStart}, right)})},
+               "status");
 }
 
 }  // namespace
@@ -233,11 +236,11 @@ Element App(const AppProps& p, Hooks& h) {
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
     for (const std::string& q : s.queued)
         rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
-    /* Busy, the footer sits a row below whatever is above it; idle, its └ hangs off the answer. */
-    Element status = footer(s);
-    const int input_margin = status ? 1 : 0;
+    /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
+    Element activity = activity_row(s);
+    const int input_margin = activity ? 1 : 0;
     const bool above = last || rows.size() > transcript_rows;
-    rows.push_back(with_margin(std::move(status), s.busy && above ? 1 : 0));
+    rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
         rows.push_back(with_margin(Text({.bold = true}, s.choice->title), input_margin));
@@ -253,6 +256,7 @@ Element App(const AppProps& p, Hooks& h) {
         rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
                            {TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof})}, "prompt"));
     }
+    rows.push_back(status_row(s));
     return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));
 }
 
