@@ -212,6 +212,11 @@ Element App(const AppProps& p, Hooks& h) {
     }, "transcript"));
 
     const Unit* last = units->empty() ? nullptr : &units->back();
+    /* The first live row sits one gap below the transcript, as it will once committed. */
+    const size_t transcript_rows = rows.size();
+    auto live_margin = [&](ItemKind kind) {
+        return rows.size() == transcript_rows && last ? gap(s.transcript[last->item].kind, kind) : 0;
+    };
     for (const MarkdownStream* m : {&s.thinking, &s.answer}) {
         const std::optional<MdBlock> tail = m->tail();
         if (!tail) continue;
@@ -224,9 +229,12 @@ Element App(const AppProps& p, Hooks& h) {
         }
         rows.push_back(with_margin(render_block(*tail, nullptr, token_of(kind)), margin));
     }
-    for (const ToolActivity& t : s.tools) rows.push_back(create(tool_row, ToolRowProps{t}, t.id));
-    for (const std::string& q : s.queued) rows.push_back(Text({.dim = true}, "(queued) " + q));
-    rows.push_back(footer(s));
+    for (const ToolActivity& t : s.tools)
+        rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
+    for (const std::string& q : s.queued)
+        rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
+    /* Idle, the footer's └ hangs off the answer above it. */
+    rows.push_back(with_margin(footer(s), s.busy ? live_margin(ItemKind::Notice) : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
         rows.push_back(Text({.bold = true}, s.choice->title));
