@@ -115,6 +115,27 @@ void test_assistant_tool_message_without_flag(void) {
     cJSON_Delete(json);
 }
 
+// Prose that merely mentions "tool_calls" is ordinary content, not message JSON.
+void test_assistant_prose_mentioning_tool_calls(void) {
+    ConversationMessage message = {
+        .role = "assistant",
+        .content = "Tool calling works: finish_reason is \"tool_calls\".",
+        .has_tool_calls = 0
+    };
+
+    char buffer[1024] = {0};
+    int written = format_openai_message(buffer, sizeof(buffer), &message, 1);
+    TEST_ASSERT_TRUE(written > 0);
+
+    cJSON* json = cJSON_Parse(buffer);
+    TEST_ASSERT_NOT_NULL(json);
+    if (json) {
+        TEST_ASSERT_EQUAL_STRING("assistant", cJSON_GetObjectItem(json, "role")->valuestring);
+        TEST_ASSERT_EQUAL_STRING(message.content, cJSON_GetObjectItem(json, "content")->valuestring);
+    }
+    cJSON_Delete(json);
+}
+
 // Plain user messages are unchanged.
 void test_user_message_plain(void) {
     ConversationMessage message = {
@@ -192,6 +213,7 @@ int main(void) {
     RUN_TEST(test_tool_message_canonical_shape);
     RUN_TEST(test_assistant_tool_message_emitted_verbatim);
     RUN_TEST(test_assistant_tool_message_without_flag);
+    RUN_TEST(test_assistant_prose_mentioning_tool_calls);
     RUN_TEST(test_user_message_plain);
     RUN_TEST(test_build_messages_canonical_roundtrip);
 
