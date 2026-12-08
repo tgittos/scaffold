@@ -60,7 +60,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 
 #### `lib/session/` - Session Data Management
 - **`session_manager.c/h`** - Session data structures (SessionData with config, conversation, model info)
-- **`conversation_tracker.c/h`** - Conversation history tracking with vector DB persistence, in a per-project index, each message tagged with the session id; loads only answered turns
+- **`conversation_tracker.c/h`** - Conversation history tracking with vector DB persistence, in a per-project index, each message tagged with the session id; loads only answered turns; `conversation_tracker_current_turn_refs()` returns the stored ids of the current turn's user and latest assistant message
 - **`conversation_compactor.c/h`** - Intelligent conversation history compression
 - **`rolling_summary.c/h`** - Rolling conversation summary generation with compaction thresholds, `CONTEXT_FULL_THRESHOLD` (0.92) for context pressure detection
 - **`token_manager.c/h`** - Token counting, allocation, and context window management
@@ -118,9 +118,9 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`tool_format_openai.c`** - OpenAI Chat Completions tool format
 - **`tool_extension.c/h`** - Extension interface for external tool systems (e.g., Python)
 - **`builtin_tools.c/h`** - Registration of built-in tools
-- **`memory_tool.c/h`** - Persistent semantic memory (remember, recall_memories, forget_memory) in a per-project index plus a shared user index
+- **`memory_tool.c/h`** - Persistent semantic memory (remember, recall_memories, forget_memory) in a per-project index plus a shared user index; memories record `session_id` and `derived_from` conversation message refs, and recall flags `source_missing` or `provenance: none`
 - **`pdf_tool.c/h`** - PDF processing and vector indexing
-- **`vector_db_tool.c/h`** - Vector database dispatch tool (single `vector_db` tool with `operation` enum: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions); `search_text` `mode` is `hybrid`, `fts` or `vector`; `search_text` and `search_by_time` filter by `session_id`; `list_indices` reports kind, current project, row and vector counts and timestamp range per index
+- **`vector_db_tool.c/h`** - Vector database dispatch tool (single `vector_db` tool with `operation` enum: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, get_documents); `search_text` `mode` is `hybrid`, `fts` or `vector`; `search_text` and `search_by_time` filter by `session_id`; `list_indices` reports kind, current project, row and vector counts and timestamp range per index; `get_documents` returns rows in the order the ids were given and lists unknown ids under `missing`
 - **`subagent_tool.c/h`** - Subagent process spawning and management
 - **`subagent_process.c/h`** - Subagent process I/O and lifecycle management
 - **`messaging_tool.c/h`** - Inter-agent messaging dispatch tool (single `messaging` tool with `operation` enum: send_message, check_messages, subscribe_channel, publish_channel, check_channel_messages, get_agent_info)

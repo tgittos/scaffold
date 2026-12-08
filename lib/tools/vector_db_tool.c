@@ -27,6 +27,25 @@ vector_db_t *get_global_vector_db(void) {
     return vector_db_service_get_database(vdb_service);
 }
 
+static cJSON *document_to_json(const document_t *doc) {
+    cJSON *item = cJSON_CreateObject();
+    if (!item) return NULL;
+
+    cJSON_AddNumberToObject(item, "id", doc->id);
+    cJSON_AddStringToObject(item, "content", doc->content ? doc->content : "");
+    cJSON_AddStringToObject(item, "type", doc->type ? doc->type : "text");
+    cJSON_AddStringToObject(item, "source", doc->source ? doc->source : "unknown");
+    cJSON_AddNumberToObject(item, "timestamp", doc->timestamp);
+    if (doc->session_id) {
+        cJSON_AddStringToObject(item, "session_id", doc->session_id);
+    }
+    if (doc->metadata_json) {
+        cJSON *metadata = cJSON_Parse(doc->metadata_json);
+        if (metadata) cJSON_AddItemToObject(item, "metadata", metadata);
+    }
+    return item;
+}
+
 static char *document_results_to_json(document_search_results_t *search_results) {
     cJSON *json = cJSON_CreateObject();
     if (!json) return NULL;
@@ -40,26 +59,13 @@ static char *document_results_to_json(document_search_results_t *search_results)
             document_result_t *res = &search_results->results.data[i];
             if (!res->document) continue;
 
-            cJSON *item = cJSON_CreateObject();
+            cJSON *item = document_to_json(res->document);
             if (!item) continue;
-
-            cJSON_AddNumberToObject(item, "id", res->document->id);
-            cJSON_AddStringToObject(item, "content", res->document->content ? res->document->content : "");
-            cJSON_AddStringToObject(item, "type", res->document->type ? res->document->type : "text");
-            cJSON_AddStringToObject(item, "source", res->document->source ? res->document->source : "unknown");
-            cJSON_AddNumberToObject(item, "timestamp", res->document->timestamp);
-            if (res->document->session_id) {
-                cJSON_AddStringToObject(item, "session_id", res->document->session_id);
-            }
             if (res->distance > 0) {
                 cJSON_AddNumberToObject(item, "distance", res->distance);
             }
             if (res->score != 0) {
                 cJSON_AddNumberToObject(item, "score", res->score);
-            }
-            if (res->document->metadata_json) {
-                cJSON *metadata = cJSON_Parse(res->document->metadata_json);
-                if (metadata) cJSON_AddItemToObject(item, "metadata", metadata);
             }
             cJSON_AddItemToArray(results_array, item);
         }
@@ -75,13 +81,13 @@ static const char *VECTOR_DB_OPERATIONS[] = {
     "create_index", "delete_index", "list_indices",
     "add_vector", "update_vector", "delete_vector", "get_vector",
     "search", "add_text", "add_chunked_text", "add_pdf_document",
-    "search_text", "search_by_time", "list_sessions", NULL
+    "search_text", "search_by_time", "list_sessions", "get_documents", NULL
 };
 
 static const char *SEARCH_TEXT_MODES[] = {"hybrid", "fts", "vector", NULL};
 
 static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
-    {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions", VECTOR_DB_OPERATIONS, 1},
+    {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, get_documents", VECTOR_DB_OPERATIONS, 1},
     {"index_name", "string", "Name of the index (list_sessions default: this project's conversation index)", NULL, 0},
     {"dimension", "number", "Dimension of vectors (create_index)", NULL, 0},
     {"max_elements", "number", "Maximum number of elements (create_index, default: 10000)", NULL, 0},
@@ -90,6 +96,7 @@ static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
     {"metric", "string", "Distance metric: 'l2', 'cosine', or 'ip' (create_index, default: 'l2')", NULL, 0},
     {"vector", "array", "Vector data as array of numbers (add_vector, update_vector)", NULL, 0},
     {"metadata", "object", "Metadata to store (add_vector, add_text, add_chunked_text)", NULL, 0},
+    {"ids", "array", "Document ids as integers (get_documents)", NULL, 0},
     {"label", "number", "Label/ID of the vector (update_vector, delete_vector, get_vector)", NULL, 0},
     {"query_vector", "array", "Query vector data (search)", NULL, 0},
     {"k", "number", "Number of results to return (search, search_text)", NULL, 0},
@@ -107,7 +114,7 @@ static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
 
 /* Tool definitions table */
 static const ToolDef VECTOR_DB_TOOLS[] = {
-    {"vector_db", "Vector database operations: create/delete indices, add/update/delete/get vectors, search by vector/text/time, add text/chunked text/PDF documents. Use the 'operation' parameter to select the action.",
+    {"vector_db", "Vector database operations: create/delete indices, add/update/delete/get vectors, search by vector/text/time, fetch documents by id, add text/chunked text/PDF documents. Use the 'operation' parameter to select the action.",
      VECTOR_DB_DISPATCH_PARAMS, sizeof(VECTOR_DB_DISPATCH_PARAMS) / sizeof(VECTOR_DB_DISPATCH_PARAMS[0]), execute_vector_db_dispatch},
 };
 
@@ -128,6 +135,7 @@ static const OperationDispatchEntry VECTOR_DB_DISPATCH[] = {
     {"search_text",     execute_vector_db_search_text_tool_call},
     {"search_by_time",  execute_vector_db_search_by_time_tool_call},
     {"list_sessions",   execute_vector_db_list_sessions_tool_call},
+    {"get_documents",   execute_vector_db_get_documents_tool_call},
 };
 
 int execute_vector_db_dispatch(const ToolCall *tool_call, ToolResult *result) {
@@ -962,6 +970,68 @@ int execute_vector_db_list_sessions_tool_call(const ToolCall *tool_call, ToolRes
     }
     document_store_free_sessions(sessions, count);
     free(requested);
+
+    result->result = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    result->success = result->result != NULL;
+    return 0;
+}
+
+
+/* cJSON numbers are doubles, so only ids that round-trip exactly are accepted. */
+static bool parse_document_id(const cJSON *item, size_t *out) {
+    if (!cJSON_IsNumber(item) || item->valuedouble < 0) return false;
+    size_t id = (size_t)item->valuedouble;
+    if ((double)id != item->valuedouble) return false;
+    *out = id;
+    return true;
+}
+
+int execute_vector_db_get_documents_tool_call(const ToolCall *tool_call, ToolResult *result) {
+    if (tool_call == NULL || result == NULL) return -1;
+
+    result->tool_call_id = safe_strdup(tool_call->id);
+    if (result->tool_call_id == NULL) return -1;
+    result->success = 0;
+
+    cJSON *args = cJSON_Parse(tool_call->arguments);
+    const char *index_name = cJSON_GetStringValue(cJSON_GetObjectItem(args, "index_name"));
+    const cJSON *ids = cJSON_GetObjectItem(args, "ids");
+    const cJSON *item = NULL;
+    bool ids_valid = cJSON_IsArray(ids);
+    cJSON_ArrayForEach(item, ids) {
+        size_t id = 0;
+        if (!parse_document_id(item, &id)) ids_valid = false;
+    }
+    if (index_name == NULL || !ids_valid) {
+        result->result = safe_strdup("{\"success\": false, \"error\": \"get_documents needs index_name and ids, an array of non-negative integer ids\"}");
+        cJSON_Delete(args);
+        return 0;
+    }
+
+    cJSON *json = cJSON_CreateObject();
+    cJSON *documents = cJSON_AddArrayToObject(json, "documents");
+    cJSON *missing = cJSON_AddArrayToObject(json, "missing");
+    if (json == NULL || documents == NULL || missing == NULL) {
+        cJSON_Delete(json);
+        cJSON_Delete(args);
+        result->result = safe_strdup("{\"success\": false, \"error\": \"Memory allocation failed\"}");
+        return 0;
+    }
+    cJSON_AddBoolToObject(json, "success", cJSON_True);
+    cJSON_AddStringToObject(json, "index_name", index_name);
+
+    document_store_t *store = services_get_document_store(g_services);
+    cJSON_ArrayForEach(item, ids) {
+        size_t id = 0;
+        parse_document_id(item, &id);
+        document_t *doc = document_store_get(store, index_name, id);
+        cJSON *target = doc != NULL ? documents : missing;
+        cJSON *entry = doc != NULL ? document_to_json(doc) : cJSON_CreateNumber((double)id);
+        document_store_free_document(doc);
+        if (entry != NULL) cJSON_AddItemToArray(target, entry);
+    }
+    cJSON_Delete(args);
 
     result->result = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);

@@ -41,6 +41,9 @@ Parameters:
 - `source` (optional) -- Origin: `conversation`, `web`, `file`
 - `importance` (optional) -- Level: `low`, `normal`, `high`, `critical`
 - `scope` (optional, default `project`) -- `project` or `user`
+- `source_message_ids` (optional) -- Ids of earlier messages in this project's conversation index that the memory comes from. An id that is not in the index fails the call and nothing is stored.
+
+Every memory records where it came from. Its metadata gets the `session_id` and `derived_from`, a list of `{"index": <conversation index>, "id": <message id>}`: the user message that opened the current turn, the latest assistant reply in that turn, then any `source_message_ids`.
 
 ### `recall_memories`
 
@@ -55,6 +58,8 @@ Parameters:
 - `k` (optional, default 5) -- Number of results to return
 
 Searches the project and user scopes together and returns memories ranked by fused score (higher is better), each with its `scope` and metadata.
+
+A memory whose source messages were deleted carries `"source_missing": true`. A memory stored before sources were recorded carries `"provenance": "none"` and cannot be checked. To check a memory, fetch its sources with `vector_db` `get_documents` (`index_name` and `ids` from `derived_from`), which returns `{"documents": [...], "missing": [ids]}` with documents in the order the ids were given. Memories never expire on their own: if the source no longer supports a memory, delete it with `forget_memory`.
 
 ### `forget_memory`
 
