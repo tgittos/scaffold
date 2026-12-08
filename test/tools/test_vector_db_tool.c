@@ -778,6 +778,38 @@ void test_search_by_time_and_search_text_filter_by_session(void) {
     conversation_tracker_set_services(NULL);
 }
 
+void test_get_documents_preserves_id_order_and_reports_missing(void) {
+    add_text("ordered", "first row");
+    add_text("ordered", "second row");
+    add_text("ordered", "third row");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_get_documents_tool_call,
+        "{\"index_name\": \"ordered\", \"ids\": [2, 999, 0]}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+
+    cJSON* docs = cJSON_GetObjectItem(json, "documents");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(docs));
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(cJSON_GetArrayItem(docs, 0), "id"));
+    TEST_ASSERT_EQUAL_STRING("third row",
+        cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(docs, 0), "content")));
+    TEST_ASSERT_EQUAL_INT(0, (int)number_of(cJSON_GetArrayItem(docs, 1), "id"));
+
+    cJSON* missing = cJSON_GetObjectItem(json, "missing");
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(missing));
+    TEST_ASSERT_EQUAL_INT(999, (int)cJSON_GetArrayItem(missing, 0)->valuedouble);
+    cJSON_Delete(json);
+
+    json = run_tool(execute_vector_db_get_documents_tool_call,
+        "{\"index_name\": \"ordered\", \"ids\": [\"x\"]}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+
+    json = run_tool(execute_vector_db_get_documents_tool_call, "{\"index_name\": \"ordered\"}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -799,6 +831,7 @@ int main(void) {
     RUN_TEST(test_list_indices_reports_kind_counts_and_current_project);
     RUN_TEST(test_list_sessions_defaults_to_project_conversations);
     RUN_TEST(test_search_by_time_and_search_text_filter_by_session);
+    RUN_TEST(test_get_documents_preserves_id_order_and_reports_missing);
     
     return UNITY_END();
 }

@@ -1,6 +1,7 @@
 #ifndef CONVERSATION_TRACKER_H
 #define CONVERSATION_TRACKER_H
 
+#include <stdint.h>
 #include <time.h>
 #include "../util/darray.h"
 
@@ -25,6 +26,19 @@ const char* conversation_tracker_index_name(void);
 /* Session id recorded on every conversation message written after this call;
  * NULL clears it. */
 void conversation_tracker_set_session_id(const char* session_id);
+
+/* NULL when no session id is set. */
+const char* conversation_tracker_session_id(void);
+
+/* Ids in conversation_tracker_index_name(); -1 when absent. */
+typedef struct {
+    int64_t user_message_id;
+    int64_t assistant_message_id;
+} ConversationTurnRefs;
+
+/* The stored user message that opened the current turn and the most recent
+ * assistant message stored since. */
+ConversationTurnRefs conversation_tracker_current_turn_refs(void);
 
 int load_conversation_history(ConversationHistory *history);
 int append_conversation_message(ConversationHistory *history, const char *role, const char *content);

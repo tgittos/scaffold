@@ -17,9 +17,11 @@
 static Services* g_services = NULL;
 static char g_conversation_index[PROJECT_SCOPE_NAME_MAX] = CONVERSATION_INDEX_UNSCOPED;
 static char* g_session_id = NULL;
+static ConversationTurnRefs g_turn_refs = {-1, -1};
 
 void conversation_tracker_set_services(Services* services) {
     g_services = services;
+    g_turn_refs = (ConversationTurnRefs){-1, -1};
     if (project_scope_index_name("conversations", g_conversation_index,
                                  sizeof(g_conversation_index)) != 0) {
         snprintf(g_conversation_index, sizeof(g_conversation_index), "%s",
@@ -34,6 +36,14 @@ const char* conversation_tracker_index_name(void) {
 void conversation_tracker_set_session_id(const char* session_id) {
     free(g_session_id);
     g_session_id = session_id != NULL ? strdup(session_id) : NULL;
+}
+
+const char* conversation_tracker_session_id(void) {
+    return g_session_id;
+}
+
+ConversationTurnRefs conversation_tracker_current_turn_refs(void) {
+    return g_turn_refs;
 }
 
 #define CONVERSATION_INDEX g_conversation_index
@@ -350,6 +360,10 @@ static int add_message_to_history(ConversationHistory *history, const char *role
         return -1;
     }
 
+    if (strcmp(role, "user") == 0) {
+        g_turn_refs = (ConversationTurnRefs){-1, -1};
+    }
+
     // Store in vector database only for user and assistant messages
     // Tool messages are ephemeral context and not worth the embedding cost
     if (strcmp(role, "tool") != 0) {
@@ -404,9 +418,14 @@ static int add_message_to_history(ConversationHistory *history, const char *role
                 cJSON_Delete(metadata);
 
                 if (metadata_json) {
-                    if (vector_db_service_add_text(g_services, CONVERSATION_INDEX, content_to_store,
-                                                   "conversation", role, metadata_json, g_session_id) < 0) {
+                    int64_t id = vector_db_service_add_text(g_services, CONVERSATION_INDEX, content_to_store,
+                                                            "conversation", role, metadata_json, g_session_id);
+                    if (id < 0) {
                         LOG_WARN("Failed to add conversation message to document store");
+                    } else if (strcmp(role, "user") == 0) {
+                        g_turn_refs.user_message_id = id;
+                    } else if (strcmp(role, "assistant") == 0) {
+                        g_turn_refs.assistant_message_id = id;
                     }
                     free(metadata_json);
                 }
