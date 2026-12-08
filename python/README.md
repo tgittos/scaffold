@@ -16,6 +16,7 @@ This build shares dependencies with the main ralph project to avoid rebuilding:
 | Dependency | Version | Path |
 |------------|---------|------|
 | zlib | 1.3.1 | `../deps/zlib-1.3.1/` |
+| SQLite | 3450000 | `../deps/sqlite-autoconf-3450000/` (static `_sqlite3` module; link `libsqlite3.a` after `libpython3.12.a`) |
 
 If these dependencies exist (built by main `make`), they will be used automatically.
 
