@@ -238,8 +238,8 @@ Element App(const AppProps& p, Hooks& h) {
         rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
     /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
     Element activity = activity_row(s);
-    const int input_margin = activity ? 1 : 0;
     const bool above = last || rows.size() > transcript_rows;
+    const int input_margin = activity || above ? 1 : 0;
     rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
