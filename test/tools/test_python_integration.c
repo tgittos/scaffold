@@ -73,6 +73,23 @@ void test_python_execute_basic_code(void) {
     cleanup_python_result(&result);
 }
 
+void test_python_sqlite3_module(void) {
+    PythonExecutionParams params = {0};
+    params.code = strdup("import sqlite3\n"
+                         "db = sqlite3.connect(':memory:')\n"
+                         "print('rows', db.execute('select 6 * 7').fetchone()[0])");
+    params.timeout_seconds = PYTHON_DEFAULT_TIMEOUT;
+
+    PythonExecutionResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_code(&params, &result));
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_NOT_NULL(result.stdout_output);
+    TEST_ASSERT_NOT_NULL(strstr(result.stdout_output, "rows 42"));
+
+    cleanup_python_params(&params);
+    cleanup_python_result(&result);
+}
+
 // Test state persistence across calls
 void test_python_state_persists(void) {
     // First call: define a variable
@@ -1629,6 +1646,7 @@ int main(void) {
     RUN_TEST(test_python_interpreter_init_succeeds);
     RUN_TEST(test_python_tool_through_registry);
     RUN_TEST(test_python_execute_basic_code);
+    RUN_TEST(test_python_sqlite3_module);
     RUN_TEST(test_python_state_persists);
     RUN_TEST(test_python_function_persists);
     RUN_TEST(test_python_exception_handling);

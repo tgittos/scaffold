@@ -136,7 +136,7 @@ $(OSSP_UUID_LIB): | $(DEPDIR)
 	$(MAKE) CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)"
 
 # Python (delegated to python/Makefile)
-$(PYTHON_LIB): $(ZLIB_LIB)
+$(PYTHON_LIB): $(ZLIB_LIB) $(SQLITE_LIB)
 	@echo "Building Python..."
 	$(MAKE) -C python
 	@test -f $(PYTHON_LIB) || (echo "Error: Python build did not produce $(PYTHON_LIB)" && exit 1)

@@ -7,6 +7,7 @@
 # Dependency versions - must match main Makefile
 PYTHON_VERSION := 3.12.3
 ZLIB_VERSION := 1.3.1
+SQLITE_VERSION := 3450000
 
 # Paths
 RALPH_ROOT := $(shell pwd)/..
@@ -15,12 +16,18 @@ BUILD_OUTPUT := $(RALPH_ROOT)/build
 
 # Shared dependencies
 ZLIB_LIB := $(DEPS_DIR)/zlib-$(ZLIB_VERSION)/libz.a
+SQLITE_LIB := $(DEPS_DIR)/sqlite-autoconf-$(SQLITE_VERSION)/.libs/libsqlite3.a
 
 all: python.com
 
 # Build Python - depends on zlib from main project
-python.com: build.py Setup.local $(ZLIB_LIB)
+python.com: build.py Setup.local $(ZLIB_LIB) $(SQLITE_LIB)
 	uv run python build.py
+
+# Build SQLite if not already built by main Makefile
+$(SQLITE_LIB):
+	@echo "Building SQLite dependency from main project..."
+	$(MAKE) -C $(RALPH_ROOT) $(SQLITE_LIB)
 
 # Build zlib if not already built by main Makefile
 $(ZLIB_LIB):
