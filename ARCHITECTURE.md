@@ -978,6 +978,7 @@ graph TB
     MemoryCommands --> MemEdit[/memory edit<br/>Edit metadata]
     MemoryCommands --> MemIndices[/memory indices<br/>List indices]
     MemoryCommands --> MemStats[/memory stats<br/>Index statistics]
+    MemoryCommands --> MemSessions[/memory sessions<br/>List, delete, prune sessions]
 
     MemList --> MetadataStore[Metadata Store]
     MemSearch --> MetadataStore
@@ -1008,6 +1009,7 @@ graph TB
 | `/memory edit` | `<chunk_id> <field> <value>` | Edit chunk metadata |
 | `/memory indices` | - | List all available indices with stats |
 | `/memory stats` | `[index_name]` | Show statistics for index |
+| `/memory sessions` | `[delete <id> [--confirm] \| prune <days> [--include-legacy] [--confirm]]` | List, delete or prune the project's conversation sessions through the `vector_db` session operations |
 | `/tasks` | `[subcommand]` | List/show tasks (`list`, `ready`, `show <id>`) |
 | `/agents` | `[subcommand]` | List subagents and supervisors (`show <id>`) |
 | `/model` | `[model_name]` | Switch AI models |
