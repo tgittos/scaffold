@@ -102,18 +102,10 @@ int execute_remember_tool_call(const ToolCall *tool_call, ToolResult *result) {
         goto cleanup;
     }
 
-    embeddings_service_t* embeddings = services_get_embeddings(g_services);
-    if (!embeddings_service_is_configured(embeddings)) {
-        tool_result_builder_set_error(builder, "Embeddings service not configured. Set embedding_api_url and embedding_model in config, or OPENAI_API_KEY for OpenAI");
-        ToolResult* temp_result = tool_result_builder_finalize(builder);
-        if (temp_result) {
-            *result = *temp_result;
-            free(temp_result);
-        }
-        goto cleanup;
-    }
-
-    if (ensure_memory_index(g_services, index_name) != 0) {
+    /* Without embeddings no vector index is created: one created at the
+     * fallback dimension would reject every vector from the real model. */
+    if (embeddings_service_is_configured(services_get_embeddings(g_services)) &&
+        ensure_memory_index(g_services, index_name) != 0) {
         tool_result_builder_set_error(builder, "Failed to initialize memory index");
         ToolResult* temp_result = tool_result_builder_finalize(builder);
         if (temp_result) {
@@ -134,16 +126,19 @@ int execute_remember_tool_call(const ToolCall *tool_call, ToolResult *result) {
         goto cleanup;
     }
 
-    int add_result = vector_db_service_add_text(g_services, index_name,
-                                                 content, "memory", "memory_tool", metadata);
+    int64_t memory_id = vector_db_service_add_text(g_services, index_name,
+                                                   content, "memory", "memory_tool", metadata);
 
-    if (add_result == 0) {
-        vector_db_service_t* vdb_svc = services_get_vector_db(g_services);
-        size_t memory_id = vector_db_get_index_size(vector_db_service_get_database(vdb_svc), index_name) - 1;
+    if (memory_id >= 0) {
+        document_t* stored = document_store_get(services_get_document_store(g_services),
+                                                index_name, (size_t)memory_id);
+        bool has_vector = stored != NULL && stored->embedding != NULL;
+        document_store_free_document(stored);
 
         tool_result_builder_set_success(builder,
-            "{\"success\": true, \"memory_id\": %zu, \"scope\": \"%s\", \"message\": \"Memory stored successfully\", \"metadata\": %s}",
-            memory_id, index_name == g_project_index ? "project" : "user", metadata);
+            "{\"success\": true, \"memory_id\": %lld, \"scope\": \"%s\", \"vector\": %s, \"message\": \"Memory stored successfully\", \"metadata\": %s}",
+            (long long)memory_id, index_name == g_project_index ? "project" : "user",
+            has_vector ? "true" : "false", metadata);
     } else {
         tool_result_builder_set_error(builder, "Failed to store memory");
     }
@@ -264,10 +259,10 @@ typedef struct {
     const char* scope;
 } ScopedResult;
 
-static int compare_by_distance(const void* a, const void* b) {
-    float da = ((const ScopedResult*)a)->res->distance;
-    float db = ((const ScopedResult*)b)->res->distance;
-    return (da > db) - (da < db);
+static int compare_by_score_desc(const void* a, const void* b) {
+    float sa = ((const ScopedResult*)a)->res->score;
+    float sb = ((const ScopedResult*)b)->res->score;
+    return (sa < sb) - (sa > sb);
 }
 
 static void add_memory_json(cJSON* list, const ScopedResult* item) {
@@ -277,7 +272,7 @@ static void add_memory_json(cJSON* list, const ScopedResult* item) {
 
     cJSON_AddNumberToObject(entry, "memory_id", (double)doc->id);
     cJSON_AddStringToObject(entry, "scope", item->scope);
-    cJSON_AddNumberToObject(entry, "score", 1.0 - item->res->distance);
+    cJSON_AddNumberToObject(entry, "score", item->res->score);
     if (doc->content != NULL) cJSON_AddStringToObject(entry, "content", doc->content);
     if (doc->type != NULL) cJSON_AddStringToObject(entry, "type", doc->type);
     if (doc->metadata_json != NULL) {
@@ -287,8 +282,8 @@ static void add_memory_json(cJSON* list, const ScopedResult* item) {
     cJSON_AddItemToArray(list, entry);
 }
 
-/* Searches the project and user indices and returns the k closest matches
- * across both as a JSON object string, or NULL on allocation failure. */
+/* Searches the project and user indices and returns the k best-ranked
+ * matches across both as a JSON object string, or NULL on allocation failure. */
 static char* recall_from_both_scopes(const char* query, size_t k) {
     static const char* const scopes[2] = {"project", "user"};
     document_search_results_t* found[2] = {NULL, NULL};
@@ -297,7 +292,7 @@ static char* recall_from_both_scopes(const char* query, size_t k) {
     for (int i = 0; i < 2; i++) {
         const char* index_name = index_for_scope(scopes[i]);
         if (index_name == NULL) continue;
-        found[i] = vector_db_service_search_text(g_services, index_name, query, k);
+        found[i] = vector_db_service_search_text(g_services, index_name, query, k, SEARCH_MODE_HYBRID);
         if (found[i] != NULL) total += found[i]->results.count;
     }
 
@@ -313,7 +308,7 @@ static char* recall_from_both_scopes(const char* query, size_t k) {
                 n++;
             }
         }
-        qsort(merged, n, sizeof(*merged), compare_by_distance);
+        qsort(merged, n, sizeof(*merged), compare_by_score_desc);
     }
 
     char* json = NULL;
@@ -353,18 +348,6 @@ int execute_recall_memories_tool_call(const ToolCall *tool_call, ToolResult *res
             *result = *temp_result;
             free(temp_result);
         }
-        return 0;
-    }
-
-    embeddings_service_t* embeddings = services_get_embeddings(g_services);
-    if (!embeddings_service_is_configured(embeddings)) {
-        tool_result_builder_set_error(builder, "Embeddings service not configured. Set embedding_api_url and embedding_model in config, or OPENAI_API_KEY for OpenAI");
-        ToolResult* temp_result = tool_result_builder_finalize(builder);
-        if (temp_result) {
-            *result = *temp_result;
-            free(temp_result);
-        }
-        free(query);
         return 0;
     }
 
@@ -495,7 +478,7 @@ int register_memory_tools(ToolRegistry *registry) {
     }
 
     result = register_tool(registry, "recall_memories",
-                          "Search long-term memory using semantic similarity. "
+                          "Search long-term memory by keywords and semantic similarity. "
                           "Searches both the current project's memories and user-wide memories; each result reports its scope. "
                           "Use at session start to recall user preferences or context from prior conversations.",
                           recall_parameters, 2, execute_recall_memories_tool_call);

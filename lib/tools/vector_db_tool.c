@@ -49,6 +49,9 @@ static char *document_results_to_json(document_search_results_t *search_results)
             if (res->distance > 0) {
                 cJSON_AddNumberToObject(item, "distance", res->distance);
             }
+            if (res->score != 0) {
+                cJSON_AddNumberToObject(item, "score", res->score);
+            }
             if (res->document->metadata_json) {
                 cJSON *metadata = cJSON_Parse(res->document->metadata_json);
                 if (metadata) cJSON_AddItemToObject(item, "metadata", metadata);
@@ -70,6 +73,8 @@ static const char *VECTOR_DB_OPERATIONS[] = {
     "search_text", "search_by_time", NULL
 };
 
+static const char *SEARCH_TEXT_MODES[] = {"hybrid", "fts", "vector", NULL};
+
 static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
     {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time", VECTOR_DB_OPERATIONS, 1},
     {"index_name", "string", "Name of the index", NULL, 0},
@@ -85,6 +90,7 @@ static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
     {"k", "number", "Number of results to return (search, search_text)", NULL, 0},
     {"text", "string", "Text content (add_text, add_chunked_text)", NULL, 0},
     {"query", "string", "Query text (search_text)", NULL, 0},
+    {"mode", "string", "Search mode (search_text): 'hybrid' (default) fuses keyword and semantic ranking, 'fts' is keyword-only, 'vector' is semantic-only and needs embeddings", SEARCH_TEXT_MODES, 0},
     {"pdf_path", "string", "Path to PDF file (add_pdf_document)", NULL, 0},
     {"max_chunk_size", "number", "Maximum chunk size (add_chunked_text, add_pdf_document)", NULL, 0},
     {"overlap_size", "number", "Overlap between chunks (add_chunked_text, add_pdf_document)", NULL, 0},
@@ -570,15 +576,13 @@ int execute_vector_db_add_text_tool_call(const ToolCall *tool_call, ToolResult *
         return 0;
     }
     
-    int add_result = vector_db_service_add_text(g_services, index_name, text, "text", "api", metadata);
+    int64_t id = vector_db_service_add_text(g_services, index_name, text, "text", "api", metadata);
 
     char response[1024] = {0};
-    if (add_result == 0) {
-        vector_db_service_t* vdb_svc = services_get_vector_db(g_services);
-        size_t doc_count = vector_db_get_index_size(vector_db_service_get_database(vdb_svc), index_name);
+    if (id >= 0) {
         snprintf(response, sizeof(response), 
-                "{\"success\": true, \"id\": %zu, \"message\": \"Text embedded and stored successfully\", \"text_preview\": \"%.50s...\"}", 
-                doc_count - 1, text);
+                "{\"success\": true, \"id\": %lld, \"message\": \"Text embedded and stored successfully\", \"text_preview\": \"%.50s...\"}", 
+                (long long)id, text);
         result->success = 1;
     } else {
         snprintf(response, sizeof(response), 
@@ -651,11 +655,11 @@ int execute_vector_db_add_chunked_text_tool_call(const ToolCall *tool_call, Tool
     size_t failed_chunks = 0;
 
     for (size_t i = 0; i < chunks->chunks.count; i++) {
-        int add_result = vector_db_service_add_text(g_services, index_name,
+        int64_t add_result = vector_db_service_add_text(g_services, index_name,
                                                     chunks->chunks.data[i].text,
                                                     "chunk", "api", metadata);
 
-        if (add_result == 0) {
+        if (add_result >= 0) {
             successful_chunks++;
         } else {
             failed_chunks++;
@@ -766,11 +770,11 @@ int execute_vector_db_add_pdf_document_tool_call(const ToolCall *tool_call, Tool
                 "{\"source\": \"pdf\", \"file\": \"%s\", \"page_count\": %d}",
                 pdf_path, pdf_result->page_count);
 
-        int add_result = vector_db_service_add_text(g_services, index_name,
+        int64_t add_result = vector_db_service_add_text(g_services, index_name,
                                                     chunks->chunks.data[i].text,
                                                     "pdf_chunk", "pdf", metadata_json);
 
-        if (add_result == 0) {
+        if (add_result >= 0) {
             successful_chunks++;
         } else {
             failed_chunks++;
@@ -800,6 +804,14 @@ int execute_vector_db_add_pdf_document_tool_call(const ToolCall *tool_call, Tool
     return 0;
 }
 
+static int parse_search_mode(const char *mode, search_mode_t *out) {
+    if (mode == NULL || strcmp(mode, "hybrid") == 0) *out = SEARCH_MODE_HYBRID;
+    else if (strcmp(mode, "fts") == 0) *out = SEARCH_MODE_FTS;
+    else if (strcmp(mode, "vector") == 0) *out = SEARCH_MODE_VECTOR;
+    else return -1;
+    return 0;
+}
+
 int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResult *result) {
     if (tool_call == NULL || result == NULL) return -1;
     
@@ -808,17 +820,31 @@ int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResul
     
     char *index_name = extract_string_param(tool_call->arguments, "index_name");
     char *query_text = extract_string_param(tool_call->arguments, "query");
+    char *mode_name = extract_string_param(tool_call->arguments, "mode");
     double k = extract_number_param(tool_call->arguments, "k", 5);
-    
+    search_mode_t mode = SEARCH_MODE_HYBRID;
+    const char *error = NULL;
+
     if (index_name == NULL || query_text == NULL) {
-        result->result = safe_strdup("{\"success\": false, \"error\": \"Missing required parameters\"}");
+        error = "{\"success\": false, \"error\": \"Missing required parameters\"}";
+    } else if (parse_search_mode(mode_name, &mode) != 0) {
+        error = "{\"success\": false, \"error\": \"Invalid mode: use 'hybrid', 'fts' or 'vector'\"}";
+    } else if (mode == SEARCH_MODE_VECTOR &&
+               !embeddings_service_is_configured(services_get_embeddings(g_services))) {
+        error = "{\"success\": false, \"error\": \"Embeddings service not configured: mode 'vector' is unavailable; use 'hybrid' or 'fts'\"}";
+    }
+
+    if (error != NULL) {
+        result->result = safe_strdup(error);
         result->success = 0;
         free(index_name);
         free(query_text);
+        free(mode_name);
         return 0;
     }
     
-    document_search_results_t *search_results = vector_db_service_search_text(g_services, index_name, query_text, (size_t)k);
+    document_search_results_t *search_results =
+        vector_db_service_search_text(g_services, index_name, query_text, (size_t)k, mode);
     
     if (search_results != NULL) {
         result->result = document_results_to_json(search_results);
@@ -834,6 +860,7 @@ int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResul
 
     free(index_name);
     free(query_text);
+    free(mode_name);
     return 0;
 }
 

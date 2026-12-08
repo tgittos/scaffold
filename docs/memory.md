@@ -1,17 +1,15 @@
 # Memory System
 
-Scaffold has a persistent long-term memory powered by a vector database. It can store, search, and retrieve information across sessions using semantic similarity.
+Scaffold has a persistent long-term memory backed by SQLite full-text search and a vector database. It can store, search, and retrieve information across sessions by keywords and semantic similarity.
 
 ## How it works
 
 When scaffold remembers something, it:
 
-1. Generates a vector embedding of the content (via OpenAI's embedding API or a local embedding service)
-2. Stores the embedding in an HNSWLIB vector index for fast similarity search
-3. Stores the content and metadata as JSON files
-4. Persists everything to `~/.local/scaffold/`
+1. Stores the content and metadata in `~/.local/scaffold/scaffold.db`, where an FTS5 index makes it keyword-searchable
+2. When embeddings are configured, generates a vector embedding of the content (via OpenAI's embedding API or a local embedding service) and adds it to an HNSWLIB vector index
 
-When scaffold needs to recall information, it embeds the query and finds the most semantically similar memories.
+When scaffold needs to recall information, it runs a hybrid search: a keyword search ranked by BM25 and, when embeddings are configured, a semantic search over the embeddings. The two rankings are merged with reciprocal rank fusion, so a memory that matches both ways ranks first. Exact tokens such as identifiers and error codes (`vector_db_get_vector`, `EAGAIN`) match through the keyword search. Without embeddings, memory still works: `remember` stores the text without a vector and recall uses the keyword search alone.
 
 ## Scopes
 
@@ -31,7 +29,7 @@ The LLM has three memory tools available:
 
 ### `remember`
 
-Stores information in long-term memory.
+Stores information in long-term memory. The result includes the `memory_id` and `"vector": true|false`, which says whether an embedding was stored.
 
 ```
 "Remember that this project uses PostgreSQL 15 and all queries should use parameterized statements."
@@ -46,7 +44,7 @@ Parameters:
 
 ### `recall_memories`
 
-Searches for relevant memories using semantic similarity.
+Searches for relevant memories by keywords and semantic similarity.
 
 ```
 "What database does this project use?"
@@ -56,7 +54,7 @@ Parameters:
 - `query` (required) -- What to search for
 - `k` (optional, default 5) -- Number of results to return
 
-Searches the project and user scopes together and returns memories ranked by similarity score (0-1), each with its `scope` and metadata.
+Searches the project and user scopes together and returns memories ranked by fused score (higher is better), each with its `scope` and metadata.
 
 ### `forget_memory`
 
@@ -110,7 +108,7 @@ This means scaffold remembers things across sessions without you needing to repe
 
 Documents written by earlier versions as `documents/{index}/doc_{id}.json` files are imported into `scaffold.db` on startup, keeping their ids and timestamps. The JSON files are deleted once their index has imported completely; if any file cannot be read, that index's files are all kept and the import is retried on the next start.
 
-Documents are stored even when no embedding can be computed (embeddings disabled, a failed embedding call, or a dimension that no longer matches the index). Such rows are kept without a vector and remain visible to time-ordered reads such as the conversation history.
+Documents are stored even when no embedding can be computed (embeddings disabled, a failed embedding call, or a dimension that no longer matches the index). Such rows are kept without a vector and remain visible to keyword search and to time-ordered reads such as the conversation history.
 
 ## Embedding providers
 
