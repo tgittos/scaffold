@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <sqlite3.h>
 #include "../test_fs_utils.h"
 
 extern void hnswlib_clear_all(void);
@@ -762,6 +763,92 @@ void test_list_sessions_reports_size_and_current(void) {
     conversation_tracker_set_services(NULL);
 }
 
+/* Moves a session's rows `days` into the past through a second connection to scaffold.db. */
+static void age_session(const char* session_id, int days) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/scaffold.db", g_test_home);
+    sqlite3* db = NULL;
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_open(path, &db));
+    char sql[256];
+    snprintf(sql, sizeof(sql),
+             "UPDATE documents SET timestamp = timestamp - %d WHERE COALESCE(session_id, 'legacy') = '%s';",
+             days * 86400, session_id);
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(db, sql, NULL, NULL, NULL));
+    sqlite3_close(db);
+}
+
+static int session_count(void) {
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_sessions_tool_call, "{\"limit\": 0}", &success);
+    int n = cJSON_GetArraySize(cJSON_GetObjectItem(json, "sessions"));
+    cJSON_Delete(json);
+    return n;
+}
+
+void test_delete_session_gates_current_session(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-old", "old question", "old answer");
+    write_conversation("sess-now", "question", "answer");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_delete_session_tool_call, "{\"session_id\": \"sess-now\"}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(2, session_count());
+
+    json = run_tool(execute_vector_db_delete_session_tool_call, "{\"session_id\": \"sess-old\"}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(json, "deleted"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(1, session_count());
+
+    json = run_tool(execute_vector_db_delete_session_tool_call,
+                    "{\"session_id\": \"sess-now\", \"confirm\": true}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(json, "warning"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(0, session_count());
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+void test_prune_sessions_previews_then_deletes_old_sessions(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation(NULL, "legacy question", "legacy answer");
+    write_conversation("sess-old", "old question", "old answer");
+    write_conversation("sess-recent", "recent question", "recent answer");
+    write_conversation("sess-now", "question", "answer");
+    age_session("legacy", 30);
+    age_session("sess-old", 30);
+    age_session("sess-now", 30);
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_prune_sessions_tool_call, "{\"older_than_days\": 7}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(json, "preview")));
+    cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(sessions));
+    TEST_ASSERT_NOT_NULL(find_by_string(sessions, "session_id", "sess-old"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(4, session_count());
+
+    json = run_tool(execute_vector_db_prune_sessions_tool_call,
+                    "{\"older_than_days\": 7, \"include_legacy\": true, \"confirm\": true}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(cJSON_GetObjectItem(json, "sessions")));
+    TEST_ASSERT_EQUAL_INT(4, (int)number_of(json, "deleted_messages"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(2, session_count());
+
+    json = run_tool(execute_vector_db_prune_sessions_tool_call, "{\"older_than_days\": 0}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
 void test_delete_index_removes_rows_and_spares_project_conversations(void) {
     conversation_tracker_set_services(test_services);
     add_text("scratch_index", "throwaway row");
@@ -883,6 +970,8 @@ int main(void) {
     RUN_TEST(test_list_sessions_defaults_to_project_conversations);
     RUN_TEST(test_list_sessions_reports_size_and_current);
     RUN_TEST(test_delete_index_removes_rows_and_spares_project_conversations);
+    RUN_TEST(test_delete_session_gates_current_session);
+    RUN_TEST(test_prune_sessions_previews_then_deletes_old_sessions);
     RUN_TEST(test_search_by_time_and_search_text_filter_by_session);
     RUN_TEST(test_get_documents_preserves_id_order_and_reports_missing);
     

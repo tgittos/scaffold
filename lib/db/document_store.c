@@ -849,6 +849,67 @@ int document_store_delete(document_store_t* store, const char* index_name, size_
     return 0;
 }
 
+#define SESSION_ROWS_SQL \
+    " FROM documents WHERE index_name = ?1 AND COALESCE(session_id, '" \
+    DOCUMENT_STORE_LEGACY_SESSION "') = ?2"
+
+static sqlite3_stmt* prepare_session_rows(sqlite3* db, const char* verb,
+                                          const char* index_name, const char* session_id) {
+    char sql[256];
+    snprintf(sql, sizeof(sql), "%s" SESSION_ROWS_SQL ";", verb);
+    sqlite3_stmt* stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) return NULL;
+    sqlite3_bind_text(stmt, 1, index_name, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, session_id, -1, SQLITE_STATIC);
+    return stmt;
+}
+
+int document_store_delete_session(document_store_t* store, const char* index_name,
+                                  const char* session_id) {
+    if (store == NULL || index_name == NULL || session_id == NULL) return -1;
+
+    sqlite_dal_lock(store->dal);
+    sqlite3* db = sqlite_dal_get_db(store->dal);
+    int deleted = -1;
+    int64_t* ids = NULL;
+    size_t id_count = 0;
+
+    if (sqlite_dal_exec_unlocked(store->dal, "BEGIN IMMEDIATE;") == 0) {
+        sqlite3_stmt* select = prepare_session_rows(db, "SELECT id", index_name, session_id);
+        bool ok = select != NULL;
+        size_t capacity = 0;
+        while (ok && sqlite3_step(select) == SQLITE_ROW) {
+            if (id_count == capacity) {
+                capacity = capacity ? capacity * 2 : 64;
+                int64_t* grown = realloc(ids, capacity * sizeof(*ids));
+                if (grown == NULL) { ok = false; break; }
+                ids = grown;
+            }
+            ids[id_count++] = sqlite3_column_int64(select, 0);
+        }
+        sqlite3_finalize(select);
+
+        sqlite3_stmt* del = ok ? prepare_session_rows(db, "DELETE", index_name, session_id) : NULL;
+        if (del != NULL && sqlite3_step(del) == SQLITE_DONE) {
+            deleted = sqlite3_changes(db);
+        }
+        sqlite3_finalize(del);
+
+        if (deleted >= 0 && sqlite_dal_commit_unlocked(store->dal) == 0) {
+            for (size_t i = 0; i < id_count; i++) {
+                vector_db_delete_vector(store->vector_db, index_name, (size_t)ids[i]);
+            }
+        } else {
+            sqlite_dal_rollback_unlocked(store->dal);
+            deleted = -1;
+        }
+    }
+
+    sqlite_dal_unlock(store->dal);
+    free(ids);
+    return deleted;
+}
+
 typedef struct {
     const char* index_name;
     int64_t start_time;

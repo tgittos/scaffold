@@ -663,6 +663,27 @@ static bool file_exists(const char* name) {
     return access(path, F_OK) == 0;
 }
 
+void test_delete_session_removes_only_that_session(void) {
+    const char* index_name = "conversations_delete_session";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+    int64_t vec_id = add_doc(index_name, "vectored in a", 0);
+    TEST_ASSERT_TRUE(vec_id >= 0);
+    sqlite_dal_exec(g_dal, "UPDATE documents SET session_id = 'sess-a'"
+                           " WHERE index_name = 'conversations_delete_session';");
+    add_message(index_name, "user", "plain in a", "sess-a", 100);
+    add_message(index_name, "user", "kept in b", "sess-b", 200);
+    add_message(index_name, "user", "legacy row", NULL, 10);
+
+    TEST_ASSERT_EQUAL_INT(2, document_store_delete_session(g_store, index_name, "sess-a"));
+    vector_db_t* db = vector_db_service_get_database(services_get_vector_db(g_test_services));
+    TEST_ASSERT_NOT_EQUAL(VECTOR_DB_OK, vector_db_delete_vector(db, index_name, (size_t)vec_id));
+    TEST_ASSERT_EQUAL_INT64(0, fts_match_count("vectored"));
+    TEST_ASSERT_EQUAL_INT(0, document_store_delete_session(g_store, index_name, "sess-a"));
+
+    TEST_ASSERT_EQUAL_INT(1, document_store_delete_session(g_store, index_name, DOCUMENT_STORE_LEGACY_SESSION));
+    TEST_ASSERT_EQUAL_INT64(1, query_int("SELECT COUNT(*) FROM documents WHERE index_name = ?", index_name, 0));
+}
+
 void test_delete_index_removes_rows_fts_and_files(void) {
     const char* index_name = "doomed_index";
     TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
@@ -771,6 +792,7 @@ int main(void) {
     RUN_TEST(test_list_sessions_groups_two_sessions_and_legacy_rows);
     RUN_TEST(test_session_preview_is_200_characters_cut_on_utf8_boundary);
     RUN_TEST(test_list_sessions_reports_content_bytes_and_vectors);
+    RUN_TEST(test_delete_session_removes_only_that_session);
     RUN_TEST(test_delete_index_removes_rows_fts_and_files);
     RUN_TEST(test_session_filter_on_time_fts_and_hybrid_search);
 
