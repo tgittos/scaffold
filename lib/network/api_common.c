@@ -163,6 +163,14 @@ void streaming_add_params(cJSON *root, int flags) {
     }
 }
 
+static int has_serialized_tool_calls(const char* content) {
+    if (strstr(content, "\"tool_calls\"") == NULL) return 0;
+    cJSON* json = cJSON_Parse(content);
+    int result = cJSON_IsArray(cJSON_GetObjectItem(json, "tool_calls"));
+    cJSON_Delete(json);
+    return result;
+}
+
 int format_openai_message(char* buffer, size_t buffer_size,
                          const ConversationMessage* message,
                          int is_first_message) {
@@ -186,8 +194,7 @@ int format_openai_message(char* buffer, size_t buffer_size,
         message_json = cJSON_PrintUnformatted(json);
         cJSON_Delete(json);
     } else if (strcmp(message->role, "assistant") == 0 &&
-               (message->has_tool_calls ||
-                strstr(message->content, "\"tool_calls\"") != NULL)) {
+               (message->has_tool_calls || has_serialized_tool_calls(message->content))) {
         // Assistant messages carrying serialized tool_calls are stored as the
         // canonical message JSON ({"role":"assistant","content":...,"tool_calls":[...]});
         // emit it verbatim so the API sees the model's own tool calls.
