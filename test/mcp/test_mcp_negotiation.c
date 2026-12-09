@@ -1,0 +1,222 @@
+#include "../unity/unity.h"
+#include "mcp/mcp_client.h"
+#include "mock_mcp_http_server.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const char *g_config_path = "/tmp/test_mcp_negotiation_config.json";
+static const char *g_script_path = "/tmp/test_mcp_negotiation_server.sh";
+static int g_port;
+
+void setUp(void) { g_port = 0; }
+void tearDown(void) {
+    unlink(g_config_path);
+    unlink(g_script_path);
+}
+
+static void write_file(const char *path, const char *content) {
+    FILE *f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs(content, f);
+    fclose(f);
+}
+
+static void load_http_config(MCPClient *client, const char *type) {
+    char json[512];
+    snprintf(json, sizeof(json),
+             "{\"mcpServers\":{\"srv\":{\"type\":\"%s\",\"url\":\"http://127.0.0.1:%d/%s\"}}}",
+             type, g_port, strcmp(type, "sse") == 0 ? "sse" : "mcp");
+    write_file(g_config_path, json);
+    TEST_ASSERT_EQUAL(0, mcp_client_init(client));
+    TEST_ASSERT_EQUAL(0, mcp_client_load_config(client, g_config_path));
+}
+
+static int connect_state(MCPClient *client, MCPServerState *state) {
+    memset(state, 0, sizeof(*state));
+    ToolFunctionArray_init(&state->tools);
+    state->config = &client->config.servers.data[0];
+    return mcp_connect_server(state);
+}
+
+static void assert_lists_echo(MCPServerState *state) {
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(0, mcp_send_request(state, "tools/list", NULL, &response));
+    TEST_ASSERT_NOT_NULL(response);
+    ToolFunction *tools = NULL;
+    int count = 0;
+    TEST_ASSERT_EQUAL(0, mcp_parse_tools(response, &tools, &count));
+    TEST_ASSERT_EQUAL(1, count);
+    TEST_ASSERT_EQUAL_STRING("echo", tools[0].name);
+    free(tools[0].name);
+    free(tools[0].description);
+    for (int i = 0; i < tools[0].parameter_count; i++) {
+        free(tools[0].parameters[i].name);
+        free(tools[0].parameters[i].type);
+        free(tools[0].parameters[i].description);
+    }
+    free(tools[0].parameters);
+    free(tools);
+    free(response);
+}
+
+void test_modern_http_sends_meta_and_headers_and_reads_sse(void) {
+    g_port = mock_mcp_http_start(MOCK_MCP_MODERN);
+    TEST_ASSERT_GREATER_THAN(0, g_port);
+    MCPClient client;
+    load_http_config(&client, "http");
+    MCPServerState state;
+    TEST_ASSERT_EQUAL(0, connect_state(&client, &state));
+    TEST_ASSERT_EQUAL(MCP_ERA_MODERN, state.era);
+    TEST_ASSERT_EQUAL_STRING("2026-07-28", state.protocol_version);
+
+    assert_lists_echo(&state);
+    const char *body = mock_mcp_http_last_body("tools/list");
+    TEST_ASSERT_NOT_NULL(strstr(body, "io.modelcontextprotocol/protocolVersion"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "io.modelcontextprotocol/clientInfo"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "io.modelcontextprotocol/clientCapabilities"));
+    const char *headers = mock_mcp_http_last_headers("tools/list");
+    TEST_ASSERT_NOT_NULL(strstr(headers, "MCP-Protocol-Version: 2026-07-28"));
+    TEST_ASSERT_NOT_NULL(strstr(headers, "Mcp-Method: tools/list"));
+    TEST_ASSERT_NOT_NULL(strstr(headers, "text/event-stream"));
+
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(0, mcp_send_request(&state, "tools/call", "{\"name\":\"echo\",\"arguments\":{}}", &response));
+    free(response);
+    TEST_ASSERT_NOT_NULL(strstr(mock_mcp_http_last_headers("tools/call"), "Mcp-Name: echo"));
+
+    mcp_cleanup_server_state(&state);
+    mcp_client_cleanup(&client);
+    mock_mcp_http_stop();
+}
+
+void test_legacy_streamable_http_initializes_and_echoes_session(void) {
+    g_port = mock_mcp_http_start(MOCK_MCP_LEGACY_STREAMABLE);
+    MCPClient client;
+    load_http_config(&client, "http");
+    MCPServerState state;
+    TEST_ASSERT_EQUAL(0, connect_state(&client, &state));
+    TEST_ASSERT_EQUAL(MCP_ERA_LEGACY, state.era);
+    TEST_ASSERT_EQUAL_STRING("2025-03-26", state.protocol_version);
+
+    assert_lists_echo(&state);
+    TEST_ASSERT_NULL(strstr(mock_mcp_http_last_body("tools/list"), "_meta"));
+    const char *headers = mock_mcp_http_last_headers("tools/list");
+    TEST_ASSERT_NOT_NULL(strstr(headers, "Mcp-Session-Id: sess-42"));
+    TEST_ASSERT_NOT_NULL(strstr(headers, "MCP-Protocol-Version: 2025-03-26"));
+
+    mcp_cleanup_server_state(&state);
+    mcp_client_cleanup(&client);
+    mock_mcp_http_stop();
+}
+
+static void check_legacy_sse(const char *type) {
+    g_port = mock_mcp_http_start(MOCK_MCP_LEGACY_SSE);
+    MCPClient client;
+    load_http_config(&client, type);
+    MCPServerState state;
+    TEST_ASSERT_EQUAL(0, connect_state(&client, &state));
+    TEST_ASSERT_EQUAL(MCP_ERA_LEGACY, state.era);
+    assert_lists_echo(&state);
+    mcp_cleanup_server_state(&state);
+    mcp_client_cleanup(&client);
+    mock_mcp_http_stop();
+}
+
+void test_type_sse_uses_http_sse_transport(void) { check_legacy_sse("sse"); }
+
+void test_http_server_falls_back_to_http_sse_endpoint(void) { check_legacy_sse("http"); }
+
+void test_http_401_fails_connect_with_authorization_message(void) {
+    g_port = mock_mcp_http_start(MOCK_MCP_AUTH);
+    MCPClient client;
+    load_http_config(&client, "http");
+    MCPServerState state;
+    TEST_ASSERT_EQUAL(-1, connect_state(&client, &state));
+    TEST_ASSERT_NOT_NULL(strstr(state.connect_error, "needs authorization"));
+    TEST_ASSERT_NOT_NULL(strstr(state.connect_error, "401"));
+    mcp_cleanup_server_state(&state);
+    mcp_client_cleanup(&client);
+    mock_mcp_http_stop();
+}
+
+void test_tool_call_401_returns_authorization_error_result(void) {
+    g_port = mock_mcp_http_start(MOCK_MCP_MODERN);
+    MCPClient client;
+    load_http_config(&client, "http");
+    TEST_ASSERT_EQUAL(0, mcp_client_connect_servers(&client));
+    TEST_ASSERT_EQUAL(1, client.servers.count);
+
+    mock_mcp_http_set_mode(MOCK_MCP_AUTH);
+    ToolCall call = { .id = "c1", .name = "mcp_srv_echo", .arguments = "{}" };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL(0, mcp_client_execute_tool(&client, &call, &result));
+    TEST_ASSERT_EQUAL(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "needs authorization"));
+    free(result.result);
+    free(result.tool_call_id);
+
+    mcp_client_cleanup(&client);
+    mock_mcp_http_stop();
+}
+
+static void write_stdio_server(void) {
+    write_file(g_script_path,
+        "#!/bin/sh\n"
+        "while IFS= read -r line; do\n"
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n"
+        "  case \"$line\" in\n"
+        "    *'\"server/discover\"'*)\n"
+        "      if [ \"$MODE\" = modern ]; then\n"
+        "        echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"supportedVersions\\\":[\\\"2026-07-28\\\"]}}\"\n"
+        "      else\n"
+        "        echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32601,\\\"message\\\":\\\"nope\\\"}}\"\n"
+        "      fi;;\n"
+        "    *'\"initialize\"'*)\n"
+        "      echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"protocolVersion\\\":\\\"2025-06-18\\\"}}\";;\n"
+        "    *'\"tools/list\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}'\n"
+        "      echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":99,\\\"result\\\":{}}\"\n"
+        "      echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"tools\\\":[{\\\"name\\\":\\\"echo\\\",\\\"description\\\":\\\"d\\\","
+        "\\\"inputSchema\\\":{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"text\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"text\\\"]}}]}}\";;\n"
+        "  esac\n"
+        "done\n");
+    chmod(g_script_path, 0755);
+}
+
+static void check_stdio(const char *mode, MCPProtocolEra era) {
+    write_stdio_server();
+    char json[512];
+    snprintf(json, sizeof(json),
+             "{\"mcpServers\":{\"srv\":{\"type\":\"stdio\",\"command\":\"%s\",\"env\":{\"MODE\":\"%s\"}}}}",
+             g_script_path, mode);
+    write_file(g_config_path, json);
+    MCPClient client;
+    TEST_ASSERT_EQUAL(0, mcp_client_init(&client));
+    TEST_ASSERT_EQUAL(0, mcp_client_load_config(&client, g_config_path));
+    MCPServerState state;
+    TEST_ASSERT_EQUAL(0, connect_state(&client, &state));
+    TEST_ASSERT_EQUAL(era, state.era);
+    assert_lists_echo(&state);  /* skips the interleaved notification and the stray id 99 reply */
+    mcp_cleanup_server_state(&state);
+    mcp_client_cleanup(&client);
+}
+
+void test_stdio_modern_probe_succeeds(void) { check_stdio("modern", MCP_ERA_MODERN); }
+
+void test_stdio_falls_back_to_initialize(void) { check_stdio("legacy", MCP_ERA_LEGACY); }
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_modern_http_sends_meta_and_headers_and_reads_sse);
+    RUN_TEST(test_legacy_streamable_http_initializes_and_echoes_session);
+    RUN_TEST(test_type_sse_uses_http_sse_transport);
+    RUN_TEST(test_http_server_falls_back_to_http_sse_endpoint);
+    RUN_TEST(test_http_401_fails_connect_with_authorization_message);
+    RUN_TEST(test_tool_call_401_returns_authorization_error_result);
+    RUN_TEST(test_stdio_modern_probe_succeeds);
+    RUN_TEST(test_stdio_falls_back_to_initialize);
+    return UNITY_END();
+}

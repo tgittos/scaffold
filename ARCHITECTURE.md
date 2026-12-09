@@ -477,6 +477,8 @@ graph TB
 
 ### MCP Features
 - **Multi-Transport Support**: STDIO (local processes), HTTP, and SSE server connections
+- **Protocol Era Negotiation**: `mcp_discover.c` probes each server with `server/discover` and falls back to legacy `initialize`, then to the deprecated HTTP+SSE transport; the era decides whether requests carry `_meta`
+- **Authorization Errors**: HTTP 401/403 surface as a "needs authorization" connect or tool error (sign-in itself is not implemented)
 - **Dynamic Tool Discovery**: Tools fetched via JSON-RPC `tools/list` at connection time
 - **Namespaced Tools**: MCP tools registered as `mcp_{servername}_{toolname}` to avoid conflicts
 - **Environment Variable Expansion**: Supports `${VAR}` and `${VAR:-default}` in configuration

@@ -162,6 +162,8 @@ LIB_NETWORK_SOURCES := \
 # MCP module (Model Context Protocol)
 LIB_MCP_SOURCES := \
     $(LIBDIR)/mcp/mcp_client.c \
+    $(LIBDIR)/mcp/mcp_discover.c \
+    $(LIBDIR)/mcp/mcp_sse_parser.c \
     $(LIBDIR)/mcp/mcp_transport.c \
     $(LIBDIR)/mcp/mcp_transport_stdio.c \
     $(LIBDIR)/mcp/mcp_transport_http.c

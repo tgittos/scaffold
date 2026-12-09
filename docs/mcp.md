@@ -99,6 +99,24 @@ For example, a tool named `search` from a server named `docs` becomes `mcp_docs_
 3. Tools are registered in scaffold's tool registry with their namespaced names
 4. When the LLM calls an MCP tool, scaffold routes the call to the appropriate server via JSON-RPC `tools/call`
 
+## Protocol compatibility
+
+Scaffold detects which protocol revision each server speaks when it connects:
+
+1. It sends `server/discover`. A result (or an unsupported-version error naming `2026-07-28`) means the modern protocol: every request carries `_meta` with the protocol version, client info and client capabilities, and there is no handshake.
+2. Any other answer means a legacy server (2024-11-05 through 2025-11-25). Scaffold sends `initialize` and `notifications/initialized` over the same transport. Over HTTP, an `Mcp-Session-Id` returned by the server is echoed on later requests.
+3. An HTTP server that rejects the `initialize` POST is retried as the deprecated HTTP+SSE transport: Scaffold opens a GET event stream on the server URL, reads the `endpoint` event, POSTs to that endpoint (same host only) and reads responses from the stream.
+
+`"type": "sse"` skips steps 1 and 2 and uses the HTTP+SSE transport directly.
+
+HTTP requests send `Accept: application/json, text/event-stream`, `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`. A reply may be a JSON body or an event stream; the event carrying the response to the request is used and other events are ignored. Headers set in the server's `headers` object replace the generated header of the same name.
+
+HTTP requests are sent once (no retries) and redirects are not followed, so configured headers and the session id never go to another host.
+
+A 401 or 403 from an HTTP server fails the connection (or the tool call) with `MCP server '<name>' needs authorization (HTTP <status>)`. Sign-in is not supported yet.
+
+stdio servers are started with `execvp`, so `command` may be a bare name such as `npx`. Requests and responses are single-line JSON; lines that are not the response to the pending request are discarded. A request waits up to 30 seconds.
+
 ## Graceful degradation
 
 MCP is optional. If no servers are configured, or if a server fails to connect, scaffold continues operating with its built-in tools. Server connection failures are logged but don't block startup.

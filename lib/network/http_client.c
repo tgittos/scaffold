@@ -52,12 +52,28 @@ size_t http_write_callback(void *contents, size_t size, size_t nmemb, void *user
 
 struct HeaderData {
     int retry_after_seconds;
+    int capture;
+    char *raw;
+    size_t raw_len;
 };
 
 static size_t header_callback(char *buffer, size_t size, size_t nitems, void *userdata)
 {
     struct HeaderData *header_data = (struct HeaderData *)userdata;
     size_t realsize = size * nitems;
+
+    if (header_data->capture) {
+        if (realsize > 2 && strncmp(buffer, "HTTP/", 5) == 0) {
+            header_data->raw_len = 0;  /* a new status line starts a new header block */
+        }
+        char *grown = realloc(header_data->raw, header_data->raw_len + realsize + 1);
+        if (grown) {
+            header_data->raw = grown;
+            memcpy(header_data->raw + header_data->raw_len, buffer, realsize);
+            header_data->raw_len += realsize;
+            header_data->raw[header_data->raw_len] = '\0';
+        }
+    }
 
     if (realsize > 13 && strncasecmp(buffer, "Retry-After:", 12) == 0) {
         const char *value = buffer + 12;
@@ -127,7 +143,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
         return -1;
     }
 
-    int max_retries = config_get_int("api_max_retries", 3);
+    int max_retries = config->no_retries ? 0 : config_get_int("api_max_retries", 3);
     int base_delay_ms = config_get_int("api_retry_delay_ms", 1000);
     float backoff_factor = config_get_float("api_backoff_factor", 2.0f);
 
@@ -138,6 +154,7 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
     }
 
     clear_last_api_error();
+    header_data.capture = config->capture_response_headers;
 
     int attempt = 0;
     while (attempt <= max_retries) {
@@ -147,6 +164,9 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
         response->data = malloc(1);
         response->size = 0;
         header_data.retry_after_seconds = 0;
+        free(header_data.raw);
+        header_data.raw = NULL;
+        header_data.raw_len = 0;
 
         if (response->data == NULL) {
             ui_printf(UI_ERR, "Error: Failed to allocate memory\n");
@@ -204,6 +224,13 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
         }
 
         res = curl_easy_perform(curl);
+
+        if (header_data.capture) {
+            free(response->raw_headers);
+            response->raw_headers = header_data.raw;
+            header_data.raw = NULL;
+            header_data.raw_len = 0;
+        }
 
         http_status = 0;
         if (res == CURLE_OK) {
@@ -436,6 +463,8 @@ void cleanup_response(struct HTTPResponse *response)
     response->size = 0;
     free(response->content_type);
     response->content_type = NULL;
+    free(response->raw_headers);
+    response->raw_headers = NULL;
     response->http_status = 0;
 }
 

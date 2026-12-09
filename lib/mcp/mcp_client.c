@@ -2,9 +2,12 @@
 #define LOG_MODULE_STR "mcp"
 #include "../util/log.h"
 #include "mcp_client.h"
+#include "mcp_discover.h"
 #include "mcp_transport.h"
+#include "build/version.h"
 #include <cJSON.h>
 #include "../util/app_home.h"
+#include "../ui/tui/app/ui.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,7 +125,7 @@ char* mcp_expand_env_vars(const char* input) {
     }
 
     size_t input_len = strlen(input);
-    size_t output_size = input_len * 2;
+    size_t output_size = input_len * 2 + 1;
     char* output = malloc(output_size);
     if (!output) {
         return NULL;
@@ -404,6 +407,13 @@ int mcp_connect_server(MCPServerState* server) {
     }
 
     server->initialized = 1;
+
+    if (mcp_negotiate_protocol(server) != 0) {
+        LOG_ERROR("Protocol negotiation failed for MCP server %s: %s", server->config->name,
+                  server->connect_error);
+        return -1;
+    }
+
     LOG_INFO("Connected to MCP server: %s", server->config->name);
 
     return 0;
@@ -429,6 +439,27 @@ int mcp_disconnect_server(MCPServerState* server) {
     return 0;
 }
 
+/* The per-request envelope of the modern protocol era: version, client identity and
+ * capabilities. No client feature is implemented yet, so no capability is declared. */
+static cJSON* mcp_meta_build(const MCPServerState* server) {
+    cJSON* meta = cJSON_CreateObject();
+    cJSON* info = cJSON_CreateObject();
+    if (!meta || !info) {
+        cJSON_Delete(meta);
+        cJSON_Delete(info);
+        return NULL;
+    }
+
+    cJSON_AddStringToObject(meta, "io.modelcontextprotocol/protocolVersion",
+                            server->protocol_version[0] ? server->protocol_version
+                                                        : MCP_PROTOCOL_VERSION_MODERN);
+    cJSON_AddStringToObject(info, "name", "scaffold");
+    cJSON_AddStringToObject(info, "version", RALPH_VERSION);
+    cJSON_AddItemToObject(meta, "io.modelcontextprotocol/clientInfo", info);
+    cJSON_AddItemToObject(meta, "io.modelcontextprotocol/clientCapabilities", cJSON_CreateObject());
+    return meta;
+}
+
 int mcp_send_request(MCPServerState* server, const char* method, const char* params, char** response) {
     if (!server || !server->initialized || !method || !response) {
         LOG_ERROR("Invalid parameters for MCP request");
@@ -441,23 +472,42 @@ int mcp_send_request(MCPServerState* server, const char* method, const char* par
         return -1;
     }
 
+    int is_notification = strncmp(method, "notifications/", 14) == 0;
+
     cJSON* request = cJSON_CreateObject();
     cJSON_AddStringToObject(request, "jsonrpc", "2.0");
     cJSON_AddStringToObject(request, "method", method);
-    cJSON_AddNumberToObject(request, "id", atomic_fetch_add(&g_request_id, 1));
+    if (!is_notification) {
+        cJSON_AddNumberToObject(request, "id", atomic_fetch_add(&g_request_id, 1));
+    }
 
-    if (params) {
-        cJSON* params_json = cJSON_Parse(params);
-        if (params_json) {
-            cJSON_AddItemToObject(request, "params", params_json);
-        } else {
-            LOG_ERROR("Failed to parse params JSON for method %s", method);
+    cJSON* params_json = params ? cJSON_Parse(params) : NULL;
+    if (params && !params_json) {
+        LOG_ERROR("Failed to parse params JSON for method %s", method);
+        cJSON_Delete(request);
+        return -1;
+    }
+
+    if (server->era != MCP_ERA_LEGACY) {
+        if (!params_json) {
+            params_json = cJSON_CreateObject();
+        }
+        cJSON* meta = mcp_meta_build(server);
+        if (!cJSON_IsObject(params_json) || !meta ||
+            !cJSON_AddItemToObject(params_json, "_meta", meta)) {
+            LOG_ERROR("Failed to attach _meta to %s", method);
+            cJSON_Delete(meta);
+            cJSON_Delete(params_json);
             cJSON_Delete(request);
             return -1;
         }
     }
+    if (params_json) {
+        cJSON_AddItemToObject(request, "params", params_json);
+    }
 
-    char* request_str = cJSON_Print(request);
+    /* Line-delimited transports require a single-line message. */
+    char* request_str = cJSON_PrintUnformatted(request);
     cJSON_Delete(request);
 
     if (!request_str) {
@@ -508,6 +558,8 @@ int mcp_client_connect_servers(MCPClient* client) {
             }
         } else {
             LOG_ERROR("Failed to connect to MCP server: %s", server.config->name);
+            ui_printf(UI_ERR, "Warning: MCP server '%s' unavailable: %s\n", server.config->name,
+                      server.connect_error[0] ? server.connect_error : "connection failed");
             mcp_cleanup_server_state(&server);
         }
     }
@@ -767,6 +819,12 @@ int mcp_client_register_tools(MCPClient* client, ToolRegistry* registry) {
     return 0;
 }
 
+static void fill_error_result(ToolResult* result, const ToolCall* tool_call, const char* message) {
+    result->tool_call_id = strdup(tool_call->id);
+    result->result = strdup(message);
+    result->success = 0;
+}
+
 int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolResult* result) {
     if (!client || !tool_call || !result) {
         LOG_ERROR("Invalid parameters for MCP tool execution");
@@ -778,35 +836,25 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
         return -1;
     }
 
-    /* Format: mcp_<servername>_<toolname> */
-    char* server_name_end = strchr(tool_call->name + 4, '_');
-    if (!server_name_end) {
-        LOG_ERROR("Invalid MCP tool name format: %s", tool_call->name);
-        return -1;
-    }
-
-    size_t server_name_len = server_name_end - (tool_call->name + 4);
-    char server_name[256];
-    if (server_name_len >= sizeof(server_name)) {
-        LOG_ERROR("MCP server name too long");
-        return -1;
-    }
-
-    strncpy(server_name, tool_call->name + 4, server_name_len);
-    server_name[server_name_len] = '\0';
-
-    const char* tool_name = server_name_end + 1;
-
+    /* Format: mcp_<servername>_<toolname>. Server names may contain underscores,
+     * so the longest configured name that prefixes the call wins. */
+    const char* server_name = NULL;
+    const char* tool_name = NULL;
     MCPServerState* server = NULL;
     for (size_t i = 0; i < client->servers.count; i++) {
-        if (strcmp(client->servers.data[i].config->name, server_name) == 0) {
+        const char* name = client->servers.data[i].config->name;
+        size_t name_len = strlen(name);
+        if (strncmp(tool_call->name + 4, name, name_len) == 0 &&
+            tool_call->name[4 + name_len] == '_' &&
+            (!server || name_len > strlen(server_name))) {
             server = &client->servers.data[i];
-            break;
+            server_name = name;
+            tool_name = tool_call->name + 4 + name_len + 1;
         }
     }
 
     if (!server) {
-        LOG_ERROR("MCP server not found: %s", server_name);
+        LOG_ERROR("No MCP server matches tool %s", tool_call->name);
         return -1;
     }
 
@@ -838,7 +886,8 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
 
     if (send_result != 0 || !response) {
         LOG_ERROR("Failed to execute MCP tool %s on server %s", tool_name, server_name);
-        return -1;
+        fill_error_result(result, tool_call, "MCP request to server failed");
+        return 0;
     }
 
     cJSON* response_json = cJSON_Parse(response);
@@ -849,25 +898,22 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
         return -1;
     }
 
-    cJSON* result_obj = cJSON_GetObjectItem(response_json, "result");
-    if (!result_obj) {
-        LOG_ERROR("No result in MCP tool call response");
-        cJSON_Delete(response_json);
-        return -1;
-    }
-
     cJSON* error_obj = cJSON_GetObjectItem(response_json, "error");
     if (error_obj) {
         cJSON* message_obj = cJSON_GetObjectItem(error_obj, "message");
         const char* error_msg = message_obj && cJSON_IsString(message_obj) ?
                                cJSON_GetStringValue(message_obj) : "Unknown MCP error";
 
-        result->tool_call_id = strdup(tool_call->id);
-        result->result = strdup(error_msg);
-        result->success = 0;
-
+        fill_error_result(result, tool_call, error_msg);
         cJSON_Delete(response_json);
         return 0;
+    }
+
+    cJSON* result_obj = cJSON_GetObjectItem(response_json, "result");
+    if (!result_obj) {
+        LOG_ERROR("No result in MCP tool call response");
+        cJSON_Delete(response_json);
+        return -1;
     }
 
     cJSON* content_array = cJSON_GetObjectItem(result_obj, "content");

@@ -36,9 +36,23 @@ typedef struct MCPServerConfig {
 
 DARRAY_DECLARE(MCPServerConfigArray, MCPServerConfig)
 
+/* Protocol versions the client speaks: the modern per-request-metadata era and
+ * the newest legacy (initialize handshake) revision it offers. */
+#define MCP_PROTOCOL_VERSION_MODERN "2026-07-28"
+#define MCP_PROTOCOL_VERSION_LEGACY "2025-11-25"
+
+typedef enum {
+    MCP_ERA_UNKNOWN,   /* not negotiated yet */
+    MCP_ERA_MODERN,    /* _meta on every request, no handshake */
+    MCP_ERA_LEGACY     /* initialize handshake, no _meta */
+} MCPProtocolEra;
+
 typedef struct MCPServerState {
     MCPServerConfig* config;     /* Borrowed from MCPClientConfig; not owned */
     MCPTransport* transport;     /* Transport abstraction for communication */
+    MCPProtocolEra era;          /* Resolved once by mcp_negotiate_protocol() */
+    char protocol_version[16];   /* Version in use for this connection */
+    char connect_error[256];     /* Why the last connect attempt failed; empty otherwise */
     int initialized;
     ToolFunctionArray tools;
     pthread_mutex_t request_mutex; /* Serializes concurrent tool calls to this server */
