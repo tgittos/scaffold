@@ -24,14 +24,15 @@ PYTHON_URL = f"https://github.com/python/cpython/archive/refs/tags/v{PYTHON_VERS
 ZLIB_VERSION = "1.3.1"
 SQLITE_VERSION = "3450000"
 
-# Build directories - local to python/
-LOCAL_BUILD_DIR = Path("build").absolute()
-RESULTS_DIR = LOCAL_BUILD_DIR / "results"
-
 # Share deps with main ralph project to avoid rebuilding
 RALPH_ROOT = Path(__file__).parent.parent.absolute()
-DEPS_DIR = RALPH_ROOT / "deps"
-RALPH_BUILD_DIR = RALPH_ROOT / "build"  # Main project build dir for outputs
+
+# Relative DEPDIR/PYTHON_DIR resolve against the repo root.
+DEPS_DIR = RALPH_ROOT / os.environ.get("DEPDIR", "deps")
+PYTHON_BUILD_ROOT = RALPH_ROOT / os.environ.get("PYTHON_DIR", "build")
+LOCAL_BUILD_DIR = PYTHON_BUILD_ROOT / "cpython-build"
+RALPH_BUILD_DIR = PYTHON_BUILD_ROOT  # Final outputs (libpython*.a, python-include)
+RESULTS_DIR = LOCAL_BUILD_DIR / "results"
 
 # Shared dependency paths - same as main Makefile
 ZLIB_DIR = DEPS_DIR / f"zlib-{ZLIB_VERSION}"
@@ -118,7 +119,7 @@ def download_file(url, dest):
 
 def download_python_source():
     """Download and extract Python source."""
-    LOCAL_BUILD_DIR.mkdir(exist_ok=True)
+    LOCAL_BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
     src_dir = LOCAL_BUILD_DIR / f"cpython-{PYTHON_VERSION}"
     if src_dir.exists():

@@ -10,6 +10,7 @@ Uses compare-and-swap: only writes when content changes.
 Usage: gen_header.py <output-file>
 """
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -53,7 +54,7 @@ def main():
 
     # Build include search paths from dep directories
     search_paths = [root, root / "lib"]
-    for d in sorted((root / "deps").iterdir()):
+    for d in sorted((root / os.environ.get("DEPDIR", "deps")).iterdir()):
         if not d.is_dir():
             continue
         inc = d / "include"

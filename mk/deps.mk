@@ -138,7 +138,7 @@ $(OSSP_UUID_LIB): | $(DEPDIR)
 # Python (delegated to python/Makefile)
 $(PYTHON_LIB): $(ZLIB_LIB) $(SQLITE_LIB) python/Makefile python/Setup.local python/build.py
 	@echo "Building Python..."
-	$(MAKE) -C python
+	$(MAKE) -C python DEPDIR="$(abspath $(DEPDIR))" PYTHON_DIR="$(abspath $(PYTHON_DIR))"
 	@test -f $(PYTHON_LIB) || (echo "Error: Python build did not produce $(PYTHON_LIB)" && exit 1)
 
 # CA Certificate bundle
