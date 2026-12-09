@@ -18,11 +18,26 @@ TARGET := $(OUTDIR)/scaffold
 SRCDIR := src
 LIBDIR := lib
 TESTDIR := test
-DEPDIR ?= deps
 BUILDDIR := build
 
-# Python's cpython build tree and outputs. scripts/build.sh points DEPDIR and
-# PYTHON_DIR at a shared cache when one is mounted.
+# A completed shared dependency cache (filled by scripts/build.sh) supplies
+# DEPDIR and PYTHON_DIR unless DEPDIR is set or a clean target is requested,
+# so distclean never deletes the cache.
+SCAFFOLD_DEPS_CACHE ?= /cache
+ifeq ($(origin DEPDIR)$(filter clean distclean clean-python,$(MAKECMDGOALS)),undefined)
+ifneq ($(wildcard $(SCAFFOLD_DEPS_CACHE)),)
+DEPS_CACHE_DIR := $(SCAFFOLD_DEPS_CACHE)/$(shell scripts/deps-hash.sh)
+ifneq ($(wildcard $(DEPS_CACHE_DIR)/.complete),)
+DEPDIR := $(DEPS_CACHE_DIR)/deps
+PYTHON_DIR := $(DEPS_CACHE_DIR)/python
+DEPS_FROZEN := 1
+export DEPS_FROZEN
+endif
+endif
+endif
+
+DEPDIR ?= deps
+# Python's cpython build tree and outputs.
 PYTHON_DIR ?= $(BUILDDIR)
 export DEPDIR PYTHON_DIR
 
