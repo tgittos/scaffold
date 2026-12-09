@@ -385,6 +385,7 @@ $(eval $(call def_test_lib,mcp_negotiation,mcp/test_mcp_negotiation,$(TESTDIR)/m
 $(eval $(call def_test_lib,mcp_startup,mcp/test_mcp_startup,$(TESTDIR)/mcp/mock_mcp_http_server.c))
 $(eval $(call def_test_lib,mcp_oauth,mcp/test_mcp_oauth,$(TESTDIR)/mcp/mock_mcp_http_server.c))
 $(eval $(call def_test_lib,mcp_signin,mcp/test_mcp_signin,$(TESTDIR)/mcp/mock_mcp_http_server.c))
+$(eval $(call def_test_lib,mcp_oauth_connect,mcp/test_mcp_oauth_connect,$(TESTDIR)/mcp/mock_mcp_http_server.c))
 $(eval $(call def_test_lib,subagent_tool,tools/test_subagent_tool,))
 $(eval $(call def_test_lib,incomplete_task_bug,ralph/test_incomplete_task_bug,))
 $(eval $(call def_test_lib,conversation,session/test_conversation_tracker,))
@@ -445,7 +446,7 @@ $(TEST_herdr_state_TARGET): $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) | plugins
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
-    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_commands subagent_tool \
+    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status \

@@ -11,6 +11,7 @@
 
 /* Forward declaration for transport */
 typedef struct MCPTransport MCPTransport;
+struct McpSignIn;
 
 typedef enum {
     MCP_SERVER_STDIO,
@@ -68,6 +69,7 @@ typedef struct MCPServerState {
     MCPProtocolEra era;          /* Resolved once by mcp_negotiate_protocol() */
     char protocol_version[16];   /* Version in use for this connection */
     char connect_error[256];     /* Why the connect attempt failed or was skipped; empty otherwise */
+    char auth_scope[256];        /* Scope the server demanded in its last 401/403; survives a reset */
     int initialized;
     MCPServerStatus status;      /* Guarded by MCPClient.lock; the other fields are written only
                                   * by the connecting thread and read once status has settled */
@@ -106,6 +108,10 @@ struct MCPClient {
     size_t thread_count;
     int prepared;
     int cancel;                  /* Set (atomically) to abort connects in flight before they are joined */
+    int sign_in_available;       /* 1 when a user can answer a sign-in prompt (interactive session); decides the wording of needs-sign-in reasons */
+    struct McpSignIn* signin;    /* The sign-in in progress or last finished; freed by mcp_client_cleanup() */
+    pthread_t action_thread;     /* The last mcp_client_start_action() job; joined by mcp_client_cleanup() */
+    int action_started;
 };
 
 typedef struct {
@@ -118,6 +124,7 @@ typedef struct {
     char source[256];            /* Config file the server came from; may be empty */
     MCPServerStatus status;
     char reason[256];            /* Why it failed, needs sign-in or was skipped; empty otherwise */
+    char auth_scope[256];        /* Scope the server asked for when it refused; empty otherwise */
     char log_path[512];          /* stderr log of a stdio server; empty for HTTP/SSE */
     size_t tool_count;
 } MCPServerInfo;
@@ -147,6 +154,20 @@ int mcp_format_summary(const MCPStatusCounts* counts, int hint, char* out, size_
  * Returns 0, or -1 when the home directory is unknown or `out` is too small. */
 int mcp_server_log_path(const char* name, char* out, size_t out_size);
 int mcp_client_disconnect_servers(MCPClient* client);
+
+/* Disconnects server `name` and connects it again, publishing its new status; tools of a
+ * server that comes up are registered by the next mcp_client_register_tools(). Blocks for
+ * the connect. Returns 0, or -1 when the server is unknown or still connecting. */
+int mcp_client_reconnect_server(MCPClient* client, const char* name);
+
+/* Runs fn(arg) on a thread that mcp_client_cleanup() waits for (after aborting connects), for
+ * work that reconnects servers and must not block the UI. Waits for the previous job first.
+ * Returns 0, or -1 when the thread cannot start. */
+int mcp_client_start_action(MCPClient* client, void (*fn)(void*), void* arg);
+
+/* Deletes the stored sign-in of server `name` and reconnects it, which leaves it needing
+ * sign-in. Returns what the reconnect returns. */
+int mcp_client_sign_out(MCPClient* client, const char* name);
 
 /* Registers the tools of every connected server not registered yet; call it again
  * to pick up servers that connected since. Must be called by the one thread that

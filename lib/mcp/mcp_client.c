@@ -3,6 +3,8 @@
 #include "../util/log.h"
 #include "mcp_client.h"
 #include "mcp_discover.h"
+#include "mcp_oauth.h"
+#include "mcp_signin.h"
 #include "mcp_transport.h"
 #include "build/version.h"
 #include <cJSON.h>
@@ -404,6 +406,9 @@ int mcp_connect_server(MCPServerState* server) {
     }
 
     server->transport->cancel = server->cancel;
+    if (server->config->type != MCP_SERVER_STDIO) {
+        server->transport->auth_token = mcp_oauth_access_token;
+    }
 
     if (server->transport->ops->connect(server->transport, server->config) != 0) {
         LOG_ERROR("Failed to connect transport for MCP server %s", server->config->name);
@@ -590,15 +595,23 @@ static int prepare_servers(MCPClient* client) {
     return 0;
 }
 
+/* The reason shown for a server that must be signed in to. A run without a user cannot
+ * sign in, so it names the way to do it later. */
+static void needs_sign_in_reason(const MCPClient* client, int more_scope, char* out, size_t out_size) {
+    snprintf(out, out_size, "%s%s", more_scope ? "needs additional permissions" : "needs sign-in",
+             client->sign_in_available ? "" : " (run scaffold and use /mcp)");
+}
+
 /* Connects server `index` and publishes its final status. Everything but the status
  * is written before the lock is taken, so a reader that sees a settled status under
  * the lock sees the rest of the entry too. */
-static void connect_one(MCPClient* client, size_t index) {
+static void connect_one(MCPClient* client, size_t index, int initial) {
     MCPServerState* server = &client->servers.data[index];
     MCPServerConfig* config = server->config;
     char reason[sizeof(server->connect_error)] = "";
     MCPServerStatus status = MCP_STATUS_CONNECTED;
     int reset = 0;
+    char auth_scope[sizeof(server->auth_scope)] = "";
 
     if (!config->enabled || !config->name) {
         status = MCP_STATUS_SKIPPED;
@@ -606,6 +619,12 @@ static void connect_one(MCPClient* client, size_t index) {
     } else if (mcp_connect_server(server) != 0 || fetch_tools(server) != 0) {
         snprintf(reason, sizeof(reason), "%s", server->connect_error[0] ? server->connect_error : "connection failed");
         status = strstr(reason, "needs authorization") ? MCP_STATUS_NEEDS_AUTH : MCP_STATUS_FAILED;
+        if (status == MCP_STATUS_NEEDS_AUTH) {
+            if (server->transport) {
+                snprintf(auth_scope, sizeof(auth_scope), "%s", server->transport->auth_scope);
+            }
+            needs_sign_in_reason(client, strstr(reason, "insufficient_scope") != NULL, reason, sizeof(reason));
+        }
         LOG_ERROR("MCP server %s: %s", config->name, reason);
         reset = 1;
     }
@@ -619,12 +638,14 @@ static void connect_one(MCPClient* client, size_t index) {
         server->config = config;
         server->cancel = cancel;
         ToolFunctionArray_init(&server->tools);
+        snprintf(server->auth_scope, sizeof(server->auth_scope), "%s", auth_scope);
     }
     if (status != MCP_STATUS_CONNECTED) {
         snprintf(server->connect_error, sizeof(server->connect_error), "%s", reason);
     }
     server->status = status;
-    int last = client->pending > 0 && --client->pending == 0;
+    /* A later reconnect is not part of the startup count and prints no summary. */
+    int last = initial && client->pending > 0 && --client->pending == 0;
     MCPSettledFn on_settled = client->on_settled;
     void* ctx = client->on_settled_ctx;
     pthread_mutex_unlock(&client->lock);
@@ -643,7 +664,7 @@ int mcp_client_connect_servers(MCPClient* client) {
         return -1;
     }
     for (size_t i = 0; i < client->servers.count; i++) {
-        connect_one(client, i);
+        connect_one(client, i, 1);
     }
     LOG_INFO("Connected to %d/%zu MCP servers", mcp_client_counts(client).connected, client->servers.count);
     return 0;
@@ -673,7 +694,7 @@ static void fail_all_servers(MCPClient* client, const char* reason) {
 
 static void* connect_thread(void* arg) {
     ConnectJob* job = arg;
-    connect_one(job->client, job->index);
+    connect_one(job->client, job->index, 1);
     return NULL;
 }
 
@@ -705,7 +726,7 @@ int mcp_client_start_connect(MCPClient* client, MCPSettledFn on_settled, void* c
         if (pthread_create(&client->threads[client->thread_count], NULL, connect_thread, &jobs[i]) == 0) {
             client->thread_count++;
         } else {
-            connect_one(client, i);
+            connect_one(client, i, 1);
         }
     }
     /* Jobs outlive the threads that read them: they are freed with the client. */
@@ -736,7 +757,7 @@ const char* mcp_status_label(MCPServerStatus status) {
     switch (status) {
         case MCP_STATUS_CONNECTING: return "connecting";
         case MCP_STATUS_CONNECTED:  return "connected";
-        case MCP_STATUS_NEEDS_AUTH: return "needs authorization";
+        case MCP_STATUS_NEEDS_AUTH: return "needs sign-in";
         case MCP_STATUS_FAILED:     return "failed";
         case MCP_STATUS_SKIPPED:    return "skipped";
     }
@@ -817,6 +838,7 @@ MCPServerInfo* mcp_client_snapshot(MCPClient* client, size_t* count) {
         if (s->status != MCP_STATUS_CONNECTING) {
             snprintf(info->reason, sizeof(info->reason), "%s", s->connect_error);
             info->tool_count = s->tools.count;
+            snprintf(info->auth_scope, sizeof(info->auth_scope), "%s", s->auth_scope);
         }
         if (config->type == MCP_SERVER_STDIO && config->enabled && config->name) {
             mcp_server_log_path(config->name, info->log_path, sizeof(info->log_path));
@@ -825,6 +847,95 @@ MCPServerInfo* mcp_client_snapshot(MCPClient* client, size_t* count) {
     pthread_mutex_unlock(&client->lock);
     *count = infos ? n : 0;
     return infos;
+}
+
+int mcp_client_reconnect_server(MCPClient* client, const char* name) {
+    if (!client || !name || !client->initialized || !client->prepared) {
+        return -1;
+    }
+    pthread_mutex_lock(&client->lock);
+    MCPServerState* server = NULL;
+    size_t index = 0;
+    for (size_t i = 0; i < client->servers.count; i++) {
+        const char* n = client->servers.data[i].config->name;
+        if (n && strcmp(n, name) == 0) {
+            server = &client->servers.data[i];
+            index = i;
+            break;
+        }
+    }
+    if (!server || server->status == MCP_STATUS_CONNECTING) {
+        pthread_mutex_unlock(&client->lock);
+        return -1;
+    }
+    /* From here no new tool call picks this server; a call already running holds the
+     * request mutex, which is waited out before the transport goes away. */
+    server->status = MCP_STATUS_CONNECTING;
+    int in_use = server->initialized;
+    pthread_mutex_unlock(&client->lock);
+    if (in_use) {
+        pthread_mutex_lock(&server->request_mutex);
+        pthread_mutex_unlock(&server->request_mutex);
+    }
+
+    pthread_mutex_lock(&client->lock);
+    MCPServerConfig* config = server->config;
+    const int* cancel = server->cancel;
+    mcp_cleanup_server_state(server);
+    server->config = config;
+    server->cancel = cancel;
+    ToolFunctionArray_init(&server->tools);
+    pthread_mutex_unlock(&client->lock);
+
+    connect_one(client, index, 0);
+    return 0;
+}
+
+typedef struct {
+    void (*fn)(void*);
+    void* arg;
+} ActionJob;
+
+static void* action_thread_main(void* p) {
+    ActionJob job = *(ActionJob*)p;
+    free(p);
+    job.fn(job.arg);
+    return NULL;
+}
+
+int mcp_client_start_action(MCPClient* client, void (*fn)(void*), void* arg) {
+    if (!client || !fn) {
+        return -1;
+    }
+    if (client->action_started) {
+        pthread_join(client->action_thread, NULL);
+        client->action_started = 0;
+    }
+    ActionJob* job = malloc(sizeof(*job));
+    if (!job) {
+        return -1;
+    }
+    *job = (ActionJob){ fn, arg };
+    if (pthread_create(&client->action_thread, NULL, action_thread_main, job) != 0) {
+        free(job);
+        return -1;
+    }
+    client->action_started = 1;
+    return 0;
+}
+
+int mcp_client_sign_out(MCPClient* client, const char* name) {
+    if (!client || !name || !client->prepared) {
+        return -1;
+    }
+    for (size_t i = 0; i < client->config.servers.count; i++) {
+        const MCPServerConfig* config = &client->config.servers.data[i];
+        if (config->name && strcmp(config->name, name) == 0) {
+            mcp_oauth_sign_out(config);
+            return mcp_client_reconnect_server(client, name);
+        }
+    }
+    return -1;
 }
 
 int mcp_client_disconnect_servers(MCPClient* client) {
@@ -1092,6 +1203,20 @@ static void fill_error_result(ToolResult* result, const ToolCall* tool_call, con
     result->success = 0;
 }
 
+/* A connected server that now refuses us (revoked token, scope the tool needs) goes back to
+ * needing sign-in; its tools stay registered but fail until the user signs in again. */
+static void note_auth_required(MCPClient* client, MCPServerState* server, int more_scope) {
+    pthread_mutex_lock(&client->lock);
+    if (server->status == MCP_STATUS_CONNECTED) {
+        needs_sign_in_reason(client, more_scope, server->connect_error, sizeof(server->connect_error));
+        if (server->transport) {
+            snprintf(server->auth_scope, sizeof(server->auth_scope), "%s", server->transport->auth_scope);
+        }
+        server->status = MCP_STATUS_NEEDS_AUTH;
+    }
+    pthread_mutex_unlock(&client->lock);
+}
+
 int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolResult* result) {
     if (!client || !tool_call || !result) {
         LOG_ERROR("Invalid parameters for MCP tool execution");
@@ -1175,6 +1300,10 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
         cJSON* message_obj = cJSON_GetObjectItem(error_obj, "message");
         const char* error_msg = message_obj && cJSON_IsString(message_obj) ?
                                cJSON_GetStringValue(message_obj) : "Unknown MCP error";
+        cJSON* code_obj = cJSON_GetObjectItem(error_obj, "code");
+        if (cJSON_IsNumber(code_obj) && code_obj->valueint == MCP_RPC_AUTH_REQUIRED) {
+            note_auth_required(client, server, strstr(error_msg, "insufficient_scope") != NULL);
+        }
 
         fill_error_result(result, tool_call, error_msg);
         cJSON_Delete(response_json);
@@ -1266,6 +1395,14 @@ void mcp_client_cleanup(MCPClient* client) {
 
     LOG_DEBUG("Cleaning up MCP client");
 
+    /* Abort connects first so a reconnect running as an action ends quickly. */
+    __atomic_store_n(&client->cancel, 1, __ATOMIC_RELEASE);
+    if (client->action_started) {
+        pthread_join(client->action_thread, NULL);
+        client->action_started = 0;
+    }
+    mcp_signin_free(client->signin);
+    client->signin = NULL;
     mcp_client_disconnect_servers(client);
     pthread_mutex_destroy(&client->lock);
 
