@@ -175,6 +175,15 @@ static void test_queued_above_prompt(void) {
     TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
 }
 
+static void test_steering_above_queued(void) {
+    AppState s = with_status();
+    s.steering = {"now"};
+    s.queued = {"later"};
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("(steering) now", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("(queued) later", l[1].c_str());
+}
+
 static void test_narrow_status_keeps_model(void) {
     AppState s = with_status();
     s.status.model = "a-very-long-model-name-for-the-test";
@@ -334,6 +343,7 @@ int main(void) {
     RUN_TEST(test_idle_footer_hangs_off_answer);
     RUN_TEST(test_prompt_gap_below_output);
     RUN_TEST(test_queued_above_prompt);
+    RUN_TEST(test_steering_above_queued);
     RUN_TEST(test_narrow_status_keeps_model);
     RUN_TEST(test_spacing_matrix);
     RUN_TEST(test_long_text_item_renders_linearly);

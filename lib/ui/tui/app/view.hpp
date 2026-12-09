@@ -10,6 +10,8 @@ namespace tui::app {
 struct AppProps {
     Store<AppState>* store = nullptr;
     Callback<void(std::string)> on_submit;
+    Callback<void(std::string)> on_follow_up;
+    Callback<void(const std::string&)> on_change;
     Callback<void()> on_eof;
     Callback<void(std::string)> on_choose;  // a Choice item was picked: its value
     Callback<void()> on_choose_cancel;

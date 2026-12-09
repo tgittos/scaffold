@@ -306,6 +306,47 @@ static void test_recap_queued_during_turn(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(queued) /recap"), t.screen().c_str());
 }
 
+/* A turn with no tool rounds never takes the steering line, so it runs as
+ * the next turn. */
+static void test_steering_runs_next_when_turn_ends_first(void) {
+    Tty& t = open_tty(800);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    t.pump(200);
+    t.type("more\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(steering) more"), t.screen().c_str());
+    for (int i = 0; i < 100 && t.count("Hello there") < 2; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_MESSAGE(2, t.count("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("(steering)"), t.screen().c_str());
+}
+
+static void test_alt_enter_queues_follow_up(void) {
+    Tty& t = open_tty(800);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    t.pump(200);
+    t.type("later\x1b\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(queued) later"), t.screen().c_str());
+}
+
+/* The follow-up round is already in flight when the line is typed, so
+ * Ctrl+C finds it undelivered and puts it back in the prompt. */
+static void test_cancel_returns_steering_to_prompt(void) {
+    Tty& t = open_tty(2000, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("vector_db"), t.screen().c_str());
+    t.pump(300);
+    t.type("fix it\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(steering) fix it"), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
+    t.pump(300);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("> fix it", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+}
+
 static void test_one_shot_leaves_terminal_cooked(void) {
     Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_ONESHOT");
     int status = -1;
@@ -400,6 +441,9 @@ int main(void) {
     RUN_TEST(test_mode_choice_keeps_and_closes);
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
+    RUN_TEST(test_steering_runs_next_when_turn_ends_first);
+    RUN_TEST(test_alt_enter_queues_follow_up);
+    RUN_TEST(test_cancel_returns_steering_to_prompt);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_hangup_ends_repl);
     RUN_TEST(test_multiline_paste_is_one_message);

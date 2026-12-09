@@ -47,6 +47,8 @@ void ui_status_mode(int mode);
 void ui_status_agents(int count, const char *const *tasks, const int *elapsed_secs);
 void ui_status_invalidate_context(void);
 void ui_queued(const char *const *pending, int count);
+void ui_queued_steering(const char *const *pending, int count);
+void ui_steered(const char *text); /* a user message entering the running turn */
 void ui_flush(void); /* writes the calling thread's partial lines and flushes both streams */
 
 /* printf-style output (command views, notices from C). Each thread buffers
@@ -87,10 +89,13 @@ int ui_input_fd(void);
 int ui_wake_fd(void);
 int ui_timeout_ms(void);
 void ui_pump(int stdin_ready);
-/* Submitted prompt lines (malloc'd, the handler frees them) and end of input.
- * Installing a handler puts a terminal stdin in raw mode; NULL restores it. */
-void ui_set_line_handler(void (*on_line)(char *line), void (*on_eof)(void));
+/* Submitted prompt lines (malloc'd, the handler frees them; follow_up is set
+ * for the input.follow_up key) and end of input. Installing a handler puts a
+ * terminal stdin in raw mode; NULL restores it. */
+void ui_set_line_handler(void (*on_line)(char *line, int follow_up), void (*on_eof)(void));
 void ui_input_clear(void);
+/* Puts text back in the prompt, ahead of whatever is being typed. */
+void ui_input_restore(const char *text);
 void ui_resize_pending(void); /* async-signal-safe: for SIGWINCH */
 /* One-shot runs have no REPL loop: a thread pumps the terminal sink. */
 int ui_start_thread(void);

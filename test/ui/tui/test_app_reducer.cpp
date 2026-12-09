@@ -37,6 +37,21 @@ static void test_turn_builds_transcript_and_tokens(void) {
     TEST_ASSERT_FALSE(s.turn.has_value());
 }
 
+static void test_steered_message_splits_the_turn(void) {
+    AppState s;
+    reduce(s, ev::TurnStart{TurnKind::User, "hi"}, 0);
+    reduce(s, ev::TextDelta{"first"}, 0);
+    reduce(s, ev::RoundEnd{10, 5}, 0);
+    reduce(s, ev::Steered{"more\n"}, 0);
+    reduce(s, ev::TextDelta{"second"}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+    TEST_ASSERT_EQUAL(4, s.transcript.size());
+    TEST_ASSERT_EQUAL(ItemKind::Answer, s.transcript[1].kind);
+    TEST_ASSERT_EQUAL(ItemKind::UserMessage, s.transcript[2].kind);
+    TEST_ASSERT_EQUAL_STRING("more", s.transcript[2].text.c_str());
+    TEST_ASSERT_EQUAL(ItemKind::Answer, s.transcript[3].kind);
+}
+
 static void test_unsaved_turn_leaves_tokens(void) {
     AppState s;
     run_turn(s, TurnKind::Unsaved);
@@ -105,6 +120,9 @@ static void test_status_and_print(void) {
     TEST_ASSERT_EQUAL_STRING("a\nb", s.transcript[0].text.c_str());
     reduce(s, ev::Queued{{"x"}}, 0);
     TEST_ASSERT_EQUAL(1, s.queued.size());
+    reduce(s, ev::Queued{{"y", "z"}, true}, 0);
+    TEST_ASSERT_EQUAL(1, s.queued.size());
+    TEST_ASSERT_EQUAL(2, s.steering.size());
     reduce(s, ev::OpenView{"memory", ""}, 0);
     TEST_ASSERT_EQUAL_STRING("memory", s.open_view->c_str());
 }
@@ -185,6 +203,7 @@ static void test_print_keeps_blank_lines(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_turn_builds_transcript_and_tokens);
+    RUN_TEST(test_steered_message_splits_the_turn);
     RUN_TEST(test_unsaved_turn_leaves_tokens);
     RUN_TEST(test_cancel_appends_one_notice);
     RUN_TEST(test_error_item);

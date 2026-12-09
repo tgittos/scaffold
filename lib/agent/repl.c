@@ -33,6 +33,9 @@ static AgentSession* g_repl_session = NULL;
 static bool g_json_mode = false;
 static async_executor_t* g_executor = NULL;
 static message_queue_t* g_pending_queue = NULL;
+/* Lines the running turn takes in between tool rounds (session->steering_queue);
+ * NULL without the terminal sink, where every line waits for the turn. */
+static message_queue_t* g_steer_queue = NULL;
 /* Whether the running executor turn was opened by the REPL with
  * ui_turn_start (a turn command opens and closes its own). */
 static bool g_repl_owns_turn = false;
@@ -40,7 +43,7 @@ static bool g_repl_owns_turn = false;
 static char* g_input_buf = NULL;
 static size_t g_input_len = 0;
 
-static void repl_line_callback(char* line);
+static void repl_line_callback(char* line, int follow_up);
 static void repl_handle_executor_event(int event);
 
 /* Live = this project's goals that still have a supervisor beating a
@@ -92,10 +95,14 @@ static void repl_update_agent_status(SubagentManager *mgr) {
     status_line_update_agents(n, infos);
 }
 
-static void publish_queue(void) {
-    const char* pending[16];
-    const size_t n = message_queue_peek_all(g_pending_queue, pending, 16);
-    ui_queued(pending, (int)n);
+static void show_follow_ups(const char* const* messages, size_t count, void* ctx) {
+    (void)ctx;
+    ui_queued(messages, (int)count);
+}
+
+static void show_steering(const char* const* messages, size_t count, void* ctx) {
+    (void)ctx;
+    ui_queued_steering(messages, (int)count);
 }
 
 static int start_user_turn(const char* line) {
@@ -125,9 +132,9 @@ static void repl_quit(void) {
     g_repl_running = 0;
 }
 
-static void repl_on_eof(void) { repl_line_callback(NULL); }
+static void repl_on_eof(void) { repl_line_callback(NULL, 0); }
 
-static void repl_line_callback(char* line) {
+static void repl_line_callback(char* line, int follow_up) {
     if (line == NULL) {
         repl_quit();
         return;
@@ -149,7 +156,6 @@ static void repl_line_callback(char* line) {
         if (slash_command_is_turn(line) && g_executor != NULL) {
             if (async_executor_is_running(g_executor)) {
                 message_queue_push(g_pending_queue, line);
-                publish_queue();
                 free(line);
             } else {
                 start_command_turn(line);
@@ -161,12 +167,11 @@ static void repl_line_callback(char* line) {
         return;
     }
 
-    /* A turn is already running in the background: stage this message
-     * instead of blocking. It is sent (in order) once the current turn's
-     * executor event is handled. */
+    /* A turn is already running in the background: a steering line enters
+     * it before its next model request, a follow-up waits for it to end. */
     if (g_executor != NULL && async_executor_is_running(g_executor)) {
-        message_queue_push(g_pending_queue, line);
-        publish_queue();
+        const bool steer = !follow_up && g_steer_queue != NULL;
+        message_queue_push(steer ? g_steer_queue : g_pending_queue, line);
         free(line);
         return;
     }
@@ -217,10 +222,10 @@ static void read_plain_input(void) {
     if (n <= 0) {
         if (g_input_len > 0) {
             g_input_buf[g_input_len] = '\0';
-            repl_line_callback(strdup(g_input_buf));
+            repl_line_callback(strdup(g_input_buf), 0);
             g_input_len = 0;
         }
-        repl_line_callback(NULL);
+        repl_line_callback(NULL, 0);
         return;
     }
     char* grown = realloc(g_input_buf, g_input_len + (size_t)n + 1);
@@ -232,7 +237,7 @@ static void read_plain_input(void) {
     for (size_t i = 0; i < g_input_len && g_repl_running; i++) {
         if (g_input_buf[i] != '\n') continue;
         g_input_buf[i] = '\0';
-        repl_line_callback(strdup(g_input_buf + start));
+        repl_line_callback(strdup(g_input_buf + start), 0);
         start = i + 1;
     }
     memmove(g_input_buf, g_input_buf + start, g_input_len - start);
@@ -322,6 +327,12 @@ int repl_run_session(AgentSession* session, bool json_mode) {
 
     g_executor = async_executor_create(session);
     g_pending_queue = message_queue_create();
+    message_queue_observe(g_pending_queue, show_follow_ups, NULL);
+    if (tty_input) {
+        g_steer_queue = message_queue_create();
+        message_queue_observe(g_steer_queue, show_steering, NULL);
+        session->steering_queue = g_steer_queue;
+    }
 
     int notify_fd = -1;
     if (session->message_poller != NULL) {
@@ -429,6 +440,9 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     /* Cancels any in-flight turn and joins the thread before returning. */
     async_executor_destroy(g_executor);
     g_executor = NULL;
+    session->steering_queue = NULL;
+    message_queue_destroy(g_steer_queue);
+    g_steer_queue = NULL;
     message_queue_destroy(g_pending_queue);
     g_pending_queue = NULL;
     free(g_input_buf);
@@ -447,9 +461,30 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     return 0;
 }
 
+/* Cancelled, the lines not yet delivered go back to the prompt instead of
+ * starting turns of their own. */
+static void restore_queued_input(void) {
+    char* steer = message_queue_take_all(g_steer_queue, "\n");
+    char* follow = message_queue_take_all(g_pending_queue, "\n");
+    if (steer != NULL && follow != NULL) {
+        const size_t len = strlen(steer) + 1 + strlen(follow) + 1;
+        char* both = malloc(len);
+        if (both != NULL) {
+            snprintf(both, len, "%s\n%s", steer, follow);
+            ui_input_restore(both);
+            free(both);
+        }
+    } else {
+        ui_input_restore(steer != NULL ? steer : follow);
+    }
+    free(steer);
+    free(follow);
+}
+
 /* Handle one event from the async executor's notification pipe: end the
  * turn the REPL opened (a turn command ends its own), and start the next
- * queued message (if any). Event types are ASYNC_EVENT_COMPLETE/ERROR/
+ * queued message (if any): steering the turn never took first, then
+ * follow-ups. Event types are ASYNC_EVENT_COMPLETE/ERROR/
  * INTERRUPTED; 0 means no event was available and -1 means
  * pipe_notifier_recv() itself failed — both are no-ops here. */
 static void repl_handle_executor_event(int event) {
@@ -475,9 +510,20 @@ static void repl_handle_executor_event(int event) {
         g_repl_owns_turn = false;
     }
 
+    if (event == ASYNC_EVENT_INTERRUPTED && g_steer_queue != NULL) {
+        restore_queued_input();
+        return;
+    }
+
+    char* steer = message_queue_take_all(g_steer_queue, "\n\n");
+    if (steer != NULL) {
+        start_user_turn(steer);
+        free(steer);
+        return;
+    }
+
     char* next = message_queue_pop(g_pending_queue);
     if (next != NULL) {
-        publish_queue();
         if (slash_command_is_turn(next)) {
             start_command_turn(next);
         } else {
