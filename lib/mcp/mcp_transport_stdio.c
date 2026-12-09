@@ -253,6 +253,7 @@ static int stdio_connect(MCPTransport *transport, const MCPServerConfig *config)
     /* Parent process */
     spawn_plan_free(&plan);
     data->process_id = pid;
+    data->eof = 0;
     data->stdin_fd = stdin_pipe[1];
     data->stdout_fd = stdout_pipe[0];
 
@@ -296,13 +297,38 @@ static int stdio_disconnect(MCPTransport *transport) {
     if (data->process_id > 0) {
         kill(data->process_id, SIGTERM);
         int status;
-        waitpid(data->process_id, &status, WNOHANG);
+        pid_t reaped = 0;
+        for (int i = 0; i < 100 && reaped == 0; i++) {
+            reaped = waitpid(data->process_id, &status, WNOHANG);
+            if (reaped == 0) {
+                usleep(10000);
+            }
+        }
+        if (reaped == 0) {
+            kill(data->process_id, SIGKILL);
+            waitpid(data->process_id, &status, 0);
+        }
         data->process_id = 0;
     }
+    data->read_len = 0;
+    data->eof = 0;
 
     transport->connected = 0;
 
     LOG_INFO("STDIO transport: disconnected");
+    return 0;
+}
+
+static int stdio_is_alive(MCPTransport *transport) {
+    StdioTransportData *data = transport ? transport->data : NULL;
+    if (!data || data->process_id <= 0 || data->eof) {
+        return 0;
+    }
+    int status;
+    if (waitpid(data->process_id, &status, WNOHANG) == 0) {
+        return 1;
+    }
+    data->process_id = 0;
     return 0;
 }
 
@@ -384,6 +410,7 @@ static int fill_read_buffer(StdioTransportData *data, int wait_ms) {
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         return 0;
     }
+    data->eof = 1;
     return -1;  /* EOF or read error */
 }
 
@@ -481,5 +508,6 @@ const MCPTransportOps mcp_transport_stdio_ops = {
     .connect = stdio_connect,
     .disconnect = stdio_disconnect,
     .send_request = stdio_send_request,
+    .is_alive = stdio_is_alive,
     .destroy = stdio_destroy
 };

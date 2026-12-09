@@ -64,6 +64,16 @@ typedef struct MCPTransportOps {
     int (*open_legacy_sse)(MCPTransport *transport);
 
     /*
+     * Non-blocking liveness check. For STDIO, reports whether the child process
+     * is still running (a process found exited is reaped). A process whose
+     * stdout has reached EOF counts as not alive. NULL means the
+     * transport has no process of its own and is always alive.
+     *
+     * Returns: 1 if alive, 0 if not.
+     */
+    int (*is_alive)(MCPTransport *transport);
+
+    /*
      * Free resources associated with the transport.
      */
     void (*destroy)(MCPTransport *transport);
@@ -114,6 +124,7 @@ typedef struct {
     char *read_buf;       /* Bytes read past the last complete line */
     size_t read_len;
     size_t read_cap;
+    int eof;              /* stdout reached EOF or failed to read */
 } StdioTransportData;
 
 /*
