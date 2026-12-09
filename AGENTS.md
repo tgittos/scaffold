@@ -11,6 +11,13 @@ Run every command in this section through the Docker devcontainer. The Cosmopoli
 
 ```bash
 docker build -t scaffold-dev .devcontainer/   # once; skip if the image already exists
+scripts/docker-build.sh                       # runs ./scripts/build.sh
+scripts/docker-build.sh sh -c "./scripts/build.sh && ./scripts/run_tests.sh -q"
+```
+
+The wrapper names the container `scaffold-build-<checkout dir>` and mounts the `scaffold-deps` volume at `/cache`, where `./scripts/build.sh` keeps third-party dependencies keyed by `scripts/deps-hash.sh` and shared across worktrees. Stop only your own container, by that name. Fallback without the wrapper (dependencies build in-tree):
+
+```bash
 docker run --rm --privileged \
     -v <checkout-path>:/workspaces/ralph \
     -w /workspaces/ralph \
