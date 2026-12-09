@@ -62,19 +62,19 @@ void test_get_text_non_default_returns_content(void) {
     const char* plan_text = prompt_mode_get_text(PROMPT_MODE_PLAN);
     TEST_ASSERT_NOT_NULL(plan_text);
     TEST_ASSERT_TRUE(strlen(plan_text) > 0);
-    TEST_ASSERT_NOT_NULL(strstr(plan_text, "PLAN mode"));
+    TEST_ASSERT_NOT_NULL(strstr(plan_text, "You are in plan mode"));
 
     const char* explore_text = prompt_mode_get_text(PROMPT_MODE_EXPLORE);
     TEST_ASSERT_NOT_NULL(explore_text);
-    TEST_ASSERT_NOT_NULL(strstr(explore_text, "EXPLORE mode"));
+    TEST_ASSERT_NOT_NULL(strstr(explore_text, "You are in explore mode"));
 
     const char* debug_text = prompt_mode_get_text(PROMPT_MODE_DEBUG);
     TEST_ASSERT_NOT_NULL(debug_text);
-    TEST_ASSERT_NOT_NULL(strstr(debug_text, "DEBUG mode"));
+    TEST_ASSERT_NOT_NULL(strstr(debug_text, "You are in debug mode"));
 
     const char* review_text = prompt_mode_get_text(PROMPT_MODE_REVIEW);
     TEST_ASSERT_NOT_NULL(review_text);
-    TEST_ASSERT_NOT_NULL(strstr(review_text, "REVIEW mode"));
+    TEST_ASSERT_NOT_NULL(strstr(review_text, "You are in review mode"));
 }
 
 void test_get_text_out_of_range(void) {
