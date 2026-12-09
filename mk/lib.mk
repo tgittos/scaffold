@@ -43,6 +43,7 @@ LIB_TOOLS_SOURCES := \
     $(LIBDIR)/tools/builtin_tools.c \
     $(LIBDIR)/tools/memory_tool.c \
     $(LIBDIR)/tools/mode_tool.c \
+    $(LIBDIR)/tools/problem_tool.c \
     $(LIBDIR)/tools/messaging_tool.c \
     $(LIBDIR)/tools/pdf_tool.c \
     $(LIBDIR)/tools/todo_manager.c \

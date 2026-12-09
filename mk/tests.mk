@@ -402,6 +402,7 @@ $(eval $(call def_test_lib,task_commands,ui/test_task_commands,))
 $(eval $(call def_test_lib,agent_commands,ui/test_agent_commands,))
 $(eval $(call def_test_lib,goal_commands,ui/test_goal_commands,))
 $(eval $(call def_test_lib,mode_tool,tools/test_mode_tool,))
+$(eval $(call def_test_lib,problem_tool,tools/test_problem_tool,))
 $(eval $(call def_test_lib,mode_commands,ui/test_mode_commands,))
 $(eval $(call def_test_lib,status_line,ui/test_status_line,))
 $(eval $(call def_test_lib,context_mode_injection,agent/test_context_mode_injection,))
@@ -435,7 +436,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status \
-    slash_commands task_commands agent_commands goal_commands mode_tool mode_commands status_line \
+    slash_commands task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
     goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait ui_sinks ui_capture recap
 
