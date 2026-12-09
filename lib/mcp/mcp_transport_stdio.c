@@ -17,9 +17,154 @@
 #include <errno.h>
 #include <sys/select.h>
 #include <time.h>
+#include <sys/stat.h>
+#include "../util/app_home.h"
 #include <cJSON.h>
 
 #define STDIO_REQUEST_TIMEOUT_MS 30000
+
+/* Exit status of a child whose command could not be executed. */
+#define STDIO_EXEC_FAILED 127
+
+extern char **environ;
+
+/* execve needs a path: a command with a slash is used as is, a bare name is searched
+ * for in `path_list`. Returns a malloc'd path, or NULL when none is executable. */
+static char *resolve_command(const char *command, const char *path_list) {
+    if (strchr(command, '/')) {
+        return strdup(command);
+    }
+    if (!path_list) {
+        return NULL;
+    }
+    size_t cmd_len = strlen(command);
+    for (const char *dir = path_list; ; ) {
+        const char *end = strchr(dir, ':');
+        size_t dir_len = end ? (size_t)(end - dir) : strlen(dir);
+        char *candidate = malloc(dir_len + cmd_len + 3);
+        if (!candidate) {
+            return NULL;
+        }
+        snprintf(candidate, dir_len + cmd_len + 3, "%.*s/%s", (int)(dir_len ? dir_len : 1), dir_len ? dir : ".", command);
+        if (access(candidate, X_OK) == 0) {
+            return candidate;
+        }
+        free(candidate);
+        if (!end) {
+            return NULL;
+        }
+        dir = end + 1;
+    }
+}
+
+/* Everything the child needs, built before fork() so the child only calls
+ * async-signal-safe functions: no malloc, setenv or logging between fork and exec. */
+typedef struct {
+    char *path;
+    char **argv;
+    char **envp;
+    char **owned;      /* "KEY=value" strings created for envp */
+    size_t owned_count;
+} SpawnPlan;
+
+static void spawn_plan_free(SpawnPlan *plan) {
+    free(plan->path);
+    free(plan->argv);
+    free(plan->envp);
+    for (size_t i = 0; i < plan->owned_count; i++) {
+        free(plan->owned[i]);
+    }
+    free(plan->owned);
+    memset(plan, 0, sizeof(*plan));
+}
+
+static int spawn_plan_build(SpawnPlan *plan, const MCPServerConfig *config) {
+    memset(plan, 0, sizeof(*plan));
+    size_t env_count = 0;
+    while (environ && environ[env_count]) {
+        env_count++;
+    }
+
+    plan->argv = calloc(config->args.count + 2, sizeof(char *));
+    plan->envp = calloc(env_count + config->env_vars.count + 1, sizeof(char *));
+    plan->owned = calloc(config->env_vars.count + 1, sizeof(char *));
+    if (!plan->argv || !plan->envp || !plan->owned) {
+        spawn_plan_free(plan);
+        return -1;
+    }
+
+    plan->argv[0] = config->command;
+    for (size_t i = 0; i < config->args.count; i++) {
+        plan->argv[i + 1] = config->args.data[i];
+    }
+
+    /* Configured variables replace inherited ones of the same name. */
+    size_t n = 0;
+    for (size_t i = 0; i < env_count; i++) {
+        int replaced = 0;
+        for (size_t j = 0; j < config->env_vars.count; j++) {
+            size_t key_len = strlen(config->env_vars.data[j].key);
+            replaced |= strncmp(environ[i], config->env_vars.data[j].key, key_len) == 0 && environ[i][key_len] == '=';
+        }
+        if (!replaced) {
+            plan->envp[n++] = environ[i];
+        }
+    }
+    const char *path_list = getenv("PATH");
+    for (size_t j = 0; j < config->env_vars.count; j++) {
+        const KeyValue *kv = &config->env_vars.data[j];
+        size_t len = strlen(kv->key) + strlen(kv->value) + 2;
+        char *entry = malloc(len);
+        if (!entry) {
+            spawn_plan_free(plan);
+            return -1;
+        }
+        snprintf(entry, len, "%s=%s", kv->key, kv->value);
+        plan->owned[plan->owned_count++] = entry;
+        plan->envp[n++] = entry;
+        if (strcmp(kv->key, "PATH") == 0) {
+            path_list = kv->value;
+        }
+    }
+
+    plan->path = resolve_command(config->command, path_list);
+    return 0;
+}
+
+/* Opens the append-only stderr log for a server and writes a header for this start.
+ * Falls back to /dev/null; returns -1 when that fails too, and the child then closes
+ * its stderr so it never inherits the terminal. */
+static int open_stderr_log(const MCPServerConfig *config) {
+    char path[512];
+    int fd = -1;
+    if (mcp_server_log_path(config->name, path, sizeof(path)) == 0) {
+        char *slash = strrchr(path, '/');
+        if (slash) {
+            app_home_ensure_exists();
+            *slash = '\0';
+            mkdir(path, 0700);
+            *slash = '/';
+        }
+        fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    }
+    if (fd < 0) {
+        LOG_WARN("STDIO transport: cannot open the stderr log for %s; discarding its stderr", config->name);
+        return open("/dev/null", O_WRONLY | O_CLOEXEC);
+    }
+
+    char stamp[32];
+    time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    char header[512];
+    int len = snprintf(header, sizeof(header), "--- %s starting %s\n", stamp, config->command);
+    if (len > 0) {
+        ssize_t ignored = write(fd, header, (size_t)(len < (int)sizeof(header) ? len : (int)sizeof(header) - 1));
+        (void)ignored;
+    }
+    return fd;
+}
 
 static int stdio_connect(MCPTransport *transport, const MCPServerConfig *config) {
     if (!transport || !config) {
@@ -43,21 +188,40 @@ static int stdio_connect(MCPTransport *transport, const MCPServerConfig *config)
 
     int stdin_pipe[2], stdout_pipe[2];
 
-    if (pipe(stdin_pipe) == -1) {
+    if (pipe2(stdin_pipe, O_CLOEXEC) == -1) {
         LOG_ERROR("STDIO transport: failed to create stdin pipe: %s", strerror(errno));
         return -1;
     }
 
-    if (pipe(stdout_pipe) == -1) {
+    if (pipe2(stdout_pipe, O_CLOEXEC) == -1) {
         LOG_ERROR("STDIO transport: failed to create stdout pipe: %s", strerror(errno));
         close(stdin_pipe[0]);
         close(stdin_pipe[1]);
         return -1;
     }
 
+    int stderr_fd = open_stderr_log(config);
+
+    SpawnPlan plan;
+    if (spawn_plan_build(&plan, config) != 0) {
+        LOG_ERROR("STDIO transport: out of memory preparing %s", config->name);
+        if (stderr_fd >= 0) {
+            close(stderr_fd);
+        }
+        close(stdin_pipe[0]);
+        close(stdin_pipe[1]);
+        close(stdout_pipe[0]);
+        close(stdout_pipe[1]);
+        return -1;
+    }
+
     pid_t pid = fork();
     if (pid == -1) {
         LOG_ERROR("STDIO transport: failed to fork: %s", strerror(errno));
+        spawn_plan_free(&plan);
+        if (stderr_fd >= 0) {
+            close(stderr_fd);
+        }
         close(stdin_pipe[0]);
         close(stdin_pipe[1]);
         close(stdout_pipe[0]);
@@ -66,43 +230,35 @@ static int stdio_connect(MCPTransport *transport, const MCPServerConfig *config)
     }
 
     if (pid == 0) {
-        /* Child process */
+        /* Child process: only async-signal-safe calls from here to exec. */
         dup2(stdin_pipe[0], STDIN_FILENO);
         dup2(stdout_pipe[1], STDOUT_FILENO);
+        if (stderr_fd >= 0) {
+            dup2(stderr_fd, STDERR_FILENO);
+        } else {
+            close(STDERR_FILENO);
+        }
 
         close(stdin_pipe[1]);
         close(stdout_pipe[0]);
         close(stdin_pipe[0]);
         close(stdout_pipe[1]);
 
-        /* Set environment variables */
-        for (size_t i = 0; i < config->env_vars.count; i++) {
-            setenv(config->env_vars.data[i].key,
-                   config->env_vars.data[i].value, 1);
+        if (plan.path) {
+            execve(plan.path, plan.argv, plan.envp);
         }
-
-        /* Build argv array */
-        char **argv = malloc((config->args.count + 2) * sizeof(char *));
-        if (!argv) {
-            _exit(1);
-        }
-
-        argv[0] = config->command;
-        for (size_t i = 0; i < config->args.count; i++) {
-            argv[i + 1] = config->args.data[i];
-        }
-        argv[config->args.count + 1] = NULL;
-
-        execvp(config->command, argv);
-        LOG_ERROR("STDIO transport: execvp failed: %s", strerror(errno));
-        _exit(1);
+        _exit(STDIO_EXEC_FAILED);
     }
 
     /* Parent process */
+    spawn_plan_free(&plan);
     data->process_id = pid;
     data->stdin_fd = stdin_pipe[1];
     data->stdout_fd = stdout_pipe[0];
 
+    if (stderr_fd >= 0) {
+        close(stderr_fd);
+    }
     close(stdin_pipe[0]);
     close(stdout_pipe[1]);
 
@@ -231,6 +387,20 @@ static int fill_read_buffer(StdioTransportData *data, int wait_ms) {
     return -1;  /* EOF or read error */
 }
 
+/* Describes how the child exited, for the log, when it already has. */
+static const char *exit_note(StdioTransportData *data, char *buf, size_t size) {
+    int status = 0;
+    if (data->process_id > 0 && waitpid(data->process_id, &status, WNOHANG) == data->process_id) {
+        data->process_id = 0;
+        if (WIFEXITED(status)) {
+            snprintf(buf, size, " (exit status %d%s)", WEXITSTATUS(status),
+                     WEXITSTATUS(status) == STDIO_EXEC_FAILED ? ", command could not be executed" : "");
+            return buf;
+        }
+    }
+    return "";
+}
+
 static int stdio_send_request(MCPTransport *transport, const char *request, char **response) {
     if (!transport || !transport->connected || !request || !response) {
         return -1;
@@ -262,6 +432,7 @@ static int stdio_send_request(MCPTransport *transport, const char *request, char
 
     /* Lines that are not the response to this request (notifications, replies
      * to requests that already timed out) are discarded. */
+    char note[96] = "";
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
     for (;;) {
@@ -280,7 +451,7 @@ static int stdio_send_request(MCPTransport *transport, const char *request, char
             return -1;
         }
         if (fill_read_buffer(data, remaining < 100 ? (int)remaining : 100) != 0) {
-            LOG_ERROR("STDIO transport: server closed the connection");
+            LOG_ERROR("STDIO transport: server closed the connection%s", exit_note(data, note, sizeof(note)));
             return -1;
         }
     }

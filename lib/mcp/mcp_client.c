@@ -8,6 +8,7 @@
 #include <cJSON.h>
 #include "../util/app_home.h"
 #include "../ui/tui/app/ui.h"
+#include <ctype.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,6 +86,12 @@ int mcp_client_init(MCPClient* client) {
 
     if (MCPServerStateArray_init(&client->servers) != 0) {
         LOG_ERROR("Failed to initialize server state array");
+        MCPServerConfigArray_destroy(&client->config.servers);
+        return -1;
+    }
+
+    if (pthread_mutex_init(&client->lock, NULL) != 0) {
+        MCPServerStateArray_destroy(&client->servers);
         MCPServerConfigArray_destroy(&client->config.servers);
         return -1;
     }
@@ -329,6 +336,7 @@ int mcp_client_add_servers_json(MCPClient* client, const cJSON* servers, const c
         const char* type_name = config.type == MCP_SERVER_STDIO ? "stdio" :
                                 config.type == MCP_SERVER_SSE ? "sse" : "http";
         char* name_copy = strdup(config.name);
+        config.source = source ? strdup(source) : NULL;
         if (mcp_client_upsert_server_config(client, config) != 0) {
             LOG_ERROR("Failed to add server config %s", name_copy ? name_copy : "");
             mcp_cleanup_server_config(&config);
@@ -520,45 +528,290 @@ int mcp_send_request(MCPServerState* server, const char* method, const char* par
     return result;
 }
 
+/* Asks the server for its tools and stores them in server->tools. */
+static int fetch_tools(MCPServerState* server) {
+    char* response = NULL;
+    if (mcp_send_request(server, "tools/list", NULL, &response) != 0 || !response) {
+        snprintf(server->connect_error, sizeof(server->connect_error), "tools/list failed");
+        return -1;
+    }
+
+    ToolFunction* tools = NULL;
+    int tool_count = 0;
+    int rc = mcp_parse_tools(response, &tools, &tool_count);
+    free(response);
+    if (rc != 0) {
+        snprintf(server->connect_error, sizeof(server->connect_error), "tools/list returned an invalid reply");
+        return -1;
+    }
+
+    for (int i = 0; i < tool_count; i++) {
+        if (ToolFunctionArray_push(&server->tools, tools[i]) != 0) {
+            LOG_ERROR("Failed to add tool to array");
+            free_tool_function(&tools[i]);
+        }
+    }
+    free(tools);
+    LOG_INFO("Server %s provides %zu tools", server->config->name, server->tools.count);
+    return 0;
+}
+
+/* One entry per configured server, in config order. Runs once, before any thread
+ * starts, so the array never moves while workers hold pointers into it. */
+static int prepare_servers(MCPClient* client) {
+    if (client->prepared) {
+        return 0;
+    }
+    for (size_t i = 0; i < client->config.servers.count; i++) {
+        MCPServerState state;
+        memset(&state, 0, sizeof(state));
+        state.config = &client->config.servers.data[i];
+        if (ToolFunctionArray_init(&state.tools) != 0 ||
+            MCPServerStateArray_push(&client->servers, state) != 0) {
+            ToolFunctionArray_destroy(&state.tools);
+            return -1;
+        }
+    }
+    client->pending = client->servers.count;
+    client->prepared = 1;
+    return 0;
+}
+
+/* Connects server `index` and publishes its final status. Everything but the status
+ * is written before the lock is taken, so a reader that sees a settled status under
+ * the lock sees the rest of the entry too. */
+static void connect_one(MCPClient* client, size_t index) {
+    MCPServerState* server = &client->servers.data[index];
+    MCPServerConfig* config = server->config;
+    char reason[sizeof(server->connect_error)] = "";
+    MCPServerStatus status = MCP_STATUS_CONNECTED;
+    int reset = 0;
+
+    if (!config->enabled || !config->name) {
+        status = MCP_STATUS_SKIPPED;
+        snprintf(reason, sizeof(reason), "%s", config->skip_reason ? config->skip_reason : "disabled");
+    } else if (mcp_connect_server(server) != 0 || fetch_tools(server) != 0) {
+        snprintf(reason, sizeof(reason), "%s", server->connect_error[0] ? server->connect_error : "connection failed");
+        status = strstr(reason, "needs authorization") ? MCP_STATUS_NEEDS_AUTH : MCP_STATUS_FAILED;
+        LOG_ERROR("MCP server %s: %s", config->name, reason);
+        reset = 1;
+    }
+
+    /* The entry is reset and its final status published in one critical section, so
+     * a reader never sees it half-cleared. */
+    pthread_mutex_lock(&client->lock);
+    if (reset) {
+        const int* cancel = server->cancel;
+        mcp_cleanup_server_state(server);
+        server->config = config;
+        server->cancel = cancel;
+        ToolFunctionArray_init(&server->tools);
+    }
+    if (status != MCP_STATUS_CONNECTED) {
+        snprintf(server->connect_error, sizeof(server->connect_error), "%s", reason);
+    }
+    server->status = status;
+    int last = client->pending > 0 && --client->pending == 0;
+    MCPSettledFn on_settled = client->on_settled;
+    void* ctx = client->on_settled_ctx;
+    pthread_mutex_unlock(&client->lock);
+
+    if (last && on_settled) {
+        on_settled(client, ctx);
+    }
+}
+
 int mcp_client_connect_servers(MCPClient* client) {
     if (!client || !client->initialized) {
         LOG_ERROR("MCP client not initialized");
         return -1;
     }
+    if (prepare_servers(client) != 0) {
+        return -1;
+    }
+    for (size_t i = 0; i < client->servers.count; i++) {
+        connect_one(client, i);
+    }
+    LOG_INFO("Connected to %d/%zu MCP servers", mcp_client_counts(client).connected, client->servers.count);
+    return 0;
+}
 
-    if (client->config.servers.count == 0) {
-        LOG_DEBUG("No MCP servers to connect");
+typedef struct {
+    MCPClient* client;
+    size_t index;
+} ConnectJob;
+
+/* Settles every server as failed so the summary still prints. */
+static void fail_all_servers(MCPClient* client, const char* reason) {
+    pthread_mutex_lock(&client->lock);
+    for (size_t i = 0; i < client->servers.count; i++) {
+        MCPServerState* server = &client->servers.data[i];
+        snprintf(server->connect_error, sizeof(server->connect_error), "%s", reason);
+        server->status = MCP_STATUS_FAILED;
+    }
+    client->pending = 0;
+    MCPSettledFn on_settled = client->on_settled;
+    void* ctx = client->on_settled_ctx;
+    pthread_mutex_unlock(&client->lock);
+    if (on_settled) {
+        on_settled(client, ctx);
+    }
+}
+
+static void* connect_thread(void* arg) {
+    ConnectJob* job = arg;
+    connect_one(job->client, job->index);
+    return NULL;
+}
+
+int mcp_client_start_connect(MCPClient* client, MCPSettledFn on_settled, void* ctx) {
+    if (!client || !client->initialized || client->threads) {
+        return -1;
+    }
+    if (prepare_servers(client) != 0) {
+        return -1;
+    }
+    size_t n = client->servers.count;
+    if (n == 0) {
         return 0;
     }
 
-    for (size_t i = 0; i < client->config.servers.count; i++) {
-        MCPServerState server;
-        memset(&server, 0, sizeof(MCPServerState));
-
-        if (ToolFunctionArray_init(&server.tools) != 0) {
-            LOG_ERROR("Failed to initialize tools array");
-            continue;
-        }
-
-        server.config = &client->config.servers.data[i];
-
-        if (mcp_connect_server(&server) == 0) {
-            if (MCPServerStateArray_push(&client->servers, server) != 0) {
-                LOG_ERROR("Failed to add server state to array");
-                mcp_cleanup_server_state(&server);
-            } else {
-                LOG_INFO("Successfully connected to MCP server: %s", server.config->name);
-            }
+    client->on_settled = on_settled;
+    client->on_settled_ctx = ctx;
+    client->threads = calloc(n, sizeof(pthread_t));
+    ConnectJob* jobs = calloc(n, sizeof(ConnectJob));
+    if (!client->threads || !jobs) {
+        free(client->threads);
+        free(jobs);
+        client->threads = NULL;
+        fail_all_servers(client, "out of memory");
+        return -1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        jobs[i] = (ConnectJob){ client, i };
+        if (pthread_create(&client->threads[client->thread_count], NULL, connect_thread, &jobs[i]) == 0) {
+            client->thread_count++;
         } else {
-            LOG_ERROR("Failed to connect to MCP server: %s", server.config->name);
-            ui_printf(UI_ERR, "Warning: MCP server '%s' unavailable: %s\n", server.config->name,
-                      server.connect_error[0] ? server.connect_error : "connection failed");
-            mcp_cleanup_server_state(&server);
+            connect_one(client, i);
         }
     }
-
-    LOG_INFO("Connected to %zu/%zu MCP servers", client->servers.count, client->config.servers.count);
+    /* Jobs outlive the threads that read them: they are freed with the client. */
+    client->jobs = jobs;
     return 0;
+}
+
+MCPStatusCounts mcp_client_counts(MCPClient* client) {
+    MCPStatusCounts counts = {0};
+    if (!client) {
+        return counts;
+    }
+    pthread_mutex_lock(&client->lock);
+    for (size_t i = 0; i < client->servers.count; i++) {
+        switch (client->servers.data[i].status) {
+            case MCP_STATUS_CONNECTING: counts.connecting++; break;
+            case MCP_STATUS_CONNECTED:  counts.connected++; break;
+            case MCP_STATUS_NEEDS_AUTH: counts.needs_auth++; break;
+            case MCP_STATUS_FAILED:     counts.failed++; break;
+            case MCP_STATUS_SKIPPED:    counts.skipped++; break;
+        }
+    }
+    pthread_mutex_unlock(&client->lock);
+    return counts;
+}
+
+const char* mcp_status_label(MCPServerStatus status) {
+    switch (status) {
+        case MCP_STATUS_CONNECTING: return "connecting";
+        case MCP_STATUS_CONNECTED:  return "connected";
+        case MCP_STATUS_NEEDS_AUTH: return "needs authorization";
+        case MCP_STATUS_FAILED:     return "failed";
+        case MCP_STATUS_SKIPPED:    return "skipped";
+    }
+    return "unknown";
+}
+
+int mcp_format_summary(const MCPStatusCounts* counts, int hint, char* out, size_t out_size) {
+    if (!out || out_size == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!counts) {
+        return 0;
+    }
+    const struct { int n; const char* label; } parts[] = {
+        { counts->connecting, "connecting" },
+        { counts->connected, "connected" },
+        { counts->needs_auth, "need sign-in" },
+        { counts->failed, "failed" },
+        { counts->skipped, "skipped" },
+    };
+    size_t len = (size_t)snprintf(out, out_size, "MCP:");
+    int any = 0;
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+        if (parts[i].n > 0 && len < out_size) {
+            len += (size_t)snprintf(out + len, out_size - len, "%s %d %s", any ? "," : "", parts[i].n, parts[i].label);
+            any = 1;
+        }
+    }
+    if (!any) {
+        out[0] = '\0';
+        return 0;
+    }
+    if (hint && len < out_size) {
+        snprintf(out + len, out_size - len, " \xe2\x80\x94 /mcp for details");
+    }
+    return 1;
+}
+
+int mcp_server_log_path(const char* name, char* out, size_t out_size) {
+    if (!name || !out) {
+        return -1;
+    }
+    char file[160];
+    size_t n = (size_t)snprintf(file, sizeof(file), "logs/mcp-");
+    for (const char* p = name; *p && n + 5 < sizeof(file); p++) {
+        unsigned char c = (unsigned char)*p;
+        file[n++] = (isalnum(c) || c == '.' || c == '-' || c == '_') ? (char)c : '_';
+    }
+    snprintf(file + n, sizeof(file) - n, ".log");
+
+    char* path = app_home_path(file);
+    if (!path) {
+        return -1;
+    }
+    int fits = snprintf(out, out_size, "%s", path) < (int)out_size;
+    free(path);
+    return fits ? 0 : -1;
+}
+
+MCPServerInfo* mcp_client_snapshot(MCPClient* client, size_t* count) {
+    if (count) {
+        *count = 0;
+    }
+    if (!client || !count) {
+        return NULL;
+    }
+    pthread_mutex_lock(&client->lock);
+    size_t n = client->servers.count;
+    MCPServerInfo* infos = calloc(n ? n : 1, sizeof(MCPServerInfo));
+    for (size_t i = 0; infos && i < n; i++) {
+        const MCPServerState* s = &client->servers.data[i];
+        const MCPServerConfig* config = &client->config.servers.data[i];
+        MCPServerInfo* info = &infos[i];
+        info->status = s->status;
+        snprintf(info->name, sizeof(info->name), "%s", config->name ? config->name : "");
+        snprintf(info->source, sizeof(info->source), "%s", config->source ? config->source : "");
+        if (s->status != MCP_STATUS_CONNECTING) {
+            snprintf(info->reason, sizeof(info->reason), "%s", s->connect_error);
+            info->tool_count = s->tools.count;
+        }
+        if (config->type == MCP_SERVER_STDIO && config->enabled && config->name) {
+            mcp_server_log_path(config->name, info->log_path, sizeof(info->log_path));
+        }
+    }
+    pthread_mutex_unlock(&client->lock);
+    *count = infos ? n : 0;
+    return infos;
 }
 
 int mcp_client_disconnect_servers(MCPClient* client) {
@@ -568,11 +821,23 @@ int mcp_client_disconnect_servers(MCPClient* client) {
 
     LOG_INFO("Disconnecting from %zu MCP servers", client->servers.count);
 
+    /* ponytail: waits for a connect already in flight (at most the 30 s request
+     * timeout); interrupting it would need the transport to be cancellable. */
+    for (size_t i = 0; i < client->thread_count; i++) {
+        pthread_join(client->threads[i], NULL);
+    }
+    free(client->threads);
+    free(client->jobs);
+    client->threads = NULL;
+    client->jobs = NULL;
+    client->thread_count = 0;
+
     for (size_t i = 0; i < client->servers.count; i++) {
         mcp_cleanup_server_state(&client->servers.data[i]);
     }
 
     MCPServerStateArray_destroy(&client->servers);
+    client->prepared = 0;
 
     LOG_INFO("Disconnected from all MCP servers");
     return 0;
@@ -744,70 +1009,66 @@ static ToolParameter* deep_copy_parameters(const ToolParameter* src, int count) 
     return dst;
 }
 
+static int registry_has_tool(const ToolRegistry* registry, const char* name) {
+    for (size_t i = 0; i < registry->functions.count; i++) {
+        if (strcmp(registry->functions.data[i].name, name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int mcp_client_register_tools(MCPClient* client, ToolRegistry* registry) {
     if (!client || !registry) {
         LOG_ERROR("Invalid parameters for MCP tool registration");
         return -1;
     }
 
-    if (client->servers.count == 0) {
-        LOG_DEBUG("No active MCP servers to register tools from");
-        return 0;
-    }
-
+    pthread_mutex_lock(&client->lock);
     for (size_t i = 0; i < client->servers.count; i++) {
         MCPServerState* server = &client->servers.data[i];
+        if (server->status != MCP_STATUS_CONNECTED || server->tools_registered) {
+            continue;
+        }
+        int complete = 1;
 
-        char* response = NULL;
-        if (mcp_send_request(server, "tools/list", NULL, &response) == 0 && response) {
-            ToolFunction* tools = NULL;
-            int tool_count = 0;
+        for (size_t j = 0; j < server->tools.count; j++) {
+            ToolFunction* tool = &server->tools.data[j];
 
-            if (mcp_parse_tools(response, &tools, &tool_count) == 0 && tool_count > 0) {
-                for (int j = 0; j < tool_count; j++) {
-                    if (ToolFunctionArray_push(&server->tools, tools[j]) != 0) {
-                        LOG_ERROR("Failed to add tool to array");
-                        free_tool_function(&tools[j]);
-                    }
-                }
-                free(tools);
+            char prefixed_name[256];
+            snprintf(prefixed_name, sizeof(prefixed_name), "mcp_%s_%s", server->config->name, tool->name);
 
-                LOG_INFO("Server %s provides %zu tools", server->config->name, server->tools.count);
-
-                for (size_t j = 0; j < server->tools.count; j++) {
-                    ToolFunction* tool = &server->tools.data[j];
-
-                    char prefixed_name[256];
-                    snprintf(prefixed_name, sizeof(prefixed_name), "mcp_%s_%s", server->config->name, tool->name);
-
-                    ToolFunction reg_tool = {0};
-                    reg_tool.name = strdup(prefixed_name);
-                    if (!reg_tool.name) {
-                        LOG_ERROR("Failed to allocate memory for tool name: %s", prefixed_name);
-                        continue;
-                    }
-                    reg_tool.description = tool->description ? strdup(tool->description) : NULL;
-                    /* NULL execute_func signals MCP dispatch via mcp_client_execute_tool */
-                    reg_tool.execute_func = NULL;
-                    reg_tool.thread_safe = 1; /* Per-server mutex serializes I/O */
-                    reg_tool.parameter_count = tool->parameter_count;
-                    reg_tool.parameters = deep_copy_parameters(tool->parameters, tool->parameter_count);
-
-                    if (ToolFunctionArray_push(&registry->functions, reg_tool) != 0) {
-                        LOG_ERROR("Failed to grow tool registry for MCP tool: %s", prefixed_name);
-                        free_tool_function(&reg_tool);
-                        break;
-                    }
-
-                    LOG_INFO("Registered MCP tool: %s", prefixed_name);
-                }
+            /* A failed earlier pass may have registered some of this server's tools. */
+            if (registry_has_tool(registry, prefixed_name)) {
+                continue;
             }
 
-            free(response);
-        } else {
-            LOG_ERROR("Failed to get tools from MCP server: %s", server->config->name);
+            ToolFunction reg_tool = {0};
+            reg_tool.name = strdup(prefixed_name);
+            if (!reg_tool.name) {
+                LOG_ERROR("Failed to allocate memory for tool name: %s", prefixed_name);
+                complete = 0;
+                continue;
+            }
+            reg_tool.description = tool->description ? strdup(tool->description) : NULL;
+            /* NULL execute_func signals MCP dispatch via mcp_client_execute_tool */
+            reg_tool.execute_func = NULL;
+            reg_tool.thread_safe = 1; /* Per-server mutex serializes I/O */
+            reg_tool.parameter_count = tool->parameter_count;
+            reg_tool.parameters = deep_copy_parameters(tool->parameters, tool->parameter_count);
+
+            if (ToolFunctionArray_push(&registry->functions, reg_tool) != 0) {
+                LOG_ERROR("Failed to grow tool registry for MCP tool: %s", prefixed_name);
+                free_tool_function(&reg_tool);
+                complete = 0;
+                break;
+            }
+
+            LOG_INFO("Registered MCP tool: %s", prefixed_name);
         }
+        server->tools_registered = complete;
     }
+    pthread_mutex_unlock(&client->lock);
 
     return 0;
 }
@@ -834,7 +1095,11 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
     const char* server_name = NULL;
     const char* tool_name = NULL;
     MCPServerState* server = NULL;
+    pthread_mutex_lock(&client->lock);
     for (size_t i = 0; i < client->servers.count; i++) {
+        if (client->servers.data[i].status != MCP_STATUS_CONNECTED) {
+            continue;
+        }
         const char* name = client->servers.data[i].config->name;
         size_t name_len = strlen(name);
         if (strncmp(tool_call->name + 4, name, name_len) == 0 &&
@@ -845,6 +1110,7 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
             tool_name = tool_call->name + 4 + name_len + 1;
         }
     }
+    pthread_mutex_unlock(&client->lock);
 
     if (!server) {
         LOG_ERROR("No MCP server matches tool %s", tool_call->name);
@@ -943,6 +1209,8 @@ void mcp_cleanup_server_config(MCPServerConfig* config) {
     free(config->name);
     free(config->command);
     free(config->url);
+    free(config->source);
+    free(config->skip_reason);
 
     StringArray_destroy(&config->args);
     keyvalue_array_cleanup(&config->env_vars);
@@ -983,6 +1251,7 @@ void mcp_client_cleanup(MCPClient* client) {
     LOG_DEBUG("Cleaning up MCP client");
 
     mcp_client_disconnect_servers(client);
+    pthread_mutex_destroy(&client->lock);
 
     for (size_t i = 0; i < client->config.servers.count; i++) {
         mcp_cleanup_server_config(&client->config.servers.data[i]);

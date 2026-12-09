@@ -33,7 +33,9 @@ typedef struct MCPServerConfig {
     StringArray args;            // stdio only
     KeyValueArray env_vars;      // stdio only
     KeyValueArray headers;       // SSE/HTTP only
-    int enabled;
+    int enabled;                 /* 0: never started; skip_reason says why */
+    char* source;                /* File the entry came from; NULL for programmatic configs */
+    char* skip_reason;           /* Set when enabled is 0 */
 } MCPServerConfig;
 
 DARRAY_DECLARE(MCPServerConfigArray, MCPServerConfig)
@@ -49,13 +51,24 @@ typedef enum {
     MCP_ERA_LEGACY     /* initialize handshake, no _meta */
 } MCPProtocolEra;
 
+typedef enum {
+    MCP_STATUS_CONNECTING,   /* not settled yet (the zero value) */
+    MCP_STATUS_CONNECTED,
+    MCP_STATUS_NEEDS_AUTH,   /* the server answered 401/403 */
+    MCP_STATUS_FAILED,
+    MCP_STATUS_SKIPPED       /* never started, e.g. an untrusted project */
+} MCPServerStatus;
+
 typedef struct MCPServerState {
     MCPServerConfig* config;     /* Borrowed from MCPClientConfig; not owned */
     MCPTransport* transport;     /* Transport abstraction for communication */
     MCPProtocolEra era;          /* Resolved once by mcp_negotiate_protocol() */
     char protocol_version[16];   /* Version in use for this connection */
-    char connect_error[256];     /* Why the last connect attempt failed; empty otherwise */
+    char connect_error[256];     /* Why the connect attempt failed or was skipped; empty otherwise */
     int initialized;
+    MCPServerStatus status;      /* Guarded by MCPClient.lock; the other fields are written only
+                                  * by the connecting thread and read once status has settled */
+    int tools_registered;        /* Guarded by MCPClient.lock */
     ToolFunctionArray tools;
     pthread_mutex_t request_mutex; /* Serializes concurrent tool calls to this server */
 } MCPServerState;
@@ -67,18 +80,73 @@ typedef struct {
     char* config_path;
 } MCPClientConfig;
 
-typedef struct {
+typedef struct MCPClient MCPClient;
+
+/* Called once, on the thread that settled the last server. */
+typedef void (*MCPSettledFn)(MCPClient* client, void* ctx);
+
+/* `servers` has one entry per configured server, in config order, from the first
+ * connect call on; the array never moves afterwards. Threads started by
+ * mcp_client_start_connect() touch only their own entry and the fields guarded
+ * by `lock`. */
+struct MCPClient {
     MCPClientConfig config;
     MCPServerStateArray servers;
     int initialized;
-} MCPClient;
+    pthread_mutex_t lock;
+    size_t pending;              /* Servers not settled yet; guarded by lock */
+    MCPSettledFn on_settled;
+    void* on_settled_ctx;
+    pthread_t* threads;          /* One per server; joined by mcp_client_disconnect_servers() */
+    void* jobs;                  /* Per-thread arguments; freed with the threads */
+    size_t thread_count;
+    int prepared;
+};
+
+typedef struct {
+    int connecting, connected, needs_auth, failed, skipped;
+} MCPStatusCounts;
+
+/* A copy of one server's status, safe to hold while connects continue. */
+typedef struct {
+    char name[128];
+    char source[256];            /* Config file the server came from; may be empty */
+    MCPServerStatus status;
+    char reason[256];            /* Why it failed, needs sign-in or was skipped; empty otherwise */
+    char log_path[512];          /* stderr log of a stdio server; empty for HTTP/SSE */
+    size_t tool_count;
+} MCPServerInfo;
 
 int mcp_client_init(MCPClient* client);
 int mcp_client_load_config(MCPClient* client, const char* config_path);
+/* Connects every server in turn and fetches its tools. Never prints; outcomes are in
+ * the per-server status. Returns 0, or -1 on invalid arguments. */
 int mcp_client_connect_servers(MCPClient* client);
+
+/* Same work on one thread per server, returning at once. `on_settled`, if set, runs
+ * on the last thread to finish, after every server has a final status. */
+int mcp_client_start_connect(MCPClient* client, MCPSettledFn on_settled, void* ctx);
+
+/* Servers by status, and a copy of each (malloc'd array; caller frees with free()).
+ * Both are safe to call while connects run. */
+MCPStatusCounts mcp_client_counts(MCPClient* client);
+MCPServerInfo* mcp_client_snapshot(MCPClient* client, size_t* count);
+const char* mcp_status_label(MCPServerStatus status);
+
+/* "MCP: 3 connected, 4 need sign-in, 1 failed" with zero counts omitted, plus
+ * " — /mcp for details" when `hint` is set. Writes "" and returns 0 when there are
+ * no servers; returns 1 otherwise. */
+int mcp_format_summary(const MCPStatusCounts* counts, int hint, char* out, size_t out_size);
+
+/* $SCAFFOLD_HOME/logs/mcp-<name>.log with unsafe characters in the name replaced by '_'.
+ * Returns 0, or -1 when the home directory is unknown or `out` is too small. */
+int mcp_server_log_path(const char* name, char* out, size_t out_size);
 int mcp_client_disconnect_servers(MCPClient* client);
 
-/* Tools are registered with a "mcp_<server>_<tool>" naming convention to avoid collisions. */
+/* Registers the tools of every connected server not registered yet; call it again
+ * to pick up servers that connected since. Must be called by the one thread that
+ * reads `registry`, and not while another thread is reading it.
+ * Tools are registered with a "mcp_<server>_<tool>" naming convention to avoid collisions. */
 int mcp_client_register_tools(MCPClient* client, ToolRegistry* registry);
 
 /* Routes the call to the correct server by parsing the "mcp_<server>_<tool>" prefix. */
@@ -97,7 +165,7 @@ int mcp_parse_tools(const char* response, ToolFunction** tools, int* tool_count)
 cJSON* mcp_client_read_json_file(const char* path);
 
 /* Builds a server config from each entry of an mcpServers object and adds it,
- * replacing any server of the same name entirely. `source` is only logged.
+ * replacing any server of the same name entirely. `source` is recorded on each server.
  * Returns the number of servers added, or -1 on invalid arguments. */
 int mcp_client_add_servers_json(MCPClient* client, const cJSON* servers, const char* source);
 
