@@ -172,6 +172,13 @@ int manage_conversation_tokens(AgentSession* session, const char* user_message,
  */
 int session_response_token_budget(AgentSession* session, const char* user_message);
 
+/**
+ * Compact the conversation to COMPACTION_TARGET_THRESHOLD of the context
+ * window after a provider reported a context overflow. Returns 1 when
+ * messages were trimmed (the request is worth resending), 0 otherwise.
+ */
+int session_compact_for_overflow(AgentSession* session);
+
 #ifdef __cplusplus
 }
 #endif

@@ -283,6 +283,27 @@ int session_response_token_budget(AgentSession* session, const char* user_messag
     return usage.available_response_tokens;
 }
 
+int session_compact_for_overflow(AgentSession* session) {
+    if (session == NULL) return 0;
+
+    CompactionConfig config;
+    compaction_config_init(&config);
+    int target = (int)(session->session_data.config.context_window * COMPACTION_TARGET_THRESHOLD);
+
+    CompactionResult result;
+    if (compact_conversation(&session->session_data, &config, target, &result) != COMPACT_SUCCESS_TRIMMED) {
+        LOG_WARN("Context overflow: compaction trimmed nothing, not retrying");
+        return 0;
+    }
+    status_line_invalidate_context();
+    LOG_WARN("Context overflow: trimmed %d messages, retrying once", result.messages_trimmed);
+    if (!session->session_data.config.json_output_mode) {
+        ui_notice(UI_WARN, "Context window exceeded; compacted %d messages and retrying",
+                  result.messages_trimmed);
+    }
+    return 1;
+}
+
 /* All payload construction routes through message_dispatcher_build_payload()
  * to guarantee the pre_llm_send plugin hook fires exactly once per request. */
 

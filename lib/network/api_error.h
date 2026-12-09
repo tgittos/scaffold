@@ -26,4 +26,11 @@ void get_last_api_error(APIError *err);
 void set_last_api_error(const APIError *err);
 void clear_last_api_error(void);
 
+/* 1 when a request failed or came back empty because the prompt filled the
+ * context window: error_text (a response body or in-band stream error) names
+ * an overflow, or the response stopped on a length limit without producing
+ * text or tool calls. Either argument may be NULL. */
+int api_is_context_overflow(const char *error_text, const char *stop_reason,
+                            int produced_output);
+
 #endif /* API_ERROR_H */

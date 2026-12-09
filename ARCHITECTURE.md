@@ -946,6 +946,8 @@ Context detection prevents supervisors from running out of context window space:
 - **Threshold**: `CONTEXT_FULL_THRESHOLD` (0.92 = 92% of context window)
 - **Signal**: `SESSION_CONTEXT_FULL` (-3) propagated through the call chain: `manage_conversation_tokens` -> `session_process_message`/`session_continue` -> `iterative_loop_run` -> `tool_executor_run_workflow` -> `process_notifications` -> `supervisor_run`
 - **Exit**: Supervisor exits with `SUPERVISOR_EXIT_CONTEXT`, allowing the orchestrator to respawn it with a fresh context
+- **Reactive overflow**: token estimates can undercount, so a request can still overflow. When the provider rejects it (`api_is_context_overflow()` matches the error body or in-band stream error) or it stops on `length`/`max_tokens`/`model_context_window_exceeded` with no text and no tool calls, `api_round_trip_execute()` and `streaming_send_request()` call `session_compact_for_overflow()` (`compact_conversation()` to `COMPACTION_TARGET_THRESHOLD` of the window) and resend once with a recomputed response budget. Nothing is resent when compaction trims nothing; a second failure is reported as usual. Every request path (first turn, `session_continue`, tool loop; buffered and streaming) goes through one of these two functions.
+- **Touched files**: both compaction paths record the files read and modified by tool calls in the trimmed messages in `RollingSummary.files_read`/`files_modified` (newline-separated, deduplicated, cumulative); the prompt's summary section lists them even when no summary text was generated.
 
 ### Plan Document
 
