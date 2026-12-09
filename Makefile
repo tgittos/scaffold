@@ -71,6 +71,8 @@ embed-python: $(BUILDDIR)/.scaffold-linked
 
 python: $(PYTHON_LIB)
 
+dependencies: $(ALL_LIBS) $(HNSWLIB_DIR)/hnswlib/hnswlib.h
+
 # =============================================================================
 # COMPILATION RULES
 # =============================================================================
@@ -149,4 +151,4 @@ plugins: $(CJSON_LIB)
 # PHONY
 # =============================================================================
 
-.PHONY: all test check check-no-stdio check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins
+.PHONY: dependencies all test check check-no-stdio check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins

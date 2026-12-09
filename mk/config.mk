@@ -21,7 +21,8 @@ TESTDIR := test
 DEPDIR ?= deps
 BUILDDIR := build
 
-# Python's cpython build tree and outputs.
+# Python's cpython build tree and outputs. scripts/build.sh points DEPDIR and
+# PYTHON_DIR at a shared cache when one is mounted.
 PYTHON_DIR ?= $(BUILDDIR)
 export DEPDIR PYTHON_DIR
 

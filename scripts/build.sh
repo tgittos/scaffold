@@ -102,6 +102,39 @@ count_compiled() {
     echo "${count:-0}"
 }
 
+# Point DEPDIR/PYTHON_DIR at the shared dependency cache when one is mounted
+# (SCAFFOLD_DEPS_CACHE, default /cache), filling it on first use. One builder
+# fills a hash's directory under flock; .complete marks it usable, and a
+# directory without it is discarded and rebuilt. Clean targets and an explicit
+# DEPDIR keep the in-tree layout so distclean never deletes the cache.
+use_deps_cache() {
+    local cache_root="${SCAFFOLD_DEPS_CACHE:-/cache}"
+    [ -d "$cache_root" ] && [ -z "${DEPDIR:-}" ] || return 0
+    case "$TARGET" in clean|distclean|clean-python) return 0 ;; esac
+
+    local dir="$cache_root/$(./scripts/deps-hash.sh)"
+    export DEPDIR="$dir/deps" PYTHON_DIR="$dir/python"
+
+    if [ ! -f "$dir/.complete" ]; then
+        exec 9>"$dir.lock"
+        [ $QUIET -eq 1 ] || echo "${DIM}Waiting for dependency cache lock: $dir.lock${NC}"
+        flock 9
+        if [ ! -f "$dir/.complete" ]; then
+            [ $QUIET -eq 1 ] || echo "${CYAN}Filling dependency cache: $dir${NC}"
+            rm -rf "$dir"
+            if ! make $1 dependencies > "$cache_root/$(basename "$dir").fill.log" 2>&1; then
+                echo "${RED}${BOLD}DEPENDENCY CACHE FILL FAILED${NC} (log: $cache_root/$(basename "$dir").fill.log)"
+                tail -15 "$cache_root/$(basename "$dir").fill.log" | sed 's/^/  /'
+                return 1
+            fi
+            touch "$dir/.complete"
+        fi
+        exec 9>&-
+    fi
+    [ $QUIET -eq 1 ] || echo "${DIM}Dependency cache: $dir${NC}"
+    export DEPS_FROZEN=1
+}
+
 # Main execution
 main() {
     local target_display="${TARGET:-all}"
@@ -123,6 +156,8 @@ main() {
     local exit_code
 
     local jobs="-j$(nproc 2>/dev/null || echo 1)"
+
+    use_deps_cache "$jobs" || exit 1
 
     if [ $VERBOSE -eq 1 ]; then
         # Verbose: show output in real-time
