@@ -11,7 +11,7 @@ The primary way to install plugins is by downloading pre-built binaries from Git
 ```bash
 # Download a plugin from its GitHub Release
 curl -L -o ~/.local/scaffold/plugins/session-transcript \
-  https://github.com/<owner>/ralph/releases/download/plugin-session-transcript-v1.0.0/session-transcript
+  https://github.com/tgittos/scaffold/releases/download/plugin-session-transcript-v1.0.0/session-transcript
 chmod +x ~/.local/scaffold/plugins/session-transcript
 ```
 
