@@ -244,6 +244,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 
 Built to `out/plugins/`. Not embedded in the scaffold binary — users install by copying to `~/.local/scaffold/plugins/`.
 
+- **`plugins/herdr-state/`** - herdr state plugin. Reports `working` / `idle` to herdr's Unix-socket API from a background sender thread; active only in `repl` mode with `HERDR_ENV`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` set
 - **`plugins/session-transcript/`** - Session transcript plugin. Records user messages, model responses, and tool calls to per-session markdown files. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`
 
 #### `lib/mcp/` - Model Context Protocol
@@ -393,6 +394,7 @@ The test directory mirrors the source structure:
 - **`test_plugin_protocol.c`** - Protocol serialization tests (16 tests: all JSON-RPC builders and response parsers)
 - **`test_plugin_manager.c`** - Plugin manager tests (22 tests: init, discover, symlink rejection, shutdown, send_request, execute_tool, name validation, alive check)
 - **`test_plugin_integration.c`** - Plugin integration tests
+- **`test_herdr_state.c`** - Drives the built `out/plugins/herdr-state` binary against a mock Unix-socket server (message contents, repl-only gating, dead and slow sockets, state coalescing, retry)
 - **`test_turn_end.c`** - `initialize` mode/session id and `turn_end` firing once per turn (completed, interrupted, error, context full) through the async executor
 - **`test_hook_dispatcher.c`** - Hook dispatch tests (11 tests: no-plugin, no-subscriber, priority ordering, uninitialized skip)
 

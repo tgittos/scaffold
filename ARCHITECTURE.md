@@ -602,6 +602,7 @@ Plugins are distributed via GitHub Releases using namespaced git tags (`plugin-<
 
 Source in `plugins/`, built to `out/plugins/`. Not embedded in the scaffold binary — users install by copying to `~/.local/scaffold/plugins/`.
 
+- **herdr-state** (`plugins/herdr-state/`) — Reports `working` (on `pre_llm_send`) and `idle` (on `turn_end`) to herdr over its Unix-socket JSON-RPC API. Active only in `repl` mode inside a herdr pane. Hook replies are sent before any socket I/O; a background thread delivers reports, keeps only the newest unsent state, retries a failed send once, then drops it.
 - **session-transcript** (`plugins/session-transcript/`) — Records agent conversations to per-session markdown files. Subscribes to `post_user_input`, `post_llm_response`, `post_tool_execute`. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`.
 
 ## OAuth2 Authentication Architecture

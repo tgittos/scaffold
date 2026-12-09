@@ -300,6 +300,21 @@ cp out/plugins/session-transcript ~/.local/scaffold/plugins/
 
 Transcripts are written to `~/.local/scaffold/transcripts/` (one markdown file per session).
 
+### herdr state
+
+Reports the agent's state to [herdr](https://herdr.dev), the terminal workspace manager, so the pane running scaffold shows whether the agent is working or idle. Source is in `plugins/herdr-state/`.
+
+Subscribes to `pre_llm_send` (reports `working` before each model request; repeats are not resent) and `turn_end` (reports `idle`). It reports an initial `idle` and the session id when it starts. It does nothing unless the `initialize` mode is `repl` and `HERDR_ENV=1`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` are set, which herdr does for processes in its panes.
+
+Hook replies never wait on herdr. Reports are sent from a background thread, one JSON-RPC request per Unix-socket connection (`pane.report_agent_session`, `pane.report_agent` with `source` `herdr:scaffold` and `agent` `scaffold`). A report counts as delivered once herdr sends any reply bytes; a failed send is retried once (500 ms, then 1500 ms timeouts) and then dropped. Only the newest unsent state is kept.
+
+Build and install (version is compiled in from git tags via `plugin-herdr-state-v*`):
+
+```bash
+make plugins
+cp out/plugins/herdr-state ~/.local/scaffold/plugins/
+```
+
 ### Plugin template
 
 Minimal boilerplate for a Cosmopolitan C plugin:

@@ -168,6 +168,7 @@ jobs:
           files: |
             out/scaffold
             out/plugins/session-transcript
+            out/plugins/herdr-state
             libagent-${{ steps.version.outputs.tag }}.tar.gz
 
       - name: Create Release (auto-generated notes)
@@ -180,4 +181,5 @@ jobs:
           files: |
             out/scaffold
             out/plugins/session-transcript
+            out/plugins/herdr-state
             libagent-${{ steps.version.outputs.tag }}.tar.gz
