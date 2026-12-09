@@ -17,6 +17,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <signal.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct {
     int call_index;
@@ -49,6 +56,71 @@ static int is_utf8_continuation(char c) {
     return ((unsigned char)c & 0xC0) == 0x80;
 }
 
+/* Keyed by pid so a process only ever writes and deletes its own files. */
+static int spill_dir_path(char* buf, size_t n) {
+    const char* tmp = getenv("TMPDIR");
+    if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
+    int tmp_len = (int)strlen(tmp);
+    while (tmp_len > 1 && tmp[tmp_len - 1] == '/') tmp_len--;
+    int w = snprintf(buf, n, "%.*s/scaffold-tool-output/%d", tmp_len, tmp, (int)getpid());
+    return (w > 0 && (size_t)w < n) ? 0 : -1;
+}
+
+static int ensure_private_dir(const char* path) {
+    if (mkdir(path, 0700) == 0) return 0;
+    if (errno != EEXIST) return -1;
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid()) return -1;
+    return 0;
+}
+
+static int write_all(int fd, const char* s, size_t len) {
+    while (len > 0) {
+        ssize_t w = write(fd, s, len);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        s += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
+
+/* Returns the written file's path (caller frees), or NULL. */
+static char* spill_full_output(const char* call_id, const char* text, size_t len) {
+    char dir[PATH_MAX];
+    if (spill_dir_path(dir, sizeof(dir)) != 0) return NULL;
+    char* slash = strrchr(dir, '/');
+    *slash = '\0';
+    int root_ok = ensure_private_dir(dir);
+    *slash = '/';
+    if (root_ok != 0 || ensure_private_dir(dir) != 0) return NULL;
+
+    char name[129];
+    size_t n = 0;
+    for (const char* c = call_id ? call_id : ""; *c != '\0' && n < sizeof(name) - 1; c++) {
+        int safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                   (*c >= '0' && *c <= '9') || *c == '-' || *c == '_';
+        name[n++] = safe ? *c : '_';
+    }
+    name[n] = '\0';
+
+    char path[PATH_MAX];
+    int w = snprintf(path, sizeof(path), "%s/%s.txt", dir, n > 0 ? name : "result");
+    if (w <= 0 || (size_t)w >= sizeof(path)) return NULL;
+
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    int rc = write_all(fd, text, len);
+    if (close(fd) != 0) rc = -1;
+    if (rc != 0) {
+        unlink(path);
+        return NULL;
+    }
+    return strdup(path);
+}
+
 void tool_result_apply_cap(ToolResult* result, size_t max_bytes) {
     if (result == NULL || result->result == NULL || max_bytes == 0) return;
 
@@ -61,9 +133,19 @@ void tool_result_apply_cap(ToolResult* result, size_t max_bytes) {
     size_t tail_start = len - (max_bytes - max_bytes / 2);
     while (tail_start < len && is_utf8_continuation(s[tail_start])) tail_start++;
 
-    char marker[64];
-    int marker_len = snprintf(marker, sizeof(marker), "\n[... %zu bytes omitted ...]\n",
-                              tail_start - head);
+    const char* id = result->tool_call_id ? result->tool_call_id : "?";
+    char* spill_path = spill_full_output(result->tool_call_id, s, len);
+    if (spill_path == NULL) {
+        LOG_WARN("Could not save full tool result for %s", id);
+    }
+
+    char marker[PATH_MAX + 96];
+    int marker_len = spill_path
+        ? snprintf(marker, sizeof(marker), "\n[... %zu bytes omitted; full output: %s ...]\n",
+                   tail_start - head, spill_path)
+        : snprintf(marker, sizeof(marker), "\n[... %zu bytes omitted ...]\n",
+                   tail_start - head);
+    free(spill_path);
     size_t tail_len = len - tail_start;
     char* capped = malloc(head + (size_t)marker_len + tail_len + 1);
     if (capped == NULL) return;
@@ -72,11 +154,53 @@ void tool_result_apply_cap(ToolResult* result, size_t max_bytes) {
     memcpy(capped + head, marker, (size_t)marker_len);
     memcpy(capped + head + marker_len, s + tail_start, tail_len + 1);
 
-    LOG_INFO("Capped tool result for %s: %zu -> %zu bytes",
-             result->tool_call_id ? result->tool_call_id : "?", len,
+    LOG_INFO("Capped tool result for %s: %zu -> %zu bytes", id, len,
              head + (size_t)marker_len + tail_len);
     free(result->result);
     result->result = capped;
+}
+
+static void remove_dir_files(const char* dir) {
+    DIR* d = opendir(dir);
+    if (d == NULL) return;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        char path[PATH_MAX];
+        int w = snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (w > 0 && (size_t)w < sizeof(path)) unlink(path);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+void tool_result_spill_cleanup(void) {
+    char dir[PATH_MAX];
+    if (spill_dir_path(dir, sizeof(dir)) != 0) return;
+    remove_dir_files(dir);
+}
+
+void tool_result_spill_sweep_stale(void) {
+    char root[PATH_MAX];
+    if (spill_dir_path(root, sizeof(root)) != 0) return;
+    *strrchr(root, '/') = '\0';
+    DIR* d = opendir(root);
+    if (d == NULL) return;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        char* end = NULL;
+        long pid = strtol(e->d_name, &end, 10);
+        if (end == e->d_name || *end != '\0' || pid <= 0 || pid == (long)getpid()) continue;
+        /* EPERM means the pid is alive under another user. */
+        if (kill((pid_t)pid, 0) == 0 || errno != ESRCH) continue;
+        char path[PATH_MAX];
+        int w = snprintf(path, sizeof(path), "%s/%s", root, e->d_name);
+        if (w <= 0 || (size_t)w >= sizeof(path)) continue;
+        struct stat st;
+        if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid()) continue;
+        remove_dir_files(path);
+    }
+    closedir(d);
 }
 
 static const char INTERRUPTED_RESULT[] =

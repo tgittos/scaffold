@@ -9,6 +9,7 @@
 #include "message_processor.h"
 #include "context_enhancement.h"
 #include "tool_executor.h"
+#include "tool_batch_executor.h"
 #include "streaming_handler.h"
 #include "recap.h"
 #include "../tools/todo_tool.h"
@@ -50,6 +51,7 @@ int session_init(AgentSession* session) {
         snprintf(session->session_id, sizeof(session->session_id), "fallback-%ld", (long)time(NULL));
     }
     conversation_tracker_set_session_id(session->session_id);
+    tool_result_spill_sweep_stale();
 
     session->polling_config.auto_poll_enabled = 1;
     session->polling_config.poll_interval_ms = MESSAGE_POLLER_DEFAULT_INTERVAL_MS;
@@ -180,6 +182,7 @@ void session_cleanup(AgentSession* session) {
     todo_list_destroy(&session->todo_list);
     cleanup_tool_registry(&session->tools);
     session_data_cleanup(&session->session_data);
+    tool_result_spill_cleanup();
     config_cleanup();
 }
 
