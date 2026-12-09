@@ -301,6 +301,16 @@ static int parse_server_config(const cJSON* server_item, MCPServerConfig* config
     parse_json_to_keyvalue_array(cJSON_GetObjectItem(server_item, "env"), &config->env_vars);
     parse_json_to_keyvalue_array(cJSON_GetObjectItem(server_item, "headers"), &config->headers);
 
+    const cJSON* oauth = cJSON_GetObjectItem(server_item, "oauth");
+    if (cJSON_IsObject(oauth)) {
+        const cJSON* id = cJSON_GetObjectItem(oauth, "clientId");
+        const cJSON* secret = cJSON_GetObjectItem(oauth, "clientSecret");
+        const cJSON* scope = cJSON_GetObjectItem(oauth, "scope");
+        if (cJSON_IsString(id) && id->valuestring[0]) config->oauth_client_id = mcp_expand_env_vars(id->valuestring);
+        if (cJSON_IsString(secret) && secret->valuestring[0]) config->oauth_client_secret = mcp_expand_env_vars(secret->valuestring);
+        if (cJSON_IsString(scope) && scope->valuestring[0]) config->oauth_scope = strdup(scope->valuestring);
+    }
+
     config->enabled = 1;
     return 0;
 }
@@ -1214,6 +1224,9 @@ void mcp_cleanup_server_config(MCPServerConfig* config) {
     free(config->url);
     free(config->source);
     free(config->skip_reason);
+    free(config->oauth_client_id);
+    free(config->oauth_client_secret);
+    free(config->oauth_scope);
 
     StringArray_destroy(&config->args);
     keyvalue_array_cleanup(&config->env_vars);

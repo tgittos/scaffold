@@ -44,6 +44,27 @@ void test_mcp_client_initialization(void) {
     mcp_client_cleanup(&client);
 }
 
+void test_oauth_keys_are_read_and_expanded(void) {
+    setenv("MCP_TEST_SECRET", "s3cret", 1);
+    MCPClient client;
+    TEST_ASSERT_EQUAL(0, mcp_client_init(&client));
+    cJSON* servers = cJSON_Parse(
+        "{\"a\":{\"url\":\"https://a.test/mcp\",\"oauth\":{\"clientId\":\"cid\","
+        "\"clientSecret\":\"${MCP_TEST_SECRET}\",\"scope\":\"x y\"}},"
+        "\"b\":{\"url\":\"https://b.test/mcp\"}}");
+    TEST_ASSERT_EQUAL(2, mcp_client_add_servers_json(&client, servers, "test"));
+    cJSON_Delete(servers);
+    MCPServerConfig* a = &client.config.servers.data[0];
+    MCPServerConfig* b = &client.config.servers.data[1];
+    TEST_ASSERT_EQUAL_STRING("cid", a->oauth_client_id);
+    TEST_ASSERT_EQUAL_STRING("s3cret", a->oauth_client_secret);
+    TEST_ASSERT_EQUAL_STRING("x y", a->oauth_scope);
+    TEST_ASSERT_NULL(b->oauth_client_id);
+    TEST_ASSERT_NULL(b->oauth_client_secret);
+    mcp_client_cleanup(&client);
+    unsetenv("MCP_TEST_SECRET");
+}
+
 void test_mcp_client_loads_hosted_server_config(void) {
     MCPClient client;
     mcp_client_init(&client);
@@ -92,6 +113,7 @@ int main(void) {
     UNITY_BEGIN();
     
     RUN_TEST(test_mcp_client_initialization);
+    RUN_TEST(test_oauth_keys_are_read_and_expanded);
     RUN_TEST(test_mcp_client_loads_hosted_server_config);
     
     return UNITY_END();

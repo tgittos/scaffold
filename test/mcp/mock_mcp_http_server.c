@@ -21,6 +21,11 @@ static pthread_mutex_t g_lock;
 static Capture g_captures[MAX_CAPTURES];
 static int g_capture_count;
 static int g_sse_fd = -1;
+static char g_valid_token[64] = "access-1";
+static int g_refresh_enabled = 1;
+static int g_forbidden;
+static int g_port;
+static struct { char path[64]; int count; } g_hits[16];
 
 static void send_all(int fd, const char *s) {
     size_t len = strlen(s);
@@ -68,10 +73,79 @@ static void handle_sse_get(int fd) {
     pthread_mutex_unlock(&g_lock);
 }
 
+static void count_hit(const char *path) {
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < 16; i++) {
+        if (g_hits[i].path[0] == '\0') snprintf(g_hits[i].path, sizeof(g_hits[i].path), "%s", path);
+        if (strcmp(g_hits[i].path, path) == 0) { g_hits[i].count++; break; }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+int mock_mcp_oauth_hits(const char *path) {
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < 16; i++) if (strcmp(g_hits[i].path, path) == 0) n = g_hits[i].count;
+    pthread_mutex_unlock(&g_lock);
+    return n;
+}
+
+void mock_mcp_oauth_set_valid_token(const char *token) { snprintf(g_valid_token, sizeof(g_valid_token), "%s", token); }
+void mock_mcp_oauth_set_refresh_enabled(int enabled) { g_refresh_enabled = enabled; }
+void mock_mcp_oauth_set_forbidden(int on) { g_forbidden = on; }
+
+static void handle_oauth_post(int fd, const char *path, const char *headers, const char *body, MockMcpMode *mode) {
+    char json[1024];
+    if (strcmp(path, "/register") == 0) {
+        respond(fd, "201 Created", "", "application/json", "{\"client_id\":\"dcr-client\",\"client_secret\":\"dcr-secret\"}");
+    } else if (strcmp(path, "/token") == 0) {
+        if (strstr(body, "grant_type=authorization_code")) {
+            respond(fd, "200 OK", "", "application/json", "{\"access_token\":\"access-1\",\"refresh_token\":\"refresh-1\",\"expires_in\":3600}");
+        } else if (g_refresh_enabled && strstr(body, "refresh_token=refresh-1")) {
+            respond(fd, "200 OK", "", "application/json", "{\"access_token\":\"access-2\",\"refresh_token\":\"refresh-2\",\"expires_in\":3600}");
+        } else {
+            respond(fd, "400 Bad Request", "", "application/json", "{\"error\":\"invalid_grant\"}");
+        }
+    } else {
+        char want[96];
+        snprintf(want, sizeof(want), "Authorization: Bearer %s", g_valid_token);
+        if (!strstr(headers, want)) {
+            snprintf(json, sizeof(json), "WWW-Authenticate: Bearer resource_metadata=\"http://127.0.0.1:%d/.well-known/oauth-protected-resource\", scope=\"mcp.read\"\r\n", g_port);
+            respond(fd, "401 Unauthorized", json, "text/plain", "no");
+            return;
+        }
+        if (g_forbidden) {
+            respond(fd, "403 Forbidden", "WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"mcp.write\"\r\n", "text/plain", "no");
+            return;
+        }
+        *mode = MOCK_MCP_MODERN;
+    }
+}
+
+static void handle_oauth_get(int fd, const char *path) {
+    char json[1024];
+    if (strncmp(path, "/.well-known/oauth-protected-resource", 37) == 0) {
+        snprintf(json, sizeof(json), "{\"resource\":\"http://127.0.0.1:%d/mcp\",\"authorization_servers\":[\"http://127.0.0.1:%d\"],\"scopes_supported\":[\"mcp.read\",\"mcp.write\"]}", g_port, g_port);
+    } else if (strncmp(path, "/.well-known/oauth-authorization-server", 39) == 0) {
+        snprintf(json, sizeof(json), "{\"issuer\":\"http://127.0.0.1:%d\",\"authorization_endpoint\":\"http://127.0.0.1:%d/authorize\",\"token_endpoint\":\"http://127.0.0.1:%d/token\",\"registration_endpoint\":\"http://127.0.0.1:%d/register\",\"code_challenge_methods_supported\":[\"S256\"]}", g_port, g_port, g_port, g_port);
+    } else {
+        respond(fd, "404 Not Found", "", "text/plain", "no");
+        return;
+    }
+    respond(fd, "200 OK", "", "application/json", json);
+}
+
 static void handle_post(int fd, const char *path, const char *headers, const char *body) {
     char json[1024];
     int id = request_id(body);
     MockMcpMode mode = g_mode;
+
+    if (mode == MOCK_MCP_OAUTH) {
+        count_hit(path);
+        handle_oauth_post(fd, path, headers, body, &mode);
+        if (mode == MOCK_MCP_OAUTH) return;
+        if (strcmp(path, "/register") == 0 || strcmp(path, "/token") == 0) return;
+    }
 
     if (mode == MOCK_MCP_AUTH) {
         respond(fd, "401 Unauthorized", "WWW-Authenticate: Bearer\r\n", "text/plain", "no");
@@ -156,7 +230,8 @@ static void *connection_thread(void *arg) {
     char *body = buf + head_len;
 
     if (strncmp(buf, "GET", 3) == 0) {
-        if (g_mode == MOCK_MCP_LEGACY_SSE) handle_sse_get(fd);
+        if (g_mode == MOCK_MCP_OAUTH) { count_hit(path); handle_oauth_get(fd, path); }
+        else if (g_mode == MOCK_MCP_LEGACY_SSE) handle_sse_get(fd);
         else respond(fd, "405 Method Not Allowed", "", "text/plain", "no");
     } else {
         pthread_mutex_lock(&g_lock);
@@ -189,6 +264,10 @@ int mock_mcp_http_start(MockMcpMode mode) {
     pthread_mutex_init(&g_lock, NULL);
     g_mode = mode;
     g_capture_count = 0;
+    memset(g_hits, 0, sizeof(g_hits));
+    snprintf(g_valid_token, sizeof(g_valid_token), "access-1");
+    g_refresh_enabled = 1;
+    g_forbidden = 0;
     g_listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (g_listen_fd < 0) return -1;
     int one = 1;
@@ -202,7 +281,8 @@ int mock_mcp_http_start(MockMcpMode mode) {
         close(g_listen_fd);
         return -1;
     }
-    return ntohs(addr.sin_port);
+    g_port = ntohs(addr.sin_port);
+    return g_port;
 }
 
 void mock_mcp_http_set_mode(MockMcpMode mode) { g_mode = mode; }

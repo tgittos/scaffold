@@ -88,6 +88,18 @@ OAuth2Error oauth2_store_get_access_token(oauth2_store_t *o, const char *provide
                                            const char *client_secret,
                                            OAuth2TokenResult *result);
 
+/* Stores (or replaces) a row. expires_at is epoch seconds. */
+OAuth2Error oauth2_store_put_token(oauth2_store_t *o, const char *provider,
+                                    const char *account_id, const char *access_token,
+                                    const char *refresh_token, int64_t expires_at);
+
+/* Like get_access_token, but refreshes even when the stored token has not expired
+ * (for a token the resource server rejected). */
+OAuth2Error oauth2_store_refresh_access_token(oauth2_store_t *o, const char *provider,
+                                               const char *account_id, const char *client_id,
+                                               const char *client_secret,
+                                               OAuth2TokenResult *result);
+
 bool oauth2_store_has_token(oauth2_store_t *o, const char *provider,
                              const char *account_id);
 OAuth2Error oauth2_store_revoke_token(oauth2_store_t *o, const char *provider,

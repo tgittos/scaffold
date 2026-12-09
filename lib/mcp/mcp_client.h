@@ -36,6 +36,9 @@ typedef struct MCPServerConfig {
     int enabled;                 /* 0: never started; skip_reason says why */
     char* source;                /* File the entry came from; NULL for programmatic configs */
     char* skip_reason;           /* Set when enabled is 0 */
+    char* oauth_client_id;       /* HTTP/SSE: pre-registered OAuth client; NULL means dynamic registration */
+    char* oauth_client_secret;   /* HTTP/SSE: secret of that client; NULL for a public client */
+    char* oauth_scope;           /* HTTP/SSE: scope to request instead of the server's own advice */
 } MCPServerConfig;
 
 DARRAY_DECLARE(MCPServerConfigArray, MCPServerConfig)

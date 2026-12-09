@@ -165,6 +165,8 @@ LIB_MCP_SOURCES := \
     $(LIBDIR)/mcp/mcp_client.c \
     $(LIBDIR)/mcp/mcp_config_discovery.c \
     $(LIBDIR)/mcp/mcp_discover.c \
+    $(LIBDIR)/mcp/mcp_oauth.c \
+    $(LIBDIR)/mcp/mcp_signin.c \
     $(LIBDIR)/mcp/mcp_sse_parser.c \
     $(LIBDIR)/mcp/mcp_transport.c \
     $(LIBDIR)/mcp/mcp_transport_stdio.c \
@@ -192,6 +194,7 @@ LIB_AUTH_SOURCES := \
     $(LIBDIR)/auth/jwt_decode.c \
     $(LIBDIR)/auth/openai_oauth_provider.c \
     $(LIBDIR)/auth/oauth_callback_server.c \
+    $(LIBDIR)/auth/oauth_local.c \
     $(LIBDIR)/auth/openai_login.c
 
 # Combined library sources
