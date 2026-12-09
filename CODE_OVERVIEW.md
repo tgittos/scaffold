@@ -39,11 +39,11 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 
 #### `lib/agent/` - Agent Abstraction and Session Management
 - **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration.
-- **`session.c/h`** - Thin coordinator delegating to extracted modules below, `SESSION_CONTEXT_FULL` (-3) return code for context pressure propagation
+- **`session.c/h`** - Thin coordinator delegating to extracted modules below, `SESSION_CONTEXT_FULL` (-3) return code for context pressure propagation; `started_at` (set in `session_init()`) is the elapsed-time base for the per-round status line
 - **`session_configurator.c/h`** - Configuration loading: API settings, type detection (including Codex URL), OAuth credential injection for Codex with credential provider registration for session-level token refresh, system prompt, context window
 - **`message_dispatcher.c/h`** - Dispatch path selection (streaming vs buffered) based on provider capabilities
 - **`message_processor.c/h`** - Buffered (non-streaming) response handling and tool call extraction
-- **`api_round_trip.c/h`** - Single LLM request-response cycle (payload build, HTTP, parse); a context overflow (`api_is_context_overflow()`) compacts via `session_compact_for_overflow()` and resends once
+- **`api_round_trip.c/h`** - Single LLM request-response cycle (payload build, HTTP, parse); a context overflow (`api_is_context_overflow()`) compacts via `session_compact_for_overflow()` and resends once; an optional `status_line` argument is appended to the outgoing request's newest message only (`api_common_append_status()`), never stored
 - **`conversation_state.c/h`** - Conversation history append helpers (assistant messages, tool results)
 - **`tool_batch_executor.c/h`** - Batch tool execution; `tool_batch_dispatch()` is the single per-call entry point (pre/post hooks, then MCP, plugin or registry dispatch; also used by `python` tool scripts) and `tool_batch_current_session()` returns the session of the call running on this thread; explicitly dispatches MCP and plugin tools (schema-only registry entries); caps each result at `tool_result_max_bytes` (default 32768) keeping head and tail around a `[... N bytes omitted; full output: <path> ...]` marker, the full text written to `$TMPDIR/scaffold-tool-output/<pid>/<call id>.txt` (`tool_result_spill_cleanup()` removes the directory at `session_cleanup()`, `tool_result_spill_sweep_stale()` removes dead processes' directories at `session_init()`; on write failure the marker has no path); in a serial batch, a tool queued after a Ctrl-C gets an `interrupted` result instead of running; each tool gets its own running row and its result line shows as soon as it finishes, while `--json` result events are emitted in call order after the batch
 - **`tool_orchestration.c/h`** - Tool call deduplication and per-batch tracking
@@ -54,9 +54,9 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`recap.c/h`** - Conversation recap (one-shot LLM call with no tools and a short plain-text system prompt in place of the session prompt, no history persistence; its response budget comes from `session_response_token_budget()`, the same as a turn); its token usage goes to `ui_round_end` of the unsaved turn and never into the context-window figures; `session_generate_recap` is called by `/recap` command; a user interrupt returns `-2` (the turn reports the cancel) and errors are shown as notices. Startup no longer calls LLM — `repl_show_greeting` prints a static banner for new sessions, or a resume line for existing ones.
 - **`change_report.c/h`** - Post-run change report comparing HEAD to a captured pre-run ref. `change_report_collect` runs `git log` and `git diff --shortstat` via `process_spawn_capture` (no shell, no interpolation) and returns a `change_report_t`; `change_report_format` renders it as human-readable text; `change_report_build` is the string facade (collect+format+free, returns NULL if nothing changed). JSON mode calls `json_output_change_report` with the struct directly.
 - **`oneshot_wait.c/h`** - Makes a one-shot turn (`AGENT_MODE_SINGLE_SHOT`) block until the goal(s) it created finish, instead of returning while a supervisor is still working in the background. `oneshot_wait_for_goals(session, project, started_after, poll_ms)` tracks only goals created at/after `started_after` (never a pre-existing one), polls to a terminal status, respawns a dead supervisor via `orchestrator_respawn_dead()`, and renders `goals:<project>` progress the same way the REPL does. Returns 0 (all completed), 1 (any failed — prints `Goal <name> failed: <reason>` and the supervisor log path), or 130 (interrupted — prints `goal_progress_quit_warning()`'s resume hint). `main.c` propagates 130 through to the process exit code instead of collapsing it to `EXIT_FAILURE`.
-- **`streaming_handler.c/h`** - Application-layer streaming orchestration and provider registry management; `-2` (user interrupt) prints a distinct cancellation notice (`json_output_system("cancelled", ...)` in `--json` mode, a plain stderr line otherwise) without touching the api_error path; `streaming_send_request()` compacts and resends once on a context overflow, the same as the buffered path
+- **`streaming_handler.c/h`** - Application-layer streaming orchestration and provider registry management; `-2` (user interrupt) prints a distinct cancellation notice (`json_output_system("cancelled", ...)` in `--json` mode, a plain stderr line otherwise) without touching the api_error path; `streaming_send_request()` compacts and resends once on a context overflow, the same as the buffered path; `streaming_round_trip_execute()` takes an optional `status_line` argument, applied the same way as the buffered path
 - **`tool_executor.c/h`** - Thin entry point for tool execution workflow (init, initial batch, hand-off)
-- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning; a round failed by Ctrl+C returns `-2` without retry
+- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning; a round failed by Ctrl+C returns `-2` without retry; `iterative_loop_format_status()` builds the `[status] iteration N/max · context used/window tokens · elapsed Hh MMm` line sent with each round's request (context segment omitted when the window is unknown)
 - **`prompt_mode.c/h`** - Behavioral prompt mode definitions and parsing (plan, explore, debug, review)
 
 #### `lib/session/` - Session Data Management
@@ -93,7 +93,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`response_processing.c/h`** - Thinking tag processing for reasoning models
 
 ##### `lib/llm/providers/` - API Provider Implementations
-- **`codex_provider.c/h`** - OpenAI Codex Responses API client (subscription-based via OAuth, `chatgpt-account-id` header, thread-local account ID, flat tool format, structured function_call emission for tool call round-trips, error/incomplete/failed stream event handling)
+- **`codex_provider.c/h`** - OpenAI Codex Responses API client (subscription-based via OAuth, `chatgpt-account-id` header, thread-local account ID, flat tool format, structured function_call emission for tool call round-trips, error/incomplete/failed stream event handling); adds `reasoning.effort` from the `effort` config key when set
 - **`anthropic_provider.c`** - Anthropic API client (Messages format)
 - **`openai_provider.c`** - OpenAI API client (Chat completions); streams `delta.reasoning_content` as thinking
 - **`local_ai_provider.c`** - Local AI server integration (LM Studio, Ollama); streams `delta.reasoning_content` as thinking
@@ -103,7 +103,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 #### `lib/network/` - Network Communication
 - **`http_client.c/h`** - HTTP client implementation using libcurl (buffered and streaming)
 - **`http_form_post.c/h`** - Form-urlencoded POST for OAuth token endpoints (URL-encodes via `curl_easy_escape`, sets Content-Type)
-- **`api_common.c/h`** - JSON payload building with prompt caching support (`SystemPromptParts` split, Anthropic `cache_control` markers, model-aware payload construction), canonical OpenAI tool message formatting (`role:tool` + `tool_call_id`, assistant `tool_calls` verbatim), `streaming_add_params()` shared utility for adding stream/store params
+- **`api_common.c/h`** - JSON payload building with prompt caching support (`SystemPromptParts` split, Anthropic `cache_control` markers, model-aware payload construction), canonical OpenAI tool message formatting (`role:tool` + `tool_call_id`, assistant `tool_calls` verbatim), `streaming_add_params()` shared utility for adding stream/store params; adds Anthropic `output_config.effort`/OpenAI `reasoning_effort` from the `effort` config key when set; `api_common_append_status()` appends a status line to the newest message of an already-built request's `messages`/`input` array (string content, Anthropic content-array text block, or Codex `function_call_output.output`)
 - **`streaming.c/h`** - SSE streaming infrastructure for real-time response handling; `<tool_call>` blocks a model writes as plain text stay in `text_content` but never reach `on_text_chunk`
 - **`api_error.c/h`** - Enhanced API error handling with retry logic; `APIError.provider_body[1024]` captures the first 1 KiB of a non-2xx response body; `api_error_user_message()` includes HTTP status and the provider's `error.message` when the body is JSON; 3xx responses with no body produce a redirect hint with the status code; function-local statics are single-threaded display-path only; `api_is_context_overflow()` recognises a context-window overflow from an error body/message (`context_length_exceeded`, `maximum context length`, `prompt is too long`, `exceed_context_size_error`) or a `length`/`max_tokens`/`model_context_window_exceeded` stop with no output
 - **`embedded_cacert.c/h`** - Embedded Mozilla CA certificate bundle for portable SSL/TLS
@@ -131,6 +131,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`goap_tools.c/h`** - GOAP dispatch tool for supervisors (single `goap` tool with `operation` enum: get_goal, list_actions, create_goal, create_actions, update_action, dispatch_action, update_world_state, check_complete, get_action_results, save_plan_document). Includes plan_document persistence and plan_guidance injection via `build_work_context()`. `create_actions` performs per-action duplicate detection (checks existing descriptions for each action in the batch, inserts non-duplicates, reports all duplicates by name + count in a `warning` field).
 - **`orchestrator_tool.c/h`** - Orchestrator dispatch tool (single `orchestrator` tool with `operation` enum: list_goals, goal_status, start_goal, pause_goal, cancel_goal). `start_goal` always promotes PLANNING/PAUSED → ACTIVE before spawning the supervisor — there's no plan phase for it to skip.
 - **`mode_tool.c/h`** - LLM-callable switch_mode tool for changing behavioral modes
+- **`problem_tool.c/h`** - LLM-callable report_problem tool; appends JSON lines to `<app home>/problems.jsonl` for the user to review
 - **`tool_cache.c/h`** - Thread-safe tool result caching with file mtime invalidation
 
 #### `lib/ipc/` - Inter-Process Communication
@@ -220,7 +221,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering); lines go to the terminal through `ui_vprintf(UI_ERR, …)`
 - **`debug_output.c/h`** - JSON summarization helpers (legacy; used by log.c)
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
-- **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`
+- **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`; `effort` (`low`/`medium`/`high`/`xhigh`/`max`) is validated on load/set, an invalid value is rejected with a warning and left unset
 - **`prompt_loader.c/h`** - System prompt loading (core + skills + AGENTS.md)
 - **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list
 - **`context_retriever.c/h`** - Vector database context retrieval for prompts
@@ -317,6 +318,7 @@ The test directory mirrors the source structure:
 - **`test_async_executor.c`** - Async executor background thread tests
 - **`test_message_queue.c`** - Message queue FIFO push/pop/ordering, `take_all`, observer and concurrent push/pop tests
 - **`test_iterative_loop_steering.c`** - Steering lines enter as one user message before the next request, after the tool batch's results, and stay queued when the final round has no tool calls
+- **`test_iterative_loop_status.c`** - `iterative_loop_format_status()` formatting (normal, unknown/negative context window, elapsed ≥ 1h) and `api_common_append_status()` attachment (string content, Anthropic content array, Codex `function_call_output`); mock-server test confirms the status line increments each round and never lands in stored conversation history
 - **`test_interrupt.c`** - Cooperative Ctrl+C cancellation tests
 - **`test_agent_identity.c`** - Agent identity thread-safety tests
 - **`test_incomplete_task_bug.c`** - Incomplete task handling regression tests
@@ -334,6 +336,7 @@ The test directory mirrors the source structure:
 - **`test_http_form_post.c`** - Form-urlencoded POST tests
 - **`test_messages_array_bug.c`** - Message handling regression tests
 - **`test_openai_message_format.c`** - Canonical OpenAI tool message shape (`role:tool`, assistant `tool_calls`)
+- **`test_effort_config.c`** - `effort` config key mapped to Anthropic `output_config.effort`, OpenAI `reasoning_effort` and Codex `reasoning.effort`; unset leaves the payload unchanged; an invalid value (direct `config_set` or from a config file) is rejected and stays unset
 - **`test_streaming.c`** - SSE streaming infrastructure tests, including tool-call markup split across chunks
 - **`test_http_retry.c`** - HTTP retry logic tests
 - **`test_http_streaming_error.c`** - Streaming error propagation tests: 404 body extraction and 302-as-failure via mock API server
@@ -360,6 +363,7 @@ The test directory mirrors the source structure:
 - **`test_orchestrator_tool.c`** - Orchestrator tool unit tests (list_goals, goal_status, start/pause/cancel_goal; execute_plan returns an unknown-operation error since the op was removed)
 - **`test_supervisor_message.c`** - `build_supervisor_message()` unit tests: goal name/acceptance criteria/world state present, plan document included only when set, action counts, no PLANNER/EXECUTOR/numbered-step text
 - **`test_mode_tool.c`** - Mode tool switch_mode tests
+- **`test_problem_tool.c`** - report_problem tool tests (JSONL append, missing parameter, unwritable log)
 - **`test_tool_cache.c`** - Tool result caching tests
 - **`test_sys_python.c`** - Python system info extension tests
 

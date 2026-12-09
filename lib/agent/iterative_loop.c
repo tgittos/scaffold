@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <time.h>
 #include <unistd.h>
 
 #define STREAM_RETRY_MAX 3
@@ -37,6 +38,36 @@ static bool is_blank(const char* s) {
         }
     }
     return true;
+}
+
+char* iterative_loop_format_status(int iteration, int max_iterations,
+                                   int context_used, int context_window,
+                                   long elapsed_sec) {
+    if (elapsed_sec < 0) elapsed_sec = 0;
+
+    char elapsed_buf[32];
+    if (elapsed_sec >= 3600) {
+        long hours = elapsed_sec / 3600;
+        long minutes = (elapsed_sec % 3600) / 60;
+        snprintf(elapsed_buf, sizeof(elapsed_buf), "%ldh%02ldm", hours, minutes);
+    } else {
+        long minutes = elapsed_sec / 60;
+        long seconds = elapsed_sec % 60;
+        snprintf(elapsed_buf, sizeof(elapsed_buf), "%ldm%02lds", minutes, seconds);
+    }
+
+    char context_buf[64] = "";
+    if (context_window > 0) {
+        snprintf(context_buf, sizeof(context_buf), " \xc2\xb7 context %d/%d tokens",
+                 context_used, context_window);
+    }
+
+    size_t len = 128 + strlen(context_buf);
+    char* result = malloc(len);
+    if (result == NULL) return NULL;
+    snprintf(result, len, "[status] iteration %d/%d%s \xc2\xb7 elapsed %s",
+             iteration, max_iterations, context_buf, elapsed_buf);
+    return result;
 }
 
 /* Runs only at the top of a round: the conversation then ends with the
@@ -95,6 +126,13 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         LLMRoundTripResult rt;
         LOG_DEBUG("Making API request for tool loop iteration %d", loop_count);
 
+        long elapsed_sec = (long)difftime(time(NULL), session->started_at);
+        char* status_line = iterative_loop_format_status(
+            loop_count, ITERATIVE_LOOP_MAX_ITERATIONS,
+            token_usage.total_prompt_tokens,
+            session->session_data.config.context_window,
+            elapsed_sec);
+
         DispatchDecision dispatch = message_dispatcher_select_mode(session);
         /* Streaming callbacks display text/thinking live; only the buffered
          * path needs it re-displayed after the round trip. */
@@ -102,10 +140,11 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         int rt_rc;
         if (streamed) {
             rt_rc = streaming_round_trip_execute(session, dispatch.provider,
-                                                  "", iteration_max_tokens, &rt);
+                                                  "", iteration_max_tokens, status_line, &rt);
         } else {
-            rt_rc = api_round_trip_execute(session, "", iteration_max_tokens, &rt);
+            rt_rc = api_round_trip_execute(session, "", iteration_max_tokens, status_line, &rt);
         }
+        free(status_line);
         if (rt_rc != 0) {
             if (interrupt_pending()) {
                 LOG_INFO("iterative_loop: round cancelled, not retrying");

@@ -183,7 +183,7 @@ void test_round_trip_parses_openai_tool_calls_claude_model(void) {
     LLMRoundTripResult result;
     memset(&result, 0, sizeof(result));
 
-    TEST_ASSERT_EQUAL(0, api_round_trip_execute(&session, "list the files", 100, &result));
+    TEST_ASSERT_EQUAL(0, api_round_trip_execute(&session, "list the files", 100, NULL, &result));
 
     TEST_ASSERT_EQUAL_MESSAGE(1, result.tool_call_count,
                               "OpenAI-format tool call must be parsed for claude model on OpenAI wire");

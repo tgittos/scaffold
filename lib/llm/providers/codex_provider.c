@@ -9,6 +9,7 @@
 #include "../../tools/tools_system.h"
 #include "../../ui/output_formatter.h"
 #include "../../ui/tui/app/ui.h"
+#include "../../util/config.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +154,16 @@ static char *codex_build_request_json(const LLMProvider *provider,
 
     /* Codex subscription API does not support max_output_tokens */
     (void)max_tokens;
+
+    /* effort is unset (NULL) unless config validated it; nothing is sent then. */
+    agent_config_t *cfg = config_get();
+    if (cfg != NULL && cfg->effort != NULL) {
+        cJSON *reasoning = cJSON_CreateObject();
+        if (reasoning != NULL) {
+            cJSON_AddStringToObject(reasoning, "effort", cfg->effort);
+            cJSON_AddItemToObject(root, "reasoning", reasoning);
+        }
+    }
 
     /* Add tools in Responses API flat format:
        {type, name, description, parameters} not {type, function: {name, ...}} */

@@ -28,6 +28,16 @@ void streaming_add_params(struct cJSON *root, int flags);
 void api_common_set_pending_images(const ImageAttachment *images, size_t count);
 void api_common_clear_pending_images(void);
 
+/* Returns a new payload JSON string with status_line appended to the newest
+ * message of the request (the last entry of its "messages" or Codex "input"
+ * array): to the message's string content, as an added text block when
+ * content is an array (Anthropic tool_result messages), or to a Codex
+ * function_call_output's "output" string. Returns NULL (caller keeps the
+ * original payload) when status_line is NULL/empty, the payload can't be
+ * parsed, or the newest entry has no attachable text field. Caller frees
+ * both payload_json and the returned string. */
+char* api_common_append_status(const char* payload_json, const char* status_line);
+
 size_t calculate_messages_buffer_size(const SystemPromptParts* system_prompt,
                                      const ConversationHistory* conversation,
                                      const char* user_message);

@@ -939,6 +939,12 @@ Context detection prevents supervisors from running out of context window space:
 - **Reactive overflow**: token estimates can undercount, so a request can still overflow. When the provider rejects it (`api_is_context_overflow()` matches the error body or in-band stream error) or it stops on `length`/`max_tokens`/`model_context_window_exceeded` with no text and no tool calls, `api_round_trip_execute()` and `streaming_send_request()` call `session_compact_for_overflow()` (`compact_conversation()` to `COMPACTION_TARGET_THRESHOLD` of the window) and resend once with a recomputed response budget. Nothing is resent when compaction trims nothing; a second failure is reported as usual. Every request path (first turn, `session_continue`, tool loop; buffered and streaming) goes through one of these two functions.
 - **Touched files**: both compaction paths record the files read and modified by tool calls in the trimmed messages in `RollingSummary.files_read`/`files_modified` (newline-separated, deduplicated, cumulative); the prompt's summary section lists them even when no summary text was generated.
 
+### Per-Round Status Line and Reasoning Effort
+
+- **Status line**: `iterative_loop_run()` builds `[status] iteration N/200 · context used/window tokens · elapsed Hh MMm` with `iterative_loop_format_status()` (iteration against `ITERATIVE_LOOP_MAX_ITERATIONS`, `token_usage.total_prompt_tokens` against `config.context_window`, elapsed since `AgentSession.started_at`, set in `session_init()`). The context segment is omitted when `context_window <= 0`; elapsed renders `MmSSs` under an hour, `HhMMm` at or above. It is passed as an optional `status_line` argument into `api_round_trip_execute()` (buffered path) and `streaming_round_trip_execute()` (streaming path) — every other caller of those two functions passes `NULL`.
+- **Attachment**: `api_common_append_status()` (`lib/network/api_common.c`) parses the already-built request JSON, finds the last entry of its `messages` (Anthropic/OpenAI/local) or `input` (Codex) array, and appends the status text: to a string `content` field, as an extra `{"type":"text","text":...}` block when `content` is an array (Anthropic tool-result messages), or to a Codex `function_call_output`'s `output` string. It mutates the outgoing JSON only, after the request has been built from `session->session_data.conversation`; the stored conversation, memory and system prompt never see the status text.
+- **Reasoning effort**: the `effort` config key (`low`/`medium`/`high`/`xhigh`/`max`, validated in `lib/util/config.c` with a warning on anything else) maps to Anthropic `output_config.effort` and OpenAI chat `reasoning_effort` in `build_json_payload_common()`, and to Codex/Responses `reasoning.effort` in `codex_build_request_json()` (Codex builds its own request JSON and never calls `build_json_payload_common()`). Unset (`NULL`) adds nothing to the request. There is no per-model override: the `models` config section only maps tier names to model IDs, so it has no per-model slot to extend.
+
 ### Plan Document
 
 Goals have an optional `plan_document` field (TEXT column in SQLite, `char*` in Goal struct) for persisting structured plan guidance across supervisor restarts:
@@ -1197,6 +1203,7 @@ On init, an installed default tool file is replaced with the embedded version wh
 
 ### Mode Tools (1 tool)
 - **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default)
+- **`report_problem`**: Record a problem with the task or environment (`problem`, optional `details`). Appends one JSON line (`timestamp`, `session_id`, `cwd`, `problem`, `details`) to `<app home>/problems.jsonl` and shows a warning notice; a write failure is a tool error
 
 ### Vector Database Tool (1 dispatch tool)
 - **`vector_db`**: Vector database operations (operation: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, delete_session, prune_sessions, get_documents); `search_text` takes `mode`: `hybrid` (default), `fts` or `vector`; `search_text` and `search_by_time` take an optional `session_id`. `list_indices` returns `{name, kind, current_project, count, with_vectors, first_timestamp, last_timestamp}` per index (timestamps `null` when empty); `current_project` marks `conversation_tracker_index_name()` and `memory_tool_project_index()`. `list_sessions` takes `index_name` (default: the project's conversation index) and `limit` (default 20) and returns `{session_id, first_timestamp, last_timestamp, message_count, preview}` per session. `get_documents` takes `index_name` and `ids` and returns `{success, index_name, documents, missing}`: `documents` holds the found rows in the order the ids were given, `missing` the ids with no row, in the same order
@@ -1367,6 +1374,7 @@ lib/
 │   ├── goap_tools.c/h      # GOAP dispatch tool (1 tool, 10 operations, scaffold only)
 │   ├── orchestrator_tool.c/h # Orchestrator dispatch tool (1 tool, 6 operations, scaffold only)
 │   ├── mode_tool.c/h       # LLM-callable switch_mode tool
+│   ├── problem_tool.c/h    # LLM-callable report_problem tool (problems.jsonl)
 │   ├── tool_cache.c/h      # Thread-safe tool result caching with file mtime invalidation
 │   ├── todo_manager.c/h    # Todo data structures
 │   ├── todo_tool.c/h       # Todo tool call handler

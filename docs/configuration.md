@@ -38,6 +38,7 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | `context_window` | number | `8192` | Context window size in tokens |
 | `tool_result_max_bytes` | number | `32768` | Cap on each tool result sent to the model; longer results keep head and tail around an omission marker naming a file with the full output (`$TMPDIR/scaffold-tool-output/<pid>/<tool_call_id>.txt`, deleted when the session ends, or at the next start if the process died) |
 | `max_tokens` | number | `-1` | Max output tokens (`-1` = unlimited) |
+| `effort` | string | unset | Reasoning effort sent to the provider: `low`, `medium`, `high`, `xhigh`, or `max`. Unset sends nothing; an invalid value is rejected with a warning and behaves as unset. See [Reasoning effort](#reasoning-effort) |
 | `enable_streaming` | boolean | `true` | Enable real-time response streaming |
 | `check_updates` | boolean | `true` | Check for updates on startup |
 | `shell_max_timeout` | number | `300` | Upper bound in seconds on the `shell` tool's `timeout` |
@@ -132,6 +133,22 @@ This works with LM Studio, Ollama (with OpenAI compatibility), and any server im
   "anthropic_api_key": "sk-ant-..."
 }
 ```
+
+## Reasoning effort
+
+Set `effort` to pass a reasoning-effort hint to the provider: `low`, `medium`, `high`, `xhigh`, or `max`. It maps to each provider's own field:
+
+| Provider | Field |
+|----------|-------|
+| Anthropic | `output_config.effort` |
+| OpenAI (chat) | `reasoning_effort` |
+| Codex (Responses API) | `reasoning.effort` |
+
+Leaving it unset sends nothing; the request body is unchanged either way. An unrecognized value is ignored with a warning instead of being sent. There is no per-model override — the `models` section only maps tier names to model IDs.
+
+## Per-round status line
+
+Each round of a tool-calling turn appends a line like `[status] iteration 3/200 · context 41200/200000 tokens · elapsed 4m12s` to the newest message of that round's outgoing request. It tells the model where it stands against the per-turn iteration cap, the context window, and how long the session has been running, so it can pace itself. The context segment is left out when the context window is unknown. The line is attached to the request only — it is never written to conversation history, memory, or the system prompt, and there is no config key for it.
 
 ## Tool execution
 

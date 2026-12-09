@@ -377,6 +377,7 @@ $(eval $(call def_test_lib,anthropic_streaming,llm/test_anthropic_streaming,))
 $(eval $(call def_test_lib,codex_provider,llm/test_codex_provider,))
 $(eval $(call def_test_lib,messages_array_bug,network/test_messages_array_bug,))
 $(eval $(call def_test_lib,openai_message_format,network/test_openai_message_format,))
+$(eval $(call def_test_lib,effort_config,network/test_effort_config,))
 $(eval $(call def_test_lib,mcp_client,mcp/test_mcp_client,))
 $(eval $(call def_test_lib,subagent_tool,tools/test_subagent_tool,))
 $(eval $(call def_test_lib,incomplete_task_bug,ralph/test_incomplete_task_bug,))
@@ -390,6 +391,7 @@ $(eval $(call def_test_lib,iterative_loop_empty,ralph/test_iterative_loop_empty,
 $(eval $(call def_test_lib,iterative_loop_cancel,ralph/test_iterative_loop_cancel,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,context_overflow,ralph/test_context_overflow,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,iterative_loop_steering,ralph/test_iterative_loop_steering,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_status,ralph/test_iterative_loop_status,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,message_dispatcher,ralph/test_message_dispatcher,))
 $(eval $(call def_test_lib,message_processor,ralph/test_message_processor,))
 $(eval $(call def_test_lib,recap,ralph/test_recap,$(TESTDIR)/mock_api_server.c))
@@ -431,8 +433,8 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
     openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client subagent_tool \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
-    message_dispatcher message_processor parallel_batch tool_wire_format model_commands \
-    iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering \
+    message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
+    iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status \
     slash_commands task_commands agent_commands goal_commands mode_tool mode_commands status_line \
     context_mode_injection repo_context image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
     goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait ui_sinks ui_capture recap
