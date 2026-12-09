@@ -393,6 +393,8 @@ int mcp_connect_server(MCPServerState* server) {
         return -1;
     }
 
+    server->transport->cancel = server->cancel;
+
     if (server->transport->ops->connect(server->transport, server->config) != 0) {
         LOG_ERROR("Failed to connect transport for MCP server %s", server->config->name);
         server->transport->ops->destroy(server->transport);
@@ -566,6 +568,7 @@ static int prepare_servers(MCPClient* client) {
         MCPServerState state;
         memset(&state, 0, sizeof(state));
         state.config = &client->config.servers.data[i];
+        state.cancel = &client->cancel;
         if (ToolFunctionArray_init(&state.tools) != 0 ||
             MCPServerStateArray_push(&client->servers, state) != 0) {
             ToolFunctionArray_destroy(&state.tools);
@@ -821,8 +824,8 @@ int mcp_client_disconnect_servers(MCPClient* client) {
 
     LOG_INFO("Disconnecting from %zu MCP servers", client->servers.count);
 
-    /* ponytail: waits for a connect already in flight (at most the 30 s request
-     * timeout); interrupting it would need the transport to be cancellable. */
+    /* Connects in flight see the flag within ~100 ms and fail, so the joins return promptly. */
+    __atomic_store_n(&client->cancel, 1, __ATOMIC_RELEASE);
     for (size_t i = 0; i < client->thread_count; i++) {
         pthread_join(client->threads[i], NULL);
     }

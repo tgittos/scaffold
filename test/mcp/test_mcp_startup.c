@@ -3,7 +3,10 @@
 #include "mock_mcp_http_server.h"
 #include "tools/tools_system.h"
 #include "util/app_home.h"
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +31,7 @@ void setUp(void) {
 void tearDown(void) {
     app_home_cleanup();
     char path[256];
-    const char *files[] = { "server.sh", "config.json", "logs/mcp-my_srv_x.log", "logs/mcp-s.log", "logs/mcp-a.log", "logs/mcp-b.log", "logs/mcp-broken.log" };
+    const char *files[] = { "server.sh", "config.json", "logs/mcp-my_srv_x.log", "logs/mcp-s.log", "logs/mcp-a.log", "logs/mcp-b.log", "logs/mcp-broken.log", "logs/mcp-mute.log" };
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
         snprintf(path, sizeof(path), "%s/%s", g_home, files[i]);
         unlink(path);
@@ -266,11 +269,58 @@ void test_background_connect_settles_each_status_and_registers_tools_later(void)
     mock_mcp_http_stop();
 }
 
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
+/* A listening socket that never accepts: connects and writes succeed, no reply comes. */
+static int listen_silent(int *port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    TEST_ASSERT_EQUAL(0, bind(fd, (struct sockaddr *)&addr, sizeof(addr)));
+    TEST_ASSERT_EQUAL(0, listen(fd, 4));
+    socklen_t len = sizeof(addr);
+    TEST_ASSERT_EQUAL(0, getsockname(fd, (struct sockaddr *)&addr, &len));
+    *port = ntohs(addr.sin_port);
+    return fd;
+}
+
+void test_cleanup_aborts_connects_that_never_get_an_answer(void) {
+    int before = dup(0);
+    close(before);
+    write_file(g_script, "#!/bin/sh\ncat > /dev/null\n");
+    chmod(g_script, 0755);
+    int port = 0;
+    int silent = listen_silent(&port);
+    char config[512];
+    snprintf(config, sizeof(config),
+        "{\"mcpServers\":{\"mute\":{\"command\":\"%s\"},\"deaf\":{\"url\":\"http://127.0.0.1:%d/mcp\"}}}",
+        g_script, port);
+    MCPClient client;
+    load_config(&client, config);
+
+    TEST_ASSERT_EQUAL(0, mcp_client_start_connect(&client, NULL, NULL));
+    usleep(300000);
+    TEST_ASSERT_EQUAL(2, mcp_client_counts(&client).connecting);
+
+    double start = now_ms();
+    mcp_client_cleanup(&client);
+    TEST_ASSERT_LESS_THAN(1000.0, now_ms() - start);
+
+    close(silent);
+    int after = dup(0);
+    close(after);
+    TEST_ASSERT_EQUAL(before, after);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_server_stderr_goes_to_log_not_terminal_fds);
     RUN_TEST(test_log_is_appended_with_a_header_per_start);
     RUN_TEST(test_summary_omits_zero_counts);
     RUN_TEST(test_background_connect_settles_each_status_and_registers_tools_later);
+    RUN_TEST(test_cleanup_aborts_connects_that_never_get_an_answer);
     return UNITY_END();
 }

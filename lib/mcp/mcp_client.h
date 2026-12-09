@@ -69,6 +69,7 @@ typedef struct MCPServerState {
     MCPServerStatus status;      /* Guarded by MCPClient.lock; the other fields are written only
                                   * by the connecting thread and read once status has settled */
     int tools_registered;        /* Guarded by MCPClient.lock */
+    const int* cancel;           /* The client's cancel flag, handed to the transport */
     ToolFunctionArray tools;
     pthread_mutex_t request_mutex; /* Serializes concurrent tool calls to this server */
 } MCPServerState;
@@ -101,6 +102,7 @@ struct MCPClient {
     void* jobs;                  /* Per-thread arguments; freed with the threads */
     size_t thread_count;
     int prepared;
+    int cancel;                  /* Set (atomically) to abort connects in flight before they are joined */
 };
 
 typedef struct {

@@ -481,6 +481,7 @@ graph TB
 - **Protocol Era Negotiation**: `mcp_discover.c` probes each server with `server/discover` and falls back to legacy `initialize`, then to the deprecated HTTP+SSE transport; the era decides whether requests carry `_meta`
 - **Authorization Errors**: HTTP 401/403 surface as a "needs authorization" connect or tool error (sign-in itself is not implemented)
 - **Dynamic Tool Discovery**: Tools fetched via JSON-RPC `tools/list` at connection time
+- **Background Connect**: interactive sessions connect servers on one thread per server after the UI is up (`mcp_client_start_connect()`); each server has a status (connecting, connected, needs authorization, failed, skipped) guarded by `MCPClient.lock`. Connected servers' tools are registered into the tool registry by the turn thread (`session_sync_mcp_tools()`, called from `manage_conversation_tokens()` before every request is built), so the registry is only ever mutated between rounds. One summary notice is printed when all servers settle; stdio servers' stderr goes to `$SCAFFOLD_HOME/logs/mcp-<server>.log`
 - **Namespaced Tools**: MCP tools registered as `mcp_{servername}_{toolname}` to avoid conflicts
 - **Environment Variable Expansion**: Supports `${VAR}` and `${VAR:-default}` in configuration
 - **Graceful Degradation**: MCP is optional; Ralph functions without MCP servers configured

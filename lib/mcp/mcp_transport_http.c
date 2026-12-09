@@ -350,6 +350,34 @@ static struct timespec deadline_in(int seconds) {
     return ts;
 }
 
+/* Waits on the stream's condition until `deadline`, waking every 100 ms to notice
+ * cancellation. Returns non-zero on timeout or cancellation; 0 means re-check the
+ * condition. Caller holds stream->mutex. */
+static int stream_wait(McpSseStream *stream, const struct timespec *deadline,
+                       const MCPTransport *transport) {
+    if (mcp_transport_cancelled(transport)) {
+        return -1;
+    }
+    struct timespec slice;
+    clock_gettime(CLOCK_REALTIME, &slice);
+    slice.tv_nsec += 100000000L;
+    if (slice.tv_nsec >= 1000000000L) {
+        slice.tv_sec++;
+        slice.tv_nsec -= 1000000000L;
+    }
+    if (slice.tv_sec > deadline->tv_sec ||
+        (slice.tv_sec == deadline->tv_sec && slice.tv_nsec > deadline->tv_nsec)) {
+        slice = *deadline;
+    }
+    if (pthread_cond_timedwait(&stream->cond, &stream->mutex, &slice) != 0) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        return (now.tv_sec > deadline->tv_sec ||
+                (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec)) ? -1 : 0;
+    }
+    return 0;
+}
+
 /* Resolves `endpoint` against `base` and requires the result to share the
  * base's origin, so a server cannot redirect requests (and the configured
  * headers) to another host. Returns a malloc'd URL or NULL. */
@@ -425,7 +453,7 @@ static int http_open_legacy_sse(MCPTransport *transport) {
     struct timespec deadline = deadline_in(SSE_ENDPOINT_WAIT_SECONDS);
     pthread_mutex_lock(&stream->mutex);
     while (!stream->endpoint && !stream->ended) {
-        if (pthread_cond_timedwait(&stream->cond, &stream->mutex, &deadline) != 0) {
+        if (stream_wait(stream, &deadline, transport) != 0) {
             break;
         }
     }
@@ -446,7 +474,8 @@ static int http_open_legacy_sse(MCPTransport *transport) {
     return 0;
 }
 
-static int stream_wait_response(McpSseStream *stream, double id, char **response) {
+static int stream_wait_response(McpSseStream *stream, const MCPTransport *transport, double id,
+                               char **response) {
     struct timespec deadline = deadline_in(SSE_RESPONSE_WAIT_SECONDS);
     int rc = -1;
 
@@ -468,8 +497,7 @@ static int stream_wait_response(McpSseStream *stream, double id, char **response
                 goto done;
             }
         }
-        if (stream->ended ||
-            pthread_cond_timedwait(&stream->cond, &stream->mutex, &deadline) != 0) {
+        if (stream->ended || stream_wait(stream, &deadline, transport) != 0) {
             break;
         }
     }
@@ -565,6 +593,10 @@ static int finish_post(const MCPTransport *transport, HttpTransportData *data,
     return *response ? 0 : -1;
 }
 
+static int http_cancelled(void *ctx) {
+    return mcp_transport_cancelled(ctx);
+}
+
 static int http_send_request(MCPTransport *transport, const char *request, char **response) {
     if (!transport || !transport->connected || !request || !response) {
         return -1;
@@ -600,6 +632,8 @@ static int http_send_request(MCPTransport *transport, const char *request, char 
     config.capture_response_headers = 1;
     config.follow_redirects = 0;
     config.no_retries = 1;
+    config.should_abort = http_cancelled;
+    config.abort_ctx = transport;
 
     struct HTTPResponse http = {0};
     const char *url = data->post_url ? data->post_url : transport->config->url;
@@ -613,7 +647,7 @@ static int http_send_request(MCPTransport *transport, const char *request, char 
     cleanup_response(&http);
 
     if (rc == 0 && data->stream && info.has_id && !*response) {
-        rc = stream_wait_response(data->stream, info.id, response);
+        rc = stream_wait_response(data->stream, transport, info.id, response);
     }
     return rc;
 }

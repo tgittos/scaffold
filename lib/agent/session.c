@@ -34,6 +34,7 @@
 #include "../plugin/plugin_manager.h"
 #include "../plugin/hook_dispatcher.h"
 #include "../ui/status_line.h"
+#include "../ui/json_output.h"
 #include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,6 +94,48 @@ static int mcp_trust_prompt(const char* project_root, const MCPServerConfigArray
         return 0;
     }
     return answer[0] == 'y' || answer[0] == 'Y';
+}
+
+/* One summary line once every server has settled; per-server reasons are in the log. */
+static void mcp_emit_summary(MCPClient* client, int hint, int json) {
+    char line[256];
+    MCPStatusCounts counts = mcp_client_counts(client);
+    if (!mcp_format_summary(&counts, hint, line, sizeof(line))) {
+        return;
+    }
+    if (json) {
+        json_output_system("mcp", line);
+    } else if (hint) {
+        ui_notice(UI_INFO, "%s", line);
+    } else {
+        ui_printf(UI_ERR, "%s\n", line);
+    }
+}
+
+static void mcp_settled(MCPClient* client, void* ctx) {
+    (void)ctx;
+    /* Once teardown has begun the UI may be gone. */
+    if (__atomic_load_n(&client->cancel, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    mcp_emit_summary(client, 1, 0);
+}
+
+void session_mcp_stop_background(AgentSession* session) {
+    if (session != NULL && session->mcp_client.initialized) {
+        mcp_client_disconnect_servers(&session->mcp_client);
+    }
+}
+
+int session_mcp_start_background(AgentSession* session) {
+    if (session == NULL || !session->mcp_background) return 0;
+    return mcp_client_start_connect(&session->mcp_client, mcp_settled, session);
+}
+
+void session_sync_mcp_tools(AgentSession* session) {
+    if (session != NULL && session->mcp_client.initialized) {
+        mcp_client_register_tools(&session->mcp_client, &session->tools);
+    }
 }
 
 int session_init(AgentSession* session) {
@@ -162,10 +205,10 @@ int session_init(AgentSession* session) {
             discovery.trust_prompt = mcp_trust_prompt;
         }
         if (mcp_client_discover_config(&session->mcp_client, &discovery) == 0 &&
+            !session->mcp_background &&
             mcp_client_connect_servers(&session->mcp_client) == 0) {
-            if (mcp_client_register_tools(&session->mcp_client, &session->tools) != 0) {
-                ui_printf(UI_ERR, "Warning: Failed to register MCP tools\n");
-            }
+            session_sync_mcp_tools(session);
+            mcp_emit_summary(&session->mcp_client, 0, session->mcp_json_summary);
         }
     }
 
@@ -371,6 +414,7 @@ int manage_conversation_tokens(AgentSession* session, const char* user_message,
         return -1;
     }
 
+    session_sync_mcp_tools(session);
     session->session_data.tool_count = session->tools.functions.count;
 
     int result = calculate_token_allocation(&session->session_data, user_message, config, usage);

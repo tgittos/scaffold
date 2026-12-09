@@ -100,6 +100,17 @@ static int interrupt_progress_callback(void *clientp,
     return interrupt_pending() ? 1 : 0;
 }
 
+/* clientp is the HTTPConfig of the post. */
+static int post_progress_callback(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
+                                  curl_off_t ultotal, curl_off_t ulnow)
+{
+    const struct HTTPConfig *config = clientp;
+    if (interrupt_progress_callback(NULL, dltotal, dlnow, ultotal, ulnow)) {
+        return 1;
+    }
+    return config && config->should_abort && config->should_abort(config->abort_ctx) ? 1 : 0;
+}
+
 static int calculate_retry_delay(int attempt, int base_delay_ms, float backoff_factor)
 {
     float multiplier = 1.0f;
@@ -217,7 +228,8 @@ int http_post_with_config(const char *url, const char *post_data, const char **h
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, config->connect_timeout_seconds);
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, config->follow_redirects ? 1L : 0L);
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, config->max_redirects);
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, interrupt_progress_callback);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, post_progress_callback);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, config);
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         if (log_http_body_enabled) {
             curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);

@@ -402,7 +402,7 @@ static const char *exit_note(StdioTransportData *data, char *buf, size_t size) {
 }
 
 static int stdio_send_request(MCPTransport *transport, const char *request, char **response) {
-    if (!transport || !transport->connected || !request || !response) {
+    if (!transport || !transport->connected || !request || !response || mcp_transport_cancelled(transport)) {
         return -1;
     }
 
@@ -443,6 +443,11 @@ static int stdio_send_request(MCPTransport *transport, const char *request, char
                 return 0;
             }
             free(line);
+        }
+
+        if (mcp_transport_cancelled(transport)) {
+            LOG_INFO("STDIO transport: request cancelled");
+            return -1;
         }
 
         long remaining = STDIO_REQUEST_TIMEOUT_MS - elapsed_ms(&start);
