@@ -1392,6 +1392,7 @@ lib/
 │   ├── document_chunker.c/h # Text chunking
 │   ├── config.c/h          # Configuration management
 │   ├── prompt_loader.c/h   # System prompt loading
+│   ├── skills.c/h          # Agent Skills discovery for the system prompt
 │   ├── context_retriever.c/h # Vector context retrieval
 │   ├── ansi_codes.h        # Terminal color codes and box-drawing characters
 │   ├── app_home.c/h        # Centralized home directory management

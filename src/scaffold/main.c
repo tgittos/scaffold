@@ -67,7 +67,7 @@ static void print_help(const char *program_name) {
     ui_printf(UI_OUT, "  --model <name>               Select model (e.g. gpt-4o)\n");
     ui_printf(UI_OUT, "  --context-window <n>         Override context window size (tokens)\n");
     ui_printf(UI_OUT, "  --home <path>                Override home directory (default: ~/.local/scaffold)\n");
-    ui_printf(UI_OUT, "  -p, --prompt <text>          Use custom system prompt (skips default + AGENTS.md)\n");
+    ui_printf(UI_OUT, "  -p, --prompt <text>          Use custom system prompt (skips default, skills, AGENTS.md)\n");
     ui_printf(UI_OUT, "  --system-prompt-file <path>  Load system prompt from file (read then deleted)\n");
     ui_printf(UI_OUT, "  --login                      Log in to OpenAI via OAuth (ChatGPT subscription)\n");
     ui_printf(UI_OUT, "  --logout                     Log out of OpenAI OAuth session\n");

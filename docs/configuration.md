@@ -137,6 +137,22 @@ This works with LM Studio, Ollama (with OpenAI compatibility), and any server im
 
 Scaffold runs every tool call as the LLM issues it. There is no approval prompt, allowlist or category configuration: file writes, shell commands, network requests and MCP, Python and plugin tools all execute directly. An `approval_gates` section left in an older config file is ignored.
 
+## Skills
+
+Scaffold supports [Agent Skills](https://agentskills.io): directories holding a `SKILL.md` with `name` and `description` frontmatter. At startup it lists each skill's name, description and `SKILL.md` path in the system prompt; the model reads the full `SKILL.md` only when a task calls for it.
+
+Skills are found one level deep in these directories. When two skills share a name, the first one listed wins:
+
+1. `<project>/.scaffold/skills/`
+2. `<project>/.claude/skills/`
+3. `<project>/.agents/skills/`
+4. `<scaffold home>/skills/` (default `~/.local/scaffold/skills/`)
+5. `~/.claude/skills/`
+6. `~/.agents/skills/`
+7. `/etc/codex/skills/`
+
+`<project>` is the git root of the current directory, or the directory itself outside a repository. Symlinked skill directories are followed. A `SKILL.md` missing `name` or `description` is skipped with a warning. `-p`/`--prompt` drops the skill list along with the default prompt and `AGENTS.md`.
+
 ## Project-specific prompts (AGENTS.md)
 
 Scaffold reads an `AGENTS.md` file from the current directory and appends it to the system prompt. Use this to give scaffold project-specific context:

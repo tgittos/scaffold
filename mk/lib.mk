@@ -119,6 +119,7 @@ LIB_UTIL_SOURCES := \
     $(LIBDIR)/util/interrupt.c \
     $(LIBDIR)/util/config.c \
     $(LIBDIR)/util/prompt_loader.c \
+    $(LIBDIR)/util/skills.c \
     $(LIBDIR)/util/app_home.c \
     $(LIBDIR)/util/project_scope.c \
     $(LIBDIR)/util/context_retriever.c \
