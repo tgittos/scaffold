@@ -247,10 +247,13 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 - **`plugins/session-transcript/`** - Session transcript plugin. Records user messages, model responses, and tool calls to per-session markdown files. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`
 
 #### `lib/mcp/` - Model Context Protocol
-- **`mcp_client.c/h`** - MCP client implementation and server management
-- **`mcp_transport.c/h`** - Transport abstraction layer using strategy pattern
-- **`mcp_transport_stdio.c`** - STDIO transport for local MCP processes
-- **`mcp_transport_http.c`** - HTTP transport for remote MCP servers
+- **`mcp_config_discovery.c/h`** - Layered config discovery (user home, `~/.claude.json`, project `scaffold.config.json`, project `.mcp.json`) and the per-git-root project trust store
+- **`mcp_client.c/h`** - MCP client implementation and server management; `mcp_send_request()` adds the `_meta` envelope (protocol version, client info, capabilities) to every request outside the legacy era and sends single-line JSON
+- **`mcp_discover.c/h`** - Protocol era negotiation: `server/discover` probe, then legacy `initialize` / `notifications/initialized`, then (HTTP only) HTTP+SSE
+- **`mcp_transport.c/h`** - Transport abstraction layer using strategy pattern; request parsing and synthesized JSON-RPC error helpers
+- **`mcp_transport_stdio.c`** - STDIO transport for local MCP processes (`execvp`, newline-framed, response matched by request id, notifications dropped)
+- **`mcp_transport_http.c`** - HTTP transport: Streamable HTTP POST with `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Session-Id` headers, JSON or SSE replies, 401/403 reported as a "needs authorization" JSON-RPC error, and the deprecated HTTP+SSE mode (background GET stream thread)
+- **`mcp_sse_parser.c/h`** - Incremental `text/event-stream` parser and response-by-id lookup
 
 #### `lib/services/` - Service Container
 - **`services.c/h`** - Dependency injection container for service management (message store, vector DB, embeddings, task store, goal/action stores with shared SQLite DAL).
@@ -393,7 +396,10 @@ The test directory mirrors the source structure:
 - **`test_hook_dispatcher.c`** - Hook dispatch tests (11 tests: no-plugin, no-subscriber, priority ordering, uninitialized skip)
 
 #### `test/mcp/` - MCP Integration Tests
-- **`test_mcp_client.c`** - MCP client functionality tests
+- **`test_mcp_client.c`** - MCP config loading tests
+- **`test_mcp_config_discovery.c`** - Source precedence, both `~/.claude.json` shapes, type inference, env expansion, trust persistence
+- **`test_mcp_negotiation.c`** - Era negotiation, headers, SSE replies, HTTP+SSE fallback, 401 handling and stdio framing against `mock_mcp_http_server.c` and a shell-script stdio server
+- **`test_mcp_sse_parser.c`** - SSE parser tests
 
 #### `test/messaging/` - Messaging Tests
 - **`test_message_poller.c`** - Message poller background thread tests
@@ -506,14 +512,15 @@ Dependency injection for testability:
 ### 8. MCP Protocol Integration (lib/mcp/)
 Model Context Protocol support:
 - **Multi-Transport**: STDIO (local processes), HTTP, and SSE connections
+- **Era negotiation**: modern (`_meta` per request) or legacy (`initialize`, `Mcp-Session-Id`, HTTP+SSE), resolved per server at connect time
 - **Dynamic Discovery**: Tools fetched via JSON-RPC at connection time
 - **Namespaced Tools**: Registered as `mcp_{servername}_{toolname}`
 
 ### 9. Configuration System (lib/util/config.c)
 Centralized configuration:
-- **Priority**: Local `scaffold.config.json` -> User config -> Environment -> Defaults
+- **Priority**: User config -> Environment -> Defaults (a project `scaffold.config.json` contributes only `mcpServers`)
 - **Auto-Generation**: Creates config from environment variables
-- **MCP Config**: Server definitions in `mcpServers` section
+- **MCP Config**: `mcpServers` merged from the four sources in `mcp_config_discovery.c`
 
 ---
 

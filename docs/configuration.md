@@ -1,9 +1,10 @@
+| `mcpServers` | object | none | MCP servers to connect. Read from `~/.local/scaffold/config.json` and from the project's `scaffold.config.json`, and also from the project's `.mcp.json` and `~/.claude.json`; later sources replace same-named servers, and project sources need a one-time trust answer. See [MCP Servers](mcp.md) |
 # Configuration
 
 Scaffold uses a layered configuration system. Settings are resolved in priority order:
 
 1. CLI flags (highest priority)
-2. Local config file (`scaffold.config.json` in the current directory)
+2. Local config file (`scaffold.config.json` in the project; only its `mcpServers` key is read, see [MCP Servers](mcp.md))
 3. User config file (`~/.local/scaffold/config.json`)
 4. Environment variables
 5. Built-in defaults (lowest priority)

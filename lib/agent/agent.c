@@ -110,6 +110,8 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     /* Wire services BEFORE session_init: it hands them to the tool registry
      * before register_*_tools() captures them. */
     agent->session.services = agent->services;
+    agent->session.mcp_trust_prompt_enabled =
+        agent->config.mode == AGENT_MODE_INTERACTIVE && !agent->config.json_mode;
 
     if (session_init(&agent->session) != 0) {
         return -1;

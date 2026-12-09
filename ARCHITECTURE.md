@@ -447,7 +447,7 @@ The Model Context Protocol (MCP) client enables Ralph to connect to external too
 
 ```mermaid
 graph TB
-    MCPClient[MCP Client<br/>mcp_client.c/h] --> ConfigLoader[Config Loader<br/>scaffold.config.json]
+    MCPClient[MCP Client<br/>mcp_client.c/h] --> ConfigLoader[Config Discovery<br/>mcp_config_discovery.c]
     MCPClient --> ServerManager[Server Manager]
 
     ConfigLoader --> MCPServers[mcpServers Config<br/>Server definitions]
@@ -477,6 +477,9 @@ graph TB
 
 ### MCP Features
 - **Multi-Transport Support**: STDIO (local processes), HTTP, and SSE server connections
+- **Layered Config Discovery**: `mcpServers` from `$SCAFFOLD_HOME/config.json`, `~/.claude.json`, project `scaffold.config.json` and `.mcp.json`; project sources are gated by a stored per-git-root trust answer
+- **Protocol Era Negotiation**: `mcp_discover.c` probes each server with `server/discover` and falls back to legacy `initialize`, then to the deprecated HTTP+SSE transport; the era decides whether requests carry `_meta`
+- **Authorization Errors**: HTTP 401/403 surface as a "needs authorization" connect or tool error (sign-in itself is not implemented)
 - **Dynamic Tool Discovery**: Tools fetched via JSON-RPC `tools/list` at connection time
 - **Namespaced Tools**: MCP tools registered as `mcp_{servername}_{toolname}` to avoid conflicts
 - **Environment Variable Expansion**: Supports `${VAR}` and `${VAR:-default}` in configuration

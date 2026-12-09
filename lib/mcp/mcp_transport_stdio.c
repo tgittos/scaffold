@@ -16,6 +16,10 @@
 #include <signal.h>
 #include <errno.h>
 #include <sys/select.h>
+#include <time.h>
+#include <cJSON.h>
+
+#define STDIO_REQUEST_TIMEOUT_MS 30000
 
 static int stdio_connect(MCPTransport *transport, const MCPServerConfig *config) {
     if (!transport || !config) {
@@ -89,8 +93,8 @@ static int stdio_connect(MCPTransport *transport, const MCPServerConfig *config)
         }
         argv[config->args.count + 1] = NULL;
 
-        execv(config->command, argv);
-        LOG_ERROR("STDIO transport: execv failed: %s", strerror(errno));
+        execvp(config->command, argv);
+        LOG_ERROR("STDIO transport: execvp failed: %s", strerror(errno));
         _exit(1);
     }
 
@@ -146,6 +150,87 @@ static int stdio_disconnect(MCPTransport *transport) {
     return 0;
 }
 
+static int write_all(int fd, const char *buf, size_t len) {
+    while (len > 0) {
+        ssize_t n = write(fd, buf, len);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        buf += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static long elapsed_ms(const struct timespec *start) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
+/* Removes and returns the next newline-terminated line from the read buffer,
+ * or NULL when none is complete. */
+static char *take_line(StdioTransportData *data) {
+    char *nl = data->read_len ? memchr(data->read_buf, '\n', data->read_len) : NULL;
+    if (!nl) {
+        return NULL;
+    }
+    size_t line_len = (size_t)(nl - data->read_buf);
+    char *line = strndup(data->read_buf, line_len);
+    size_t rest = data->read_len - line_len - 1;
+    memmove(data->read_buf, nl + 1, rest);
+    data->read_len = rest;
+    return line;
+}
+
+static int is_response_to(const char *line, double id) {
+    cJSON *json = cJSON_Parse(line);
+    cJSON *msg_id = json ? cJSON_GetObjectItem(json, "id") : NULL;
+    int match = cJSON_IsNumber(msg_id) && msg_id->valuedouble == id &&
+                (cJSON_GetObjectItem(json, "result") || cJSON_GetObjectItem(json, "error"));
+    cJSON_Delete(json);
+    return match;
+}
+
+static int fill_read_buffer(StdioTransportData *data, int wait_ms) {
+    fd_set read_fds;
+    FD_ZERO(&read_fds);
+    FD_SET(data->stdout_fd, &read_fds);
+    struct timeval timeout = { .tv_sec = wait_ms / 1000, .tv_usec = (wait_ms % 1000) * 1000 };
+
+    int ready = select(data->stdout_fd + 1, &read_fds, NULL, NULL, &timeout);
+    if (ready < 0) {
+        return errno == EINTR ? 0 : -1;
+    }
+    if (ready == 0) {
+        return 0;
+    }
+
+    if (data->read_cap - data->read_len < 4096) {
+        size_t cap = data->read_cap ? data->read_cap * 2 : 8192;
+        char *grown = realloc(data->read_buf, cap);
+        if (!grown) {
+            return -1;
+        }
+        data->read_buf = grown;
+        data->read_cap = cap;
+    }
+
+    ssize_t n = read(data->stdout_fd, data->read_buf + data->read_len,
+                     data->read_cap - data->read_len);
+    if (n > 0) {
+        data->read_len += (size_t)n;
+        return 0;
+    }
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        return 0;
+    }
+    return -1;  /* EOF or read error */
+}
+
 static int stdio_send_request(MCPTransport *transport, const char *request, char **response) {
     if (!transport || !transport->connected || !request || !response) {
         return -1;
@@ -159,115 +244,48 @@ static int stdio_send_request(MCPTransport *transport, const char *request, char
 
     *response = NULL;
 
-    size_t request_len = strlen(request);
-    ssize_t written = write(data->stdin_fd, request, request_len);
-    if (written != (ssize_t)request_len) {
+    McpRequestInfo info;
+    if (mcp_request_info_parse(request, &info) != 0) {
+        LOG_ERROR("STDIO transport: request is not a JSON object");
+        return -1;
+    }
+
+    if (write_all(data->stdin_fd, request, strlen(request)) != 0 ||
+        write_all(data->stdin_fd, "\n", 1) != 0) {
         LOG_ERROR("STDIO transport: failed to write request");
         return -1;
     }
 
-    if (write(data->stdin_fd, "\n", 1) != 1) {
-        LOG_ERROR("STDIO transport: failed to write newline");
-        return -1;
+    if (!info.has_id) {
+        return 0;
     }
 
-    /* Wait for response with timeout using select */
-    fd_set read_fds;
-    struct timeval timeout;
-    int max_retries = 50;  /* 50 * 100ms = 5 seconds max */
-
-    /* Dynamic buffer for response */
-    size_t buf_size = 8192;
-    size_t buf_used = 0;
-    char *buffer = malloc(buf_size);
-    if (!buffer) {
-        LOG_ERROR("STDIO transport: malloc failed");
-        return -1;
-    }
-
-    int got_data = 0;
-    for (int i = 0; i < max_retries; i++) {
-        FD_ZERO(&read_fds);
-        FD_SET(data->stdout_fd, &read_fds);
-        timeout.tv_sec = 0;
-        timeout.tv_usec = 100000;  /* 100ms */
-
-        int select_result = select(data->stdout_fd + 1, &read_fds, NULL, NULL, &timeout);
-        if (select_result < 0) {
-            if (errno == EINTR) {
-                continue;  /* Interrupted, retry */
+    /* Lines that are not the response to this request (notifications, replies
+     * to requests that already timed out) are discarded. */
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (;;) {
+        char *line;
+        while ((line = take_line(data)) != NULL) {
+            if (is_response_to(line, info.id)) {
+                *response = line;
+                return 0;
             }
-            LOG_ERROR("STDIO transport: select failed: %s", strerror(errno));
-            free(buffer);
+            free(line);
+        }
+
+        long remaining = STDIO_REQUEST_TIMEOUT_MS - elapsed_ms(&start);
+        if (remaining <= 0) {
+            LOG_ERROR("STDIO transport: timeout waiting for response");
             return -1;
         }
-
-        if (select_result == 0) {
-            if (got_data) {
-                break;  /* Have data and no more coming */
-            }
-            continue;  /* Timeout, retry */
-        }
-
-        /* Data available - grow buffer if needed */
-        if (buf_used + 4096 >= buf_size) {
-            size_t new_size = buf_size * 2;
-            char *new_buf = realloc(buffer, new_size);
-            if (!new_buf) {
-                LOG_ERROR("STDIO transport: realloc failed");
-                free(buffer);
-                return -1;
-            }
-            buffer = new_buf;
-            buf_size = new_size;
-        }
-
-        ssize_t bytes_read = read(data->stdout_fd, buffer + buf_used, buf_size - buf_used - 1);
-        if (bytes_read > 0) {
-            buf_used += bytes_read;
-            got_data = 1;
-            /* Check if we have a complete JSON response (newline-terminated) */
-            if (buf_used > 0 && buffer[buf_used - 1] == '\n') {
-                break;
-            }
-            continue;  /* Keep reading */
-        }
-
-        if (bytes_read < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (got_data) {
-                    break;  /* Have data and pipe would block */
-                }
-                continue;  /* No data yet, retry */
-            }
-            if (errno == EINTR) {
-                continue;  /* Interrupted, retry */
-            }
-            LOG_ERROR("STDIO transport: read failed: %s", strerror(errno));
-            free(buffer);
+        if (fill_read_buffer(data, remaining < 100 ? (int)remaining : 100) != 0) {
+            LOG_ERROR("STDIO transport: server closed the connection");
             return -1;
         }
-
-        /* bytes_read == 0 means EOF */
-        if (got_data) {
-            break;  /* Have data before EOF */
-        }
-        LOG_ERROR("STDIO transport: EOF from server");
-        free(buffer);
-        return -1;
     }
-
-    if (buf_used == 0) {
-        LOG_ERROR("STDIO transport: timeout waiting for response");
-        free(buffer);
-        return -1;
-    }
-
-    buffer[buf_used] = '\0';
-    *response = buffer;  /* Transfer ownership */
-
-    return 0;
 }
+
 
 static void stdio_destroy(MCPTransport *transport) {
     if (!transport) {
@@ -275,6 +293,10 @@ static void stdio_destroy(MCPTransport *transport) {
     }
 
     stdio_disconnect(transport);
+    StdioTransportData *data = transport->data;
+    if (data) {
+        free(data->read_buf);
+    }
     free(transport->data);
     free(transport);
 }

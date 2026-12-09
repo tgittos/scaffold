@@ -2,9 +2,12 @@
 #define LOG_MODULE_STR "mcp"
 #include "../util/log.h"
 #include "mcp_client.h"
+#include "mcp_discover.h"
 #include "mcp_transport.h"
+#include "build/version.h"
 #include <cJSON.h>
 #include "../util/app_home.h"
+#include "../ui/tui/app/ui.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,37 +95,13 @@ int mcp_client_init(MCPClient* client) {
     return 0;
 }
 
-int mcp_find_config_path(char* config_path, size_t path_size) {
-    if (!config_path || path_size == 0) {
-        return -1;
-    }
-
-    char* user_config = app_home_path("config.json");
-    if (user_config) {
-        if (access(user_config, R_OK) == 0) {
-            if (strlen(user_config) >= path_size) {
-                free(user_config);
-                return -1;
-            }
-            strcpy(config_path, user_config);
-            LOG_DEBUG("Found MCP config at: %s", config_path);
-            free(user_config);
-            return 0;
-        }
-        free(user_config);
-    }
-
-    LOG_DEBUG("No MCP configuration file found");
-    return -1;
-}
-
 char* mcp_expand_env_vars(const char* input) {
     if (!input) {
         return NULL;
     }
 
     size_t input_len = strlen(input);
-    size_t output_size = input_len * 2;
+    size_t output_size = input_len * 2 + 1;
     char* output = malloc(output_size);
     if (!output) {
         return NULL;
@@ -207,16 +186,14 @@ char* mcp_expand_env_vars(const char* input) {
     return output;
 }
 
-int mcp_client_load_config(MCPClient* client, const char* config_path) {
-    if (!client || !config_path) {
-        LOG_ERROR("Invalid parameters for MCP config loading");
-        return -1;
+cJSON* mcp_client_read_json_file(const char* path) {
+    if (!path) {
+        return NULL;
     }
 
-    FILE* file = fopen(config_path, "r");
+    FILE* file = fopen(path, "r");
     if (!file) {
-        LOG_ERROR("Failed to open MCP config file: %s", config_path);
-        return -1;
+        return NULL;
     }
 
     fseek(file, 0, SEEK_END);
@@ -225,151 +202,170 @@ int mcp_client_load_config(MCPClient* client, const char* config_path) {
 
     if (file_size <= 0) {
         fclose(file);
-        LOG_ERROR("MCP config file is empty or invalid size");
-        return -1;
+        LOG_WARN("MCP config file is empty: %s", path);
+        return NULL;
     }
 
-    char* config_json = malloc(file_size + 1);
-    if (!config_json) {
+    char* text = malloc((size_t)file_size + 1);
+    if (!text) {
         fclose(file);
-        LOG_ERROR("Failed to allocate memory for MCP config");
-        return -1;
+        return NULL;
     }
 
-    size_t read_size = fread(config_json, 1, file_size, file);
+    size_t read_size = fread(text, 1, (size_t)file_size, file);
     fclose(file);
+    text[read_size] = '\0';
 
-    if (read_size != (size_t)file_size) {
-        free(config_json);
-        LOG_ERROR("Failed to read MCP config file completely");
+    cJSON* root = cJSON_Parse(text);
+    free(text);
+    if (!root) {
+        LOG_WARN("Failed to parse MCP config JSON: %s", path);
+    }
+    return root;
+}
+
+/* Fills `config` from one mcpServers entry. `type` is optional: a command means
+ * stdio, a url means Streamable HTTP, and "sse" selects the deprecated HTTP+SSE
+ * transport. Returns 0 on success, -1 if the entry names no usable server. */
+static int parse_server_config(const cJSON* server_item, MCPServerConfig* config) {
+    memset(config, 0, sizeof(*config));
+
+    if (StringArray_init(&config->args, free) != 0 ||
+        KeyValueArray_init(&config->env_vars) != 0 ||
+        KeyValueArray_init(&config->headers) != 0) {
+        LOG_ERROR("Failed to initialize arrays for server config");
+        mcp_cleanup_server_config(config);
         return -1;
     }
 
-    config_json[file_size] = '\0';
+    config->name = strdup(server_item->string);
+    if (!config->name) {
+        mcp_cleanup_server_config(config);
+        return -1;
+    }
 
-    cJSON* root = cJSON_Parse(config_json);
-    free(config_json);
+    const cJSON* command_item = cJSON_GetObjectItem(server_item, "command");
+    if (cJSON_IsString(command_item)) {
+        config->command = mcp_expand_env_vars(cJSON_GetStringValue(command_item));
+    }
 
+    const cJSON* url_item = cJSON_GetObjectItem(server_item, "url");
+    if (cJSON_IsString(url_item)) {
+        config->url = mcp_expand_env_vars(cJSON_GetStringValue(url_item));
+    }
+
+    const cJSON* type_item = cJSON_GetObjectItem(server_item, "type");
+    if (cJSON_IsString(type_item)) {
+        const char* type_str = cJSON_GetStringValue(type_item);
+        if (strcmp(type_str, "stdio") == 0) {
+            config->type = MCP_SERVER_STDIO;
+        } else if (strcmp(type_str, "sse") == 0) {
+            config->type = MCP_SERVER_SSE;
+        } else if (strcmp(type_str, "http") == 0 || strcmp(type_str, "streamable-http") == 0) {
+            config->type = MCP_SERVER_HTTP;
+        } else {
+            LOG_WARN("Unknown server type '%s' for server %s", type_str, config->name);
+            mcp_cleanup_server_config(config);
+            return -1;
+        }
+    } else if (config->command) {
+        config->type = MCP_SERVER_STDIO;
+    } else if (config->url) {
+        config->type = MCP_SERVER_HTTP;
+    } else {
+        LOG_WARN("Server %s has neither command nor url", config->name);
+        mcp_cleanup_server_config(config);
+        return -1;
+    }
+
+    const cJSON* args_item = cJSON_GetObjectItem(server_item, "args");
+    if (cJSON_IsArray(args_item)) {
+        const cJSON* arg_item = NULL;
+        cJSON_ArrayForEach(arg_item, args_item) {
+            if (cJSON_IsString(arg_item)) {
+                char* expanded = mcp_expand_env_vars(cJSON_GetStringValue(arg_item));
+                if (expanded && StringArray_push(&config->args, expanded) != 0) {
+                    free(expanded);
+                }
+            }
+        }
+    }
+
+    parse_json_to_keyvalue_array(cJSON_GetObjectItem(server_item, "env"), &config->env_vars);
+    parse_json_to_keyvalue_array(cJSON_GetObjectItem(server_item, "headers"), &config->headers);
+
+    config->enabled = 1;
+    return 0;
+}
+
+int mcp_client_upsert_server_config(MCPClient* client, MCPServerConfig config) {
+    if (!client || !config.name) {
+        return -1;
+    }
+
+    for (size_t i = 0; i < client->config.servers.count; i++) {
+        if (strcmp(client->config.servers.data[i].name, config.name) == 0) {
+            mcp_cleanup_server_config(&client->config.servers.data[i]);
+            client->config.servers.data[i] = config;
+            return 0;
+        }
+    }
+    return MCPServerConfigArray_push(&client->config.servers, config);
+}
+
+int mcp_client_add_servers_json(MCPClient* client, const cJSON* servers, const char* source) {
+    if (!client || !cJSON_IsObject(servers)) {
+        return -1;
+    }
+
+    int added = 0;
+    const cJSON* server_item = NULL;
+    cJSON_ArrayForEach(server_item, servers) {
+        MCPServerConfig config;
+        if (!cJSON_IsObject(server_item) || parse_server_config(server_item, &config) != 0) {
+            continue;
+        }
+
+        const char* type_name = config.type == MCP_SERVER_STDIO ? "stdio" :
+                                config.type == MCP_SERVER_SSE ? "sse" : "http";
+        char* name_copy = strdup(config.name);
+        if (mcp_client_upsert_server_config(client, config) != 0) {
+            LOG_ERROR("Failed to add server config %s", name_copy ? name_copy : "");
+            mcp_cleanup_server_config(&config);
+        } else {
+            LOG_INFO("Configured MCP server: %s (type: %s, from %s)",
+                     name_copy ? name_copy : "", type_name, source ? source : "unknown");
+            added++;
+        }
+        free(name_copy);
+    }
+    return added;
+}
+
+int mcp_client_load_config(MCPClient* client, const char* config_path) {
+    if (!client || !config_path) {
+        LOG_ERROR("Invalid parameters for MCP config loading");
+        return -1;
+    }
+
+    cJSON* root = mcp_client_read_json_file(config_path);
     if (!root) {
-        LOG_ERROR("Failed to parse MCP config JSON");
+        LOG_ERROR("Failed to read MCP config file: %s", config_path);
         return -1;
     }
 
     cJSON* mcp_servers = cJSON_GetObjectItem(root, "mcpServers");
-    if (!mcp_servers || !cJSON_IsObject(mcp_servers)) {
+    if (!cJSON_IsObject(mcp_servers)) {
         cJSON_Delete(root);
         LOG_ERROR("No mcpServers object found in config");
         return -1;
     }
 
-    int server_count = 0;
-    cJSON* count_item = mcp_servers->child;
-    while (count_item != NULL) {
-        if (cJSON_IsObject(count_item)) {
-            server_count++;
-        }
-        count_item = count_item->next;
-    }
-
-    if (server_count == 0) {
-        cJSON_Delete(root);
-        LOG_DEBUG("No MCP servers configured");
-        return 0;
-    }
-
-    cJSON* server_item = NULL;
-    cJSON_ArrayForEach(server_item, mcp_servers) {
-        if (!cJSON_IsObject(server_item)) {
-            continue;
-        }
-
-        MCPServerConfig config;
-        memset(&config, 0, sizeof(MCPServerConfig));
-
-        if (StringArray_init(&config.args, free) != 0 ||
-            KeyValueArray_init(&config.env_vars) != 0 ||
-            KeyValueArray_init(&config.headers) != 0) {
-            LOG_ERROR("Failed to initialize arrays for server config");
-            StringArray_destroy(&config.args);
-            keyvalue_array_cleanup(&config.env_vars);
-            keyvalue_array_cleanup(&config.headers);
-            continue;
-        }
-
-        config.name = strdup(server_item->string);
-        if (!config.name) {
-            mcp_cleanup_server_config(&config);
-            continue;
-        }
-
-        cJSON* type_item = cJSON_GetObjectItem(server_item, "type");
-        if (!type_item || !cJSON_IsString(type_item)) {
-            LOG_ERROR("Missing or invalid type for server %s", config.name);
-            mcp_cleanup_server_config(&config);
-            continue;
-        }
-
-        const char* type_str = cJSON_GetStringValue(type_item);
-        if (strcmp(type_str, "stdio") == 0) {
-            config.type = MCP_SERVER_STDIO;
-        } else if (strcmp(type_str, "sse") == 0) {
-            config.type = MCP_SERVER_SSE;
-        } else if (strcmp(type_str, "http") == 0) {
-            config.type = MCP_SERVER_HTTP;
-        } else {
-            LOG_WARN("Unknown server type '%s' for server %s", type_str, config.name);
-            mcp_cleanup_server_config(&config);
-            continue;
-        }
-
-        cJSON* command_item = cJSON_GetObjectItem(server_item, "command");
-        if (command_item && cJSON_IsString(command_item)) {
-            const char* command_str = cJSON_GetStringValue(command_item);
-            config.command = mcp_expand_env_vars(command_str);
-        }
-
-        cJSON* url_item = cJSON_GetObjectItem(server_item, "url");
-        if (url_item && cJSON_IsString(url_item)) {
-            const char* url_str = cJSON_GetStringValue(url_item);
-            config.url = mcp_expand_env_vars(url_str);
-        }
-
-        cJSON* args_item = cJSON_GetObjectItem(server_item, "args");
-        if (args_item && cJSON_IsArray(args_item)) {
-            cJSON* arg_item = NULL;
-            cJSON_ArrayForEach(arg_item, args_item) {
-                if (cJSON_IsString(arg_item)) {
-                    const char* arg_str = cJSON_GetStringValue(arg_item);
-                    char* expanded = mcp_expand_env_vars(arg_str);
-                    if (expanded) {
-                        if (StringArray_push(&config.args, expanded) != 0) {
-                            free(expanded);
-                        }
-                    }
-                }
-            }
-        }
-
-        parse_json_to_keyvalue_array(cJSON_GetObjectItem(server_item, "env"), &config.env_vars);
-        parse_json_to_keyvalue_array(cJSON_GetObjectItem(server_item, "headers"), &config.headers);
-
-        config.enabled = 1;
-
-        if (MCPServerConfigArray_push(&client->config.servers, config) != 0) {
-            LOG_ERROR("Failed to add server config to array");
-            mcp_cleanup_server_config(&config);
-            continue;
-        }
-
-        LOG_INFO("Configured MCP server: %s (type: %s)", config.name, type_str);
-    }
-
+    mcp_client_add_servers_json(client, mcp_servers, config_path);
     cJSON_Delete(root);
 
+    free(client->config.config_path);
     client->config.config_path = strdup(config_path);
-    if (!client->config.config_path) {
-        LOG_WARN("Failed to allocate memory for config path");
-    }
 
     LOG_INFO("Loaded %zu MCP servers from config", client->config.servers.count);
     return 0;
@@ -404,6 +400,13 @@ int mcp_connect_server(MCPServerState* server) {
     }
 
     server->initialized = 1;
+
+    if (mcp_negotiate_protocol(server) != 0) {
+        LOG_ERROR("Protocol negotiation failed for MCP server %s: %s", server->config->name,
+                  server->connect_error);
+        return -1;
+    }
+
     LOG_INFO("Connected to MCP server: %s", server->config->name);
 
     return 0;
@@ -429,6 +432,27 @@ int mcp_disconnect_server(MCPServerState* server) {
     return 0;
 }
 
+/* The per-request envelope of the modern protocol era: version, client identity and
+ * capabilities. No client feature is implemented yet, so no capability is declared. */
+static cJSON* mcp_meta_build(const MCPServerState* server) {
+    cJSON* meta = cJSON_CreateObject();
+    cJSON* info = cJSON_CreateObject();
+    if (!meta || !info) {
+        cJSON_Delete(meta);
+        cJSON_Delete(info);
+        return NULL;
+    }
+
+    cJSON_AddStringToObject(meta, "io.modelcontextprotocol/protocolVersion",
+                            server->protocol_version[0] ? server->protocol_version
+                                                        : MCP_PROTOCOL_VERSION_MODERN);
+    cJSON_AddStringToObject(info, "name", "scaffold");
+    cJSON_AddStringToObject(info, "version", RALPH_VERSION);
+    cJSON_AddItemToObject(meta, "io.modelcontextprotocol/clientInfo", info);
+    cJSON_AddItemToObject(meta, "io.modelcontextprotocol/clientCapabilities", cJSON_CreateObject());
+    return meta;
+}
+
 int mcp_send_request(MCPServerState* server, const char* method, const char* params, char** response) {
     if (!server || !server->initialized || !method || !response) {
         LOG_ERROR("Invalid parameters for MCP request");
@@ -441,23 +465,42 @@ int mcp_send_request(MCPServerState* server, const char* method, const char* par
         return -1;
     }
 
+    int is_notification = strncmp(method, "notifications/", 14) == 0;
+
     cJSON* request = cJSON_CreateObject();
     cJSON_AddStringToObject(request, "jsonrpc", "2.0");
     cJSON_AddStringToObject(request, "method", method);
-    cJSON_AddNumberToObject(request, "id", atomic_fetch_add(&g_request_id, 1));
+    if (!is_notification) {
+        cJSON_AddNumberToObject(request, "id", atomic_fetch_add(&g_request_id, 1));
+    }
 
-    if (params) {
-        cJSON* params_json = cJSON_Parse(params);
-        if (params_json) {
-            cJSON_AddItemToObject(request, "params", params_json);
-        } else {
-            LOG_ERROR("Failed to parse params JSON for method %s", method);
+    cJSON* params_json = params ? cJSON_Parse(params) : NULL;
+    if (params && !params_json) {
+        LOG_ERROR("Failed to parse params JSON for method %s", method);
+        cJSON_Delete(request);
+        return -1;
+    }
+
+    if (server->era != MCP_ERA_LEGACY) {
+        if (!params_json) {
+            params_json = cJSON_CreateObject();
+        }
+        cJSON* meta = mcp_meta_build(server);
+        if (!cJSON_IsObject(params_json) || !meta ||
+            !cJSON_AddItemToObject(params_json, "_meta", meta)) {
+            LOG_ERROR("Failed to attach _meta to %s", method);
+            cJSON_Delete(meta);
+            cJSON_Delete(params_json);
             cJSON_Delete(request);
             return -1;
         }
     }
+    if (params_json) {
+        cJSON_AddItemToObject(request, "params", params_json);
+    }
 
-    char* request_str = cJSON_Print(request);
+    /* Line-delimited transports require a single-line message. */
+    char* request_str = cJSON_PrintUnformatted(request);
     cJSON_Delete(request);
 
     if (!request_str) {
@@ -508,6 +551,8 @@ int mcp_client_connect_servers(MCPClient* client) {
             }
         } else {
             LOG_ERROR("Failed to connect to MCP server: %s", server.config->name);
+            ui_printf(UI_ERR, "Warning: MCP server '%s' unavailable: %s\n", server.config->name,
+                      server.connect_error[0] ? server.connect_error : "connection failed");
             mcp_cleanup_server_state(&server);
         }
     }
@@ -767,6 +812,12 @@ int mcp_client_register_tools(MCPClient* client, ToolRegistry* registry) {
     return 0;
 }
 
+static void fill_error_result(ToolResult* result, const ToolCall* tool_call, const char* message) {
+    result->tool_call_id = strdup(tool_call->id);
+    result->result = strdup(message);
+    result->success = 0;
+}
+
 int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolResult* result) {
     if (!client || !tool_call || !result) {
         LOG_ERROR("Invalid parameters for MCP tool execution");
@@ -778,35 +829,25 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
         return -1;
     }
 
-    /* Format: mcp_<servername>_<toolname> */
-    char* server_name_end = strchr(tool_call->name + 4, '_');
-    if (!server_name_end) {
-        LOG_ERROR("Invalid MCP tool name format: %s", tool_call->name);
-        return -1;
-    }
-
-    size_t server_name_len = server_name_end - (tool_call->name + 4);
-    char server_name[256];
-    if (server_name_len >= sizeof(server_name)) {
-        LOG_ERROR("MCP server name too long");
-        return -1;
-    }
-
-    strncpy(server_name, tool_call->name + 4, server_name_len);
-    server_name[server_name_len] = '\0';
-
-    const char* tool_name = server_name_end + 1;
-
+    /* Format: mcp_<servername>_<toolname>. Server names may contain underscores,
+     * so the longest configured name that prefixes the call wins. */
+    const char* server_name = NULL;
+    const char* tool_name = NULL;
     MCPServerState* server = NULL;
     for (size_t i = 0; i < client->servers.count; i++) {
-        if (strcmp(client->servers.data[i].config->name, server_name) == 0) {
+        const char* name = client->servers.data[i].config->name;
+        size_t name_len = strlen(name);
+        if (strncmp(tool_call->name + 4, name, name_len) == 0 &&
+            tool_call->name[4 + name_len] == '_' &&
+            (!server || name_len > strlen(server_name))) {
             server = &client->servers.data[i];
-            break;
+            server_name = name;
+            tool_name = tool_call->name + 4 + name_len + 1;
         }
     }
 
     if (!server) {
-        LOG_ERROR("MCP server not found: %s", server_name);
+        LOG_ERROR("No MCP server matches tool %s", tool_call->name);
         return -1;
     }
 
@@ -838,7 +879,8 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
 
     if (send_result != 0 || !response) {
         LOG_ERROR("Failed to execute MCP tool %s on server %s", tool_name, server_name);
-        return -1;
+        fill_error_result(result, tool_call, "MCP request to server failed");
+        return 0;
     }
 
     cJSON* response_json = cJSON_Parse(response);
@@ -849,25 +891,22 @@ int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolRe
         return -1;
     }
 
-    cJSON* result_obj = cJSON_GetObjectItem(response_json, "result");
-    if (!result_obj) {
-        LOG_ERROR("No result in MCP tool call response");
-        cJSON_Delete(response_json);
-        return -1;
-    }
-
     cJSON* error_obj = cJSON_GetObjectItem(response_json, "error");
     if (error_obj) {
         cJSON* message_obj = cJSON_GetObjectItem(error_obj, "message");
         const char* error_msg = message_obj && cJSON_IsString(message_obj) ?
                                cJSON_GetStringValue(message_obj) : "Unknown MCP error";
 
-        result->tool_call_id = strdup(tool_call->id);
-        result->result = strdup(error_msg);
-        result->success = 0;
-
+        fill_error_result(result, tool_call, error_msg);
         cJSON_Delete(response_json);
         return 0;
+    }
+
+    cJSON* result_obj = cJSON_GetObjectItem(response_json, "result");
+    if (!result_obj) {
+        LOG_ERROR("No result in MCP tool call response");
+        cJSON_Delete(response_json);
+        return -1;
     }
 
     cJSON* content_array = cJSON_GetObjectItem(result_obj, "content");
