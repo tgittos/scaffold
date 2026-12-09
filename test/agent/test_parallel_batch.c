@@ -10,6 +10,8 @@
 #include <time.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 
 static AgentSession session;
 static ToolOrchestrationContext orchestration;
@@ -78,6 +80,7 @@ void setUp(void) {
 
 void tearDown(void) {
     interrupt_clear();
+    tool_result_spill_cleanup();
     tool_orchestration_cleanup(&orchestration);
     tool_cache_destroy(session.tools.cache);
     session.tools.cache = NULL;
@@ -351,10 +354,13 @@ void test_oversized_result_is_capped(void) {
     const char *r = results[0].result;
     TEST_ASSERT_NOT_NULL(r);
     size_t len = strlen(r);
-    TEST_ASSERT_LESS_THAN_size_t(32768 + 64, len);
+    const char *marker = strstr(r, "\n[... ");
+    const char *marker_end = marker ? strstr(marker, " ...]\n") : NULL;
+    TEST_ASSERT_NOT_NULL(marker_end);
+    TEST_ASSERT_EQUAL_size_t(32768, len - (size_t)(marker_end + 6 - marker));
     TEST_ASSERT_EQUAL_CHAR('H', r[0]);
     TEST_ASSERT_EQUAL_CHAR('T', r[len - 1]);
-    TEST_ASSERT_NOT_NULL(strstr(r, "[... 67232 bytes omitted ...]"));
+    TEST_ASSERT_NOT_NULL(strstr(r, "[... 67232 bytes omitted; full output: "));
 
     free_calls(calls, 1);
     free_results(results, 1);
@@ -390,6 +396,137 @@ void test_cap_does_not_split_utf8(void) {
     TEST_ASSERT_EQUAL_HEX8(0xC3, (unsigned char)tail[0]);
     TEST_ASSERT_EQUAL_INT(40, (int)((marker - r) + strlen(tail)) +
                           atoi(marker + 6));
+    free(result.result);
+}
+
+
+static char *spill_path_from_marker(const char *r) {
+    const char *p = strstr(r, "; full output: ");
+    if (p == NULL) return NULL;
+    p += strlen("; full output: ");
+    const char *end = strstr(p, " ...]\n");
+    if (end == NULL) return NULL;
+    return strndup(p, (size_t)(end - p));
+}
+
+static char *read_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return NULL;
+    char *buf = calloc(1, 4096);
+    if (buf != NULL) fread(buf, 1, 4095, f);
+    fclose(f);
+    return buf;
+}
+
+void test_cap_spills_full_output_and_cleanup_removes_it(void) {
+    char tmp[] = "/tmp/spilltestXXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(tmp));
+    setenv("TMPDIR", tmp, 1);
+
+    char full[201];
+    for (int i = 0; i < 200; i++) full[i] = (char)('a' + i % 26);
+    full[200] = '\0';
+    ToolResult result = { .tool_call_id = strdup("call/1:x"), .result = strdup(full) };
+
+    tool_result_apply_cap(&result, 16);
+
+    char *path = spill_path_from_marker(result.result);
+    TEST_ASSERT_NOT_NULL(path);
+    TEST_ASSERT_EQUAL_CHAR('/', path[0]);
+    TEST_ASSERT_EQUAL_INT(0, strncmp(path, tmp, strlen(tmp)));
+    TEST_ASSERT_NOT_NULL(strstr(path, "/scaffold-tool-output/"));
+    TEST_ASSERT_NOT_NULL(strstr(path, "/call_1_x.txt"));
+
+    struct stat st;
+    TEST_ASSERT_EQUAL_INT(0, stat(path, &st));
+    TEST_ASSERT_EQUAL_INT(0600, st.st_mode & 0777);
+    char *contents = read_file(path);
+    TEST_ASSERT_EQUAL_STRING(full, contents);
+    free(contents);
+
+    char *dir = strdup(path);
+    *strrchr(dir, '/') = '\0';
+    TEST_ASSERT_EQUAL_INT(0, stat(dir, &st));
+    TEST_ASSERT_EQUAL_INT(0700, st.st_mode & 0777);
+
+    tool_result_spill_cleanup();
+
+    TEST_ASSERT_NOT_EQUAL(0, stat(path, &st));
+    TEST_ASSERT_NOT_EQUAL(0, stat(dir, &st));
+
+    char root[sizeof(tmp) + 32];
+    snprintf(root, sizeof(root), "%s/scaffold-tool-output", tmp);
+    rmdir(root);
+    rmdir(tmp);
+    unsetenv("TMPDIR");
+    free(dir);
+    free(path);
+    free(result.tool_call_id);
+    free(result.result);
+}
+
+static void make_pid_dir(const char *root, pid_t pid, char *out, size_t n) {
+    snprintf(out, n, "%s/%d", root, (int)pid);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(out, 0700));
+    char file[512];
+    snprintf(file, sizeof(file), "%s/c1.txt", out);
+    int fd = open(file, O_WRONLY | O_CREAT, 0600);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+}
+
+void test_sweep_removes_only_dead_pid_dirs(void) {
+    char tmp[] = "/tmp/spillsweepXXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(tmp));
+    setenv("TMPDIR", tmp, 1);
+    char root[sizeof(tmp) + 32];
+    snprintf(root, sizeof(root), "%s/scaffold-tool-output", tmp);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(root, 0700));
+
+    pid_t dead = fork();
+    TEST_ASSERT_TRUE(dead >= 0);
+    if (dead == 0) _exit(0);
+    waitpid(dead, NULL, 0);
+
+    char dead_dir[256], live_dir[256], own_dir[256], other[256];
+    make_pid_dir(root, dead, dead_dir, sizeof(dead_dir));
+    make_pid_dir(root, getppid(), live_dir, sizeof(live_dir));
+    make_pid_dir(root, getpid(), own_dir, sizeof(own_dir));
+    snprintf(other, sizeof(other), "%s/notapid", root);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(other, 0700));
+
+    tool_result_spill_sweep_stale();
+
+    struct stat st;
+    TEST_ASSERT_NOT_EQUAL(0, stat(dead_dir, &st));
+    TEST_ASSERT_EQUAL_INT(0, stat(live_dir, &st));
+    TEST_ASSERT_EQUAL_INT(0, stat(own_dir, &st));
+    TEST_ASSERT_EQUAL_INT(0, stat(other, &st));
+
+    char f[512];
+    snprintf(f, sizeof(f), "%s/c1.txt", live_dir);
+    unlink(f);
+    rmdir(live_dir);
+    tool_result_spill_cleanup();
+    rmdir(other);
+    rmdir(root);
+    rmdir(tmp);
+    unsetenv("TMPDIR");
+}
+
+void test_cap_keeps_plain_marker_when_spill_fails(void) {
+    setenv("TMPDIR", "/dev/null", 1);
+    char full[101];
+    memset(full, 'z', 100);
+    full[100] = '\0';
+    ToolResult result = { .tool_call_id = strdup("c9"), .result = strdup(full) };
+
+    tool_result_apply_cap(&result, 16);
+
+    TEST_ASSERT_NULL(strstr(result.result, "full output"));
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "\n[... 84 bytes omitted ...]\n"));
+    unsetenv("TMPDIR");
+    free(result.tool_call_id);
     free(result.result);
 }
 
@@ -547,5 +684,8 @@ int main(void) {
     RUN_TEST(test_oversized_result_is_capped);
     RUN_TEST(test_cap_leaves_small_result_untouched);
     RUN_TEST(test_cap_does_not_split_utf8);
+    RUN_TEST(test_cap_spills_full_output_and_cleanup_removes_it);
+    RUN_TEST(test_cap_keeps_plain_marker_when_spill_fails);
+    RUN_TEST(test_sweep_removes_only_dead_pid_dirs);
     return UNITY_END();
 }

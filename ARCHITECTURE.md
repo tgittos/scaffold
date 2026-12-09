@@ -962,6 +962,8 @@ Tool calls execute as the model issues them. There is no approval gate: no promp
 
 The Python file tools resolve and open paths themselves with ordinary file I/O; there is no separate policy layer between the tool registry and the filesystem.
 
+Every tool result (builtin, MCP, plugin) passes through `tool_result_apply_cap()` (`tool_batch_executor.c`). A result over `tool_result_max_bytes` keeps its head and tail around a `[... N bytes omitted; full output: <path> ...]` marker; the full text is written to `<path>` = `$TMPDIR/scaffold-tool-output/<pid>/<sanitized tool_call_id>.txt` (TMPDIR defaults to `/tmp`; directories 0700, files 0600) so the model can read it with `read_file` or `search_files`. If the write fails the marker has no path. `session_cleanup()` deletes the process's `<pid>` directory, so subagent and supervisor processes each remove only their own files. `session_init()` calls `tool_result_spill_sweep_stale()`, which deletes `<pid>` directories owned by the user whose process no longer exists, so a crashed or killed process leaves nothing behind past the next start.
+
 ## CLI Commands
 
 Interactive slash commands provide direct access to state inspection without LLM involvement. Commands are registered via `slash_commands.c`.

@@ -46,9 +46,18 @@ int tool_batch_execute(ToolBatchContext* ctx,
 
 /**
  * Cap result->result at max_bytes of content, keeping the head and tail
- * around a "[... N bytes omitted ...]" marker. Cuts never split a UTF-8
- * sequence. Results at or under max_bytes, and max_bytes == 0, are untouched.
+ * around a "[... N bytes omitted; full output: <path> ...]" marker. The full
+ * text is written to <path>, $TMPDIR/scaffold-tool-output/<pid>/<call id>.txt
+ * (TMPDIR defaults to /tmp); if that write fails the marker omits the path.
+ * Cuts never split a UTF-8 sequence. Results at or under max_bytes, and
+ * max_bytes == 0, are untouched.
  */
 void tool_result_apply_cap(ToolResult* result, size_t max_bytes);
+
+/** Delete this process's spill directory and the files in it. */
+void tool_result_spill_cleanup(void);
+
+/** Delete spill directories left by scaffold processes that are no longer running. */
+void tool_result_spill_sweep_stale(void);
 
 #endif /* LIB_AGENT_TOOL_BATCH_EXECUTOR_H */
