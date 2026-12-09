@@ -1171,6 +1171,8 @@ Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls
 
 `python_interpreter_init()` releases the GIL before returning; every C→Python entry point in `python_tool.c` and `python_tool_files.c` takes it with `PyGILState_Ensure()`/`PyGILState_Release()`, so Python tools can be called from any thread. `python_interpreter_shutdown()` reacquires it before `Py_Finalize()`.
 
+Scripts call other tools through `tools` in `__main__` (glue installed by `tools_python_install()`, backed by the `_scaffold_tools` C module). `execute_python_tool_call()` captures `tool_batch_current_session()` (a thread-local set by `tool_batch_dispatch()`) for the script's duration, so threads the script starts can call tools too. Each call releases the GIL and runs `tool_batch_dispatch()`; a nested Python file tool retakes the GIL with `PyGILState_Ensure()` on the same thread. Tools not marked `thread_safe` take a recursive lock, so concurrent script threads never run them in parallel. Results are returned uncapped as `(success, text)` and parsed to JSON in Python; `python` is refused, and `interrupt_pending()` or `python_execution_timed_out()` raise `KeyboardInterrupt` before the next call.
+
 File tools are invoked through `_ralph_invoke(name, args_json)`, defined in `__main__` once by `python_load_tool_files()`. It decodes the JSON arguments (dropping top-level nulls so defaults apply), calls the tool function, and returns the JSON result envelope as its return value. Each call's state stays in its own Python frame, so concurrent file-tool calls on different threads never see each other's results.
 
 ### Python File Tools (10 embedded default tools from `src/tools/python_defaults/`)
@@ -1231,6 +1233,7 @@ src/
 │   ├── python_extension.c/h  # Tool extension interface for Python
 │   ├── http_python.c/h     # Python extension for C HTTP client (_ralph_http module)
 │   ├── sys_python.c/h      # Python extension for system info (_ralph_sys module)
+│   ├── tools_python.c/h    # Python extension for calling tools from scripts (_scaffold_tools module, `tools` object)
 │   └── python_defaults/    # Default Python tool files
 │       ├── read_file.py
 │       ├── write_file.py    # Write or append (mode parameter)

@@ -3,6 +3,8 @@
 #include "tools/python_tool_files.h"
 #include "tools/sys_python.h"
 #include "lib/tools/tools_system.h"
+#include "lib/agent/tool_batch_executor.h"
+#include "lib/agent/session.h"
 #include "util/app_home.h"
 #include "util/interrupt.h"
 #include "../test_fs_utils.h"
@@ -1630,6 +1632,213 @@ void test_parallel_shell_batch_overlaps(void) {
     python_cleanup_tool_files();
 }
 
+static int echo_tool_execute(const ToolCall *call, ToolResult *result) {
+    result->tool_call_id = strdup(call->id);
+    size_t n = strlen(call->arguments) + 16;
+    result->result = malloc(n);
+    snprintf(result->result, n, "{\"echo\": %s}", call->arguments);
+    result->success = 1;
+    return 0;
+}
+
+static int interrupt_tool_execute(const ToolCall *call, ToolResult *result) {
+    interrupt_handler_trigger();
+    return echo_tool_execute(call, result);
+}
+
+static void register_c_tool(ToolRegistry *reg, const char *name, tool_execute_func_t fn) {
+    ToolFunction func = {0};
+    func.name = strdup(name);
+    func.description = strdup("Echo the arguments");
+    func.execute_func = fn;
+    ToolFunctionArray_push(&reg->functions, func);
+}
+
+static AgentSession script_session;
+
+static void script_session_setup(void) {
+    memset(&script_session, 0, sizeof(script_session));
+    init_tool_registry(&script_session.tools);
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, register_python_tool(&script_session.tools));
+    TEST_ASSERT_EQUAL_INT(0, python_register_tool_schemas(&script_session.tools));
+    register_c_tool(&script_session.tools, "echo_c", echo_tool_execute);
+    register_c_tool(&script_session.tools, "dev-radius_search", echo_tool_execute);
+    register_c_tool(&script_session.tools, "interrupt_c", interrupt_tool_execute);
+}
+
+static void script_session_teardown(void) {
+    cleanup_tool_registry(&script_session.tools);
+    python_cleanup_tool_files();
+}
+
+/* Runs code through the python tool via the batch dispatch entry point and
+ * returns the parsed python tool result; caller frees with cJSON_Delete. */
+static cJSON *run_script(const char *code) {
+    cJSON *args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "code", code);
+    char *args_json = cJSON_PrintUnformatted(args);
+    cJSON_Delete(args);
+
+    ToolCall call = { .id = "script-test", .name = "python", .arguments = args_json };
+    ToolResult result = {0};
+    tool_batch_dispatch(&script_session, &call, &result);
+    free(args_json);
+
+    TEST_ASSERT_NOT_NULL(result.result);
+    cJSON *parsed = cJSON_Parse(result.result);
+    if (parsed == NULL || !result.success) {
+        fprintf(stderr, "script result: %s\n", result.result);
+    }
+    free(result.tool_call_id);
+    free(result.result);
+    TEST_ASSERT_NOT_NULL(parsed);
+    return parsed;
+}
+
+static const char *script_stdout(cJSON *parsed) {
+    return cJSON_GetObjectItem(parsed, "stdout")->valuestring;
+}
+
+void test_script_calls_builtin_tool(void) {
+    script_session_setup();
+    cJSON *r = run_script("r = tools.echo_c(x=41)\nprint(r['echo']['x'] + 1)\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_EQUAL_STRING("42\n", script_stdout(r));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_maps_invalid_identifier_names(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "print(tools.dev_radius_search(q='a')['echo']['q'])\n"
+        "print(tools.call('dev-radius_search', q='b')['echo']['q'])\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_EQUAL_STRING("a\nb\n", script_stdout(r));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_calls_python_file_tool(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "import tempfile\n"
+        "tf = tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False)\n"
+        "tf.write('alpha\\nbeta\\n')\n"
+        "tf.close()\n"
+        "r = tools.read_file(path=tf.name)\n"
+        "print(r['total_lines'])\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_EQUAL_STRING("2\n", script_stdout(r));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_calls_file_tools_from_threads(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "import tempfile\n"
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "paths = []\n"
+        "for i in range(4):\n"
+        "    tf = tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False)\n"
+        "    tf.write('x\\n' * (i + 1))\n"
+        "    tf.close()\n"
+        "    paths.append(tf.name)\n"
+        "with ThreadPoolExecutor(4) as ex:\n"
+        "    counts = list(ex.map(lambda p: tools.read_file(path=p)['total_lines'], paths))\n"
+        "print(counts)\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_EQUAL_STRING("[1, 2, 3, 4]\n", script_stdout(r));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_unknown_tool_raises(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "try:\n"
+        "    tools.no_such_tool(a=1)\n"
+        "except ToolError as e:\n"
+        "    print(e)\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_NOT_NULL(strstr(script_stdout(r), "Unknown tool: no_such_tool"));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_tool_failure_raises_with_result(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "try:\n"
+        "    tools.read_file(path='/nonexistent/codemode.txt')\n"
+        "except ToolError as e:\n"
+        "    print(type(e.result).__name__, 'error' in e.result)\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_EQUAL_STRING("dict True\n", script_stdout(r));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_cannot_call_python_tool(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "try:\n"
+        "    tools.python(code='print(1)')\n"
+        "except ToolError as e:\n"
+        "    print(e)\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_NOT_NULL(strstr(script_stdout(r), "cannot be called from a python script"));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_lists_tools(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "names = {t['name']: t['description'] for t in tools.list()}\n"
+        "print('echo_c' in names, 'read_file' in names, 'python' in names)\n"
+        "print(names['echo_c'])\n");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_EQUAL_STRING("True True False\nEcho the arguments\n", script_stdout(r));
+    cJSON_Delete(r);
+    script_session_teardown();
+}
+
+void test_script_stops_on_interrupt(void) {
+    script_session_setup();
+    cJSON *r = run_script(
+        "tools.interrupt_c(n=1)\n"
+        "print('first')\n"
+        "tools.echo_c(n=2)\n"
+        "print('second')\n");
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+    TEST_ASSERT_EQUAL_STRING("first\n", script_stdout(r));
+    TEST_ASSERT_NOT_NULL(strstr(cJSON_GetObjectItem(r, "exception")->valuestring,
+                                "KeyboardInterrupt"));
+    cJSON_Delete(r);
+    interrupt_clear();
+    script_session_teardown();
+}
+
+void test_tools_unavailable_outside_tool_dispatch(void) {
+    PythonExecutionParams params = {0};
+    params.code = strdup(
+        "try:\n"
+        "    tools.echo_c()\n"
+        "except ToolError as e:\n"
+        "    print(e)\n");
+    params.timeout_seconds = PYTHON_DEFAULT_TIMEOUT;
+    PythonExecutionResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_code(&params, &result));
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.stdout_output, "only available inside a python tool call"));
+    cleanup_python_params(&params);
+    cleanup_python_result(&result);
+}
+
 int main(void) {
     // Initialize app home before Python interpreter (needed for tool files path)
     app_home_init(NULL);
@@ -1680,6 +1889,16 @@ int main(void) {
     RUN_TEST(test_custom_tool_defaults_serial);
     RUN_TEST(test_custom_tool_without_module_docstring_is_serial);
     RUN_TEST(test_parallel_shell_batch_overlaps);
+    RUN_TEST(test_script_calls_builtin_tool);
+    RUN_TEST(test_script_maps_invalid_identifier_names);
+    RUN_TEST(test_script_calls_python_file_tool);
+    RUN_TEST(test_script_calls_file_tools_from_threads);
+    RUN_TEST(test_script_unknown_tool_raises);
+    RUN_TEST(test_script_tool_failure_raises_with_result);
+    RUN_TEST(test_script_cannot_call_python_tool);
+    RUN_TEST(test_script_lists_tools);
+    RUN_TEST(test_script_stops_on_interrupt);
+    RUN_TEST(test_tools_unavailable_outside_tool_dispatch);
 
     int result = UNITY_END();
 

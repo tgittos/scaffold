@@ -2,6 +2,8 @@
 #include "python_tool_files.h"
 #include "http_python.h"
 #include "sys_python.h"
+#include "tools_python.h"
+#include "lib/agent/tool_batch_executor.h"
 #include "util/app_home.h"
 #include "ui/tui/app/ui.h"
 #include <cJSON.h>
@@ -17,6 +19,7 @@
 /* Track whether C extension modules were registered (must be before Py_Initialize) */
 static int http_module_registered = 0;
 static int sys_module_registered = 0;
+static int tools_module_registered = 0;
 
 /*
  * Static globals for persistent interpreter state.
@@ -86,6 +89,11 @@ int python_interpreter_init(void) {
             sys_module_registered = 1;
         }
     }
+    if (!tools_module_registered) {
+        if (tools_python_init() == 0) {
+            tools_module_registered = 1;
+        }
+    }
 
     Py_Initialize();
 
@@ -118,6 +126,10 @@ int python_interpreter_init(void) {
 
     if (python_load_tool_files() != 0) {
         ui_printf(UI_ERR, "Warning: Failed to load Python tool files\n");
+    }
+
+    if (tools_module_registered && tools_python_install() != 0) {
+        ui_printf(UI_ERR, "Warning: Failed to install Python tools object\n");
     }
 
     main_tstate = PyEval_SaveThread();
@@ -156,6 +168,10 @@ void python_interpreter_shutdown(void) {
 
     Py_Finalize();
     interpreter_initialized = 0;
+}
+
+int python_execution_timed_out(void) {
+    return python_timed_out;
 }
 
 int python_interpreter_is_initialized(void) {
@@ -201,7 +217,11 @@ int register_python_tool(ToolRegistry *registry) {
     }
 
     int result = register_tool(registry, "python",
-        "Execute Python code in a persistent interpreter. Variables, imports, and function definitions persist across calls. Use for calculations, data processing, and scripting tasks. Long-running code can poll _ralph_sys.cancelled() to stop early when the user cancels the turn; this is best-effort, and code that does not poll runs until its timeout.",
+        "Execute Python code in a persistent interpreter. Variables, imports, and function definitions persist across calls. Use for calculations, data processing, and scripting tasks. "
+        "Code can call your other tools: tools.<name>(**args) runs a tool and returns its parsed JSON result (or a string); tools.call(name, **args) takes the exact name (MCP names with '-' are also reachable as tools.<name with _>); tools.list() returns [{name, description}]. "
+        "A failed call raises ToolError (e.result holds the parsed result). Only what the script prints is returned to you, and results inside the script are not truncated, "
+        "so prefer one script over many separate calls when you need to batch calls (loops, ThreadPoolExecutor for parallelism) or filter large results down to what matters. The python tool itself cannot be called from a script. "
+        "Long-running code can poll _ralph_sys.cancelled() to stop early when the user cancels the turn; this is best-effort, and code that does not poll runs until its timeout.",
         parameters, 2, execute_python_tool_call);
 
     for (int i = 0; i < 2; i++) {
@@ -660,7 +680,10 @@ int execute_python_tool_call(const ToolCall *tool_call, ToolResult *result) {
     }
 
     PythonExecutionResult exec_result;
-    if (execute_python_code(&params, &exec_result) != 0) {
+    tools_python_set_session(tool_batch_current_session());
+    int exec_rc = execute_python_code(&params, &exec_result);
+    tools_python_set_session(NULL);
+    if (exec_rc != 0) {
         cleanup_python_params(&params);
         result->result = strdup("{\"error\": \"Failed to execute Python code\", \"success\": false}");
         if (result->result == NULL) {

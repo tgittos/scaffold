@@ -28,8 +28,6 @@
 typedef struct {
     int call_index;
     int slot;
-    int is_mcp;
-    int is_plugin;
     int approved;
     int thread_safe;
 } PreScreenEntry;
@@ -38,7 +36,6 @@ typedef struct {
     ToolBatchContext* ctx;
     ToolCall* call;
     ToolResult* result;
-    PreScreenEntry* entry;
     int cap;
     int json_mode;
 } WorkerArg;
@@ -226,30 +223,40 @@ static void fill_remaining_interrupted(ToolBatchContext* ctx,
     }
 }
 
-static void execute_single_tool(ToolBatchContext* ctx, ToolCall* call,
-                                 ToolResult* result, PreScreenEntry* entry) {
-    if (hook_dispatch_pre_tool_execute(&ctx->session->plugin_manager,
-                                        ctx->session, call, result) == HOOK_STOP) {
+static _Thread_local AgentSession* tl_dispatch_session = NULL;
+
+AgentSession* tool_batch_current_session(void) {
+    return tl_dispatch_session;
+}
+
+void tool_batch_dispatch(AgentSession* session, ToolCall* call, ToolResult* result) {
+    AgentSession* outer = tl_dispatch_session;
+    tl_dispatch_session = session;
+
+    if (hook_dispatch_pre_tool_execute(&session->plugin_manager,
+                                        session, call, result) == HOOK_STOP) {
+        tl_dispatch_session = outer;
         return;
     }
 
-    if (entry->is_mcp) {
-        if (mcp_client_execute_tool(&ctx->session->mcp_client, call, result) == 0) {
+    if (strncmp(call->name, "mcp_", 4) == 0) {
+        if (mcp_client_execute_tool(&session->mcp_client, call, result) == 0) {
             LOG_INFO("Executed tool: %s (id=%s)", call->name, call->id);
         }
-    } else if (entry->is_plugin) {
-        if (plugin_manager_execute_tool(&ctx->session->plugin_manager, call, result) == 0) {
+    } else if (strncmp(call->name, PLUGIN_TOOL_PREFIX, PLUGIN_TOOL_PREFIX_LEN) == 0) {
+        if (plugin_manager_execute_tool(&session->plugin_manager, call, result) == 0) {
             LOG_INFO("Executed tool: %s (id=%s)", call->name, call->id);
         }
-    } else if (execute_tool_call(&ctx->session->tools, call, result) != 0) {
+    } else if (execute_tool_call(&session->tools, call, result) != 0) {
         LOG_ERROR("Failed to execute tool call %s", call->name);
         fill_error_result(result, call->id, "Tool execution failed");
     } else {
         LOG_INFO("Executed tool: %s (id=%s)", call->name, call->id);
     }
 
-    hook_dispatch_post_tool_execute(&ctx->session->plugin_manager,
-                                    ctx->session, call, result);
+    hook_dispatch_post_tool_execute(&session->plugin_manager,
+                                    session, call, result);
+    tl_dispatch_session = outer;
 }
 
 static void show_result(const ToolCall* call, const ToolResult* result) {
@@ -272,7 +279,7 @@ static void show_result(const ToolCall* call, const ToolResult* result) {
  * batch does not hold back the results of the others. */
 static void run_tool(WorkerArg* w) {
     spinner_start(w->call->id, w->call->name, w->call->arguments);
-    execute_single_tool(w->ctx, w->call, w->result, w->entry);
+    tool_batch_dispatch(w->ctx->session, w->call, w->result);
     spinner_stop(w->call->id);
 
     if (w->cap > 0) {
@@ -362,8 +369,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
         PreScreenEntry* e = &approved[approved_count++];
         e->call_index = i;
         e->slot = slot;
-        e->is_mcp = (strncmp(calls[i].name, "mcp_", 4) == 0);
-        e->is_plugin = (strncmp(calls[i].name, PLUGIN_TOOL_PREFIX, PLUGIN_TOOL_PREFIX_LEN) == 0);
         e->approved = 1;
         e->thread_safe = 0;
         for (size_t t = 0; t < ctx->session->tools.functions.count; t++) {
@@ -402,7 +407,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
             .ctx = ctx,
             .call = &calls[e->call_index],
             .result = &results[e->slot],
-            .entry = e,
             .cap = cap,
             .json_mode = json_mode
         };

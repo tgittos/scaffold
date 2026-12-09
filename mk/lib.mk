@@ -229,7 +229,8 @@ LIB_INCLUDES := -I$(LIBDIR)
 NO_STDIO := -include $(LIBDIR)/ui/no_stdio.h
 $(LIBDIR)/ui/json_output.o \
 $(SRCDIR)/tools/python_tool.o $(SRCDIR)/tools/python_tool_files.o \
-$(SRCDIR)/tools/http_python.o $(SRCDIR)/tools/sys_python.o: NO_STDIO :=
+$(SRCDIR)/tools/http_python.o $(SRCDIR)/tools/sys_python.o \
+$(SRCDIR)/tools/tools_python.o: NO_STDIO :=
 
 # Compile library C files
 $(LIBDIR)/%.o: $(LIBDIR)/%.c | $(COMPILE_DEPS)

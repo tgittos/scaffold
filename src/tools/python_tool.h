@@ -108,6 +108,11 @@ void cleanup_python_params(PythonExecutionParams *params);
 void cleanup_python_result(PythonExecutionResult *result);
 
 /**
+ * @return 1 if the running execute_python_code() call has hit its timeout
+ */
+int python_execution_timed_out(void);
+
+/**
  * Check if the Python interpreter has been initialized
  *
  * @return 1 if initialized, 0 if not
