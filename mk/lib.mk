@@ -29,6 +29,7 @@ LIB_UI_SOURCES := \
     $(LIBDIR)/ui/recap_command.c \
     $(LIBDIR)/ui/task_commands.c \
     $(LIBDIR)/ui/agent_commands.c \
+    $(LIBDIR)/ui/mcp_commands.c \
     $(LIBDIR)/ui/goal_commands.c \
     $(LIBDIR)/ui/status_line.c
 

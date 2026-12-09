@@ -5,6 +5,7 @@
 #include "recap_command.h"
 #include "task_commands.h"
 #include "agent_commands.h"
+#include "mcp_commands.h"
 #include "goal_commands.h"
 #include "terminal.h"
 #include "../agent/session.h"
@@ -40,6 +41,7 @@ const SlashCommandInfo SLASH_COMMAND_TABLE[] = {
     {"agents",  "View subagent status", false},
     {"goals",   "View GOAP goals and actions", false},
     {"plugins", "Show loaded plugins", false},
+    {"mcp",     "Show MCP server status", false},
 };
 const size_t SLASH_COMMAND_COUNT =
     sizeof(SLASH_COMMAND_TABLE) / sizeof(SLASH_COMMAND_TABLE[0]);
@@ -171,6 +173,7 @@ static const SlashCommandHandler g_builtin_handlers[] = {
     process_agent_command,
     process_goals_command,
     handle_plugins,
+    process_mcp_command,
 };
 
 _Static_assert(
