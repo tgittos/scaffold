@@ -114,7 +114,7 @@ int trim_conversation_for_tokens(ConversationHistory* conversation,
     while (current_tokens > max_prompt_tokens && conversation->count > 0) {
         int remove_index = -1;
 
-        for (size_t i = 0; i < conversation->count - 2; i++) {
+        for (size_t i = 0; i + 2 < conversation->count; i++) {
             if (conversation->data[i].role != NULL &&
                 strcmp(conversation->data[i].role, "tool") != 0) {
                 remove_index = i;

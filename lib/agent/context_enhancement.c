@@ -417,8 +417,8 @@ int build_enhanced_prompt_parts(AgentSession* session,
         formatted_context = format_context_for_prompt(context);
     }
 
-    const RollingSummary* summary = &session->session_data.rolling_summary;
-    int has_summary = summary->summary_text != NULL && strlen(summary->summary_text) > 0;
+    char* summary = rolling_summary_render(&session->session_data.rolling_summary);
+    int has_summary = summary != NULL;
 
     if (memories == NULL && formatted_context == NULL && !has_summary) {
         free_context_result(context);
@@ -430,12 +430,13 @@ int build_enhanced_prompt_parts(AgentSession* session,
     if (dynamic != NULL) new_len += strlen(dynamic);
     if (memories != NULL) new_len += strlen(MEMORY_SECTION_HEADER) + strlen(memories) + 2;
     if (formatted_context != NULL) new_len += strlen(formatted_context) + 2;
-    if (has_summary) new_len += strlen(SUMMARY_SECTION_HEADER) + strlen(summary->summary_text) + 2;
+    if (has_summary) new_len += strlen(SUMMARY_SECTION_HEADER) + strlen(summary) + 1;
 
     char* final_dynamic = malloc(new_len);
     if (final_dynamic == NULL) {
         free(memories);
         free(formatted_context);
+        free(summary);
         free_context_result(context);
         out->dynamic_context = dynamic;
         return 0;
@@ -448,8 +449,7 @@ int build_enhanced_prompt_parts(AgentSession* session,
 
     if (has_summary) {
         strcat(final_dynamic, SUMMARY_SECTION_HEADER);
-        strcat(final_dynamic, summary->summary_text);
-        strcat(final_dynamic, "\n");
+        strcat(final_dynamic, summary);
     }
 
     if (memories != NULL) {
@@ -465,6 +465,7 @@ int build_enhanced_prompt_parts(AgentSession* session,
     free(dynamic);
     free(memories);
     free(formatted_context);
+    free(summary);
     free_context_result(context);
 
     out->dynamic_context = final_dynamic;

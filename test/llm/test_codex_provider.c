@@ -383,6 +383,17 @@ void test_codex_parse_stream_error_events(void) {
     TEST_ASSERT_EQUAL_STRING("server_error", ctx1->error_message);
     streaming_context_free(ctx1);
 
+    /* response.failed carrying an error object reports its code and message */
+    StreamingContext *ctx4 = streaming_context_create();
+    const char *overflow = "{\"type\":\"response.failed\",\"response\":{\"status\":\"failed\","
+                           "\"error\":{\"code\":\"context_length_exceeded\","
+                           "\"message\":\"Your input exceeds the context window of this model.\"}}}";
+    rc = provider->parse_stream_event(provider, ctx4, overflow, strlen(overflow));
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_STRING("context_length_exceeded: Your input exceeds the context window of this model.",
+                             ctx4->error_message);
+    streaming_context_free(ctx4);
+
     /* Test response.incomplete */
     StreamingContext *ctx2 = streaming_context_create();
     const char *incomplete = "{\"type\":\"response.incomplete\","

@@ -394,7 +394,15 @@ static int codex_parse_stream_event(const LLMProvider *provider,
     } else if (strcmp(event_type, "response.failed") == 0 ||
                strcmp(event_type, "response.incomplete") == 0) {
         cJSON *response = cJSON_GetObjectItem(root, "response");
-        if (response) {
+        cJSON *failure = cJSON_GetObjectItem(response, "error");
+        cJSON *failure_code = cJSON_GetObjectItem(failure, "code");
+        cJSON *failure_msg = cJSON_GetObjectItem(failure, "message");
+        if (cJSON_IsString(failure_code) && cJSON_IsString(failure_msg)) {
+            char detail[512];
+            snprintf(detail, sizeof(detail), "%s: %s",
+                     failure_code->valuestring, failure_msg->valuestring);
+            streaming_emit_error(ctx, detail);
+        } else if (response) {
             cJSON *status_detail = cJSON_GetObjectItem(response, "status_details");
             if (!status_detail)
                 status_detail = cJSON_GetObjectItem(response, "incomplete_details");

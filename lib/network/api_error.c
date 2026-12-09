@@ -1,5 +1,6 @@
 #include "api_error.h"
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 
 #ifdef __STDC_NO_THREADS__
@@ -191,4 +192,41 @@ void set_last_api_error(const APIError *err)
 void clear_last_api_error(void)
 {
     api_error_init(&g_last_api_error);
+}
+
+static int contains_nocase(const char *haystack, const char *needle)
+{
+    size_t n = strlen(needle);
+    for (; *haystack != '\0'; haystack++) {
+        if (strncasecmp(haystack, needle, n) == 0) return 1;
+    }
+    return 0;
+}
+
+int api_is_context_overflow(const char *error_text, const char *stop_reason,
+                            int produced_output)
+{
+    static const char *const overflow_markers[] = {
+        "context_length_exceeded",    /* OpenAI, Codex, oMLX */
+        "maximum context length",     /* OpenAI, oMLX */
+        "prompt is too long",         /* Anthropic, oMLX */
+        "exceed_context_size_error",  /* llama.cpp server */
+    };
+    static const char *const length_stops[] = {
+        "length",                         /* OpenAI-compatible finish_reason */
+        "max_tokens",                     /* Anthropic */
+        "model_context_window_exceeded",  /* Anthropic */
+    };
+
+    if (error_text != NULL) {
+        for (size_t i = 0; i < sizeof(overflow_markers) / sizeof(*overflow_markers); i++) {
+            if (contains_nocase(error_text, overflow_markers[i])) return 1;
+        }
+    }
+    if (stop_reason != NULL && !produced_output) {
+        for (size_t i = 0; i < sizeof(length_stops) / sizeof(*length_stops); i++) {
+            if (strcmp(stop_reason, length_stops[i]) == 0) return 1;
+        }
+    }
+    return 0;
 }

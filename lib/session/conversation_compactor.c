@@ -100,6 +100,9 @@ int background_compact_conversation(SessionData* session,
         session->config.system_prompt
     );
 
+    rolling_summary_track_files(&session->rolling_summary,
+                                session->conversation.data, messages_to_trim);
+
     if (messages_to_trim >= MIN_MESSAGES_FOR_SUMMARY &&
         session->config.api_url != NULL &&
         session->config.model != NULL) {
@@ -181,6 +184,11 @@ int compact_conversation(SessionData* session,
 
     LOG_INFO("Context window approaching limit (%d/%d tokens)", current_tokens, target_token_count);
     LOG_INFO("Trimming conversation to maintain performance (full history preserved in vector DB)");
+
+    rolling_summary_track_files(&session->rolling_summary, session->conversation.data,
+                                estimate_messages_to_trim(&session->conversation, &token_config,
+                                                          current_tokens, target_token_count,
+                                                          session->config.system_prompt));
 
     int messages_trimmed = trim_conversation_for_tokens(&session->conversation, &token_config, target_token_count, session->config.system_prompt);
 

@@ -103,11 +103,11 @@ static size_t stream_http_callback(const char* data, size_t size, void* user_dat
  * lives on the caller's stack frame (it references provider, which also
  * lives on the caller's stack).
  */
-static StreamingContext* streaming_send_request(AgentSession* session,
-                                                 LLMProvider* provider,
-                                                 const char* user_message,
-                                                 int max_tokens,
-                                                 StreamingSSEUserData* sse_user_data_out) {
+static StreamingContext* streaming_send_once(AgentSession* session,
+                                              LLMProvider* provider,
+                                              const char* user_message,
+                                              int max_tokens,
+                                              StreamingSSEUserData* sse_user_data_out) {
     EnhancedPromptParts parts;
     if (message_dispatcher_prepare_prompt(session, user_message, &parts) != 0) {
         return NULL;
@@ -209,6 +209,37 @@ static StreamingContext* streaming_send_request(AgentSession* session,
     }
 
     return ctx;
+}
+
+static int stream_overflowed(const StreamingContext* ctx) {
+    if (ctx == NULL) {
+        APIError err;
+        get_last_api_error(&err);
+        return api_is_context_overflow(err.provider_body, NULL, 0);
+    }
+    if (ctx->state == STREAM_STATE_ERROR) {
+        return api_is_context_overflow(ctx->error_message, NULL, 0);
+    }
+    int produced = (ctx->text_content != NULL && ctx->text_len > 0) || ctx->tool_uses.count > 0;
+    return api_is_context_overflow(NULL, ctx->stop_reason, produced);
+}
+
+/* streaming_send_once(), compacting and resending once on a context overflow. */
+static StreamingContext* streaming_send_request(AgentSession* session,
+                                                 LLMProvider* provider,
+                                                 const char* user_message,
+                                                 int max_tokens,
+                                                 StreamingSSEUserData* sse_user_data_out) {
+    clear_last_api_error();
+    StreamingContext* ctx = streaming_send_once(session, provider, user_message,
+                                                max_tokens, sse_user_data_out);
+    if (!stream_overflowed(ctx) || !session_compact_for_overflow(session)) {
+        return ctx;
+    }
+    streaming_context_free(ctx);
+    return streaming_send_once(session, provider, user_message,
+                               session_response_token_budget(session, user_message),
+                               sse_user_data_out);
 }
 
 int streaming_process_message(AgentSession* session, LLMProvider* provider,

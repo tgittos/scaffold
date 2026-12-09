@@ -151,6 +151,82 @@ void test_rolling_summary_struct_in_session_data(void) {
     session_data_cleanup(&session);
 }
 
+static ConversationMessage assistant_calls(const char* json) {
+    ConversationMessage m = { .role = "assistant", .content = (char*)json, .has_tool_calls = 1 };
+    return m;
+}
+
+void test_track_files_from_tool_calls(void) {
+    RollingSummary summary;
+    rolling_summary_init(&summary);
+
+    ConversationMessage msgs[] = {
+        { .role = "user", .content = "read the config" },
+        assistant_calls("{\"role\": \"assistant\", \"content\": null, \"tool_calls\": ["
+            "{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"read_file\", "
+            "\"arguments\": \"{\\\"path\\\": \\\"src/a.c\\\"}\"}},"
+            "{\"id\": \"c2\", \"type\": \"function\", \"function\": {\"name\": \"search_files\", "
+            "\"arguments\": \"{\\\"path\\\": \\\"lib\\\", \\\"pattern\\\": \\\"foo\\\"}\"}}]}"),
+        { .role = "tool", .content = "{\"content\":\"...\"}", .tool_call_id = "c1", .tool_name = "read_file" },
+        assistant_calls("{\"role\": \"assistant\", \"content\": \"editing\", \"tool_calls\": ["
+            "{\"id\": \"c3\", \"type\": \"function\", \"function\": {\"name\": \"write_file\", "
+            "\"arguments\": \"{\\\"path\\\": \\\"src/b.c\\\", \\\"content\\\": \\\"x\\\"}\"}},"
+            "{\"id\": \"c4\", \"type\": \"function\", \"function\": {\"name\": \"apply_patch\", "
+            "\"arguments\": \"{\\\"patch\\\": \\\"*** Begin Patch\\\\n*** Update File: src/a.c\\\\n@@\\\\n-x\\\\n+y\\\\n"
+            "*** Add File: src/new.c\\\\n+z\\\\n*** Delete File: src/old.c\\\\n*** End Patch\\\"}\"}}]}"),
+    };
+
+    rolling_summary_track_files(&summary, msgs, 4);
+
+    TEST_ASSERT_EQUAL_STRING("src/a.c\nlib", summary.files_read);
+    TEST_ASSERT_EQUAL_STRING("src/b.c\nsrc/a.c\nsrc/new.c\nsrc/old.c", summary.files_modified);
+    rolling_summary_cleanup(&summary);
+    TEST_ASSERT_NULL(summary.files_read);
+    TEST_ASSERT_NULL(summary.files_modified);
+}
+
+void test_track_files_merges_with_previous_list(void) {
+    RollingSummary summary;
+    rolling_summary_init(&summary);
+    summary.files_read = strdup("src/a.c");
+    summary.files_modified = strdup("src/b.c");
+
+    ConversationMessage msgs[] = {
+        assistant_calls("{\"role\": \"assistant\", \"content\": null, \"tool_calls\": ["
+            "{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"read_file\", "
+            "\"arguments\": \"{\\\"path\\\": \\\"src/a.c\\\"}\"}},"
+            "{\"id\": \"c2\", \"type\": \"function\", \"function\": {\"name\": \"read_file\", "
+            "\"arguments\": \"{\\\"path\\\": \\\"src/c.c\\\"}\"}},"
+            "{\"id\": \"c3\", \"type\": \"function\", \"function\": {\"name\": \"write_file\", "
+            "\"arguments\": \"{\\\"path\\\": \\\"src/b.c\\\", \\\"content\\\": \\\"x\\\"}\"}}]}"),
+        { .role = "assistant", .content = "{\"tool_calls\": \"not tool calls\"}" },
+    };
+
+    rolling_summary_track_files(&summary, msgs, 2);
+
+    TEST_ASSERT_EQUAL_STRING("src/a.c\nsrc/c.c", summary.files_read);
+    TEST_ASSERT_EQUAL_STRING("src/b.c", summary.files_modified);
+    rolling_summary_cleanup(&summary);
+}
+
+void test_render_includes_summary_and_files(void) {
+    RollingSummary summary;
+    rolling_summary_init(&summary);
+    TEST_ASSERT_NULL(rolling_summary_render(&summary));
+
+    summary.files_modified = strdup("src/b.c\nsrc/d.c");
+    char* only_files = rolling_summary_render(&summary);
+    TEST_ASSERT_EQUAL_STRING("Files modified: src/b.c, src/d.c\n", only_files);
+    free(only_files);
+
+    summary.summary_text = strdup("Built the parser.");
+    summary.files_read = strdup("src/a.c");
+    char* full = rolling_summary_render(&summary);
+    TEST_ASSERT_EQUAL_STRING("Built the parser.\nFiles read: src/a.c\nFiles modified: src/b.c, src/d.c\n", full);
+    free(full);
+    rolling_summary_cleanup(&summary);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -165,5 +241,8 @@ int main(void) {
     RUN_TEST(test_generate_rolling_summary_invalid_url_fails_gracefully);
     RUN_TEST(test_rolling_summary_struct_in_session_data);
 
+    RUN_TEST(test_track_files_from_tool_calls);
+    RUN_TEST(test_track_files_merges_with_previous_list);
+    RUN_TEST(test_render_includes_summary_and_files);
     return UNITY_END();
 }
