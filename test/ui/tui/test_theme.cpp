@@ -9,8 +9,8 @@ extern "C" void tearDown(void) {}
 
 using tui::Color;
 
-static constexpr std::array<std::string_view, 23> kTokens = {
-    "text", "dim", "accent", "success", "warning", "error", "thinking", "heading", "link",
+static constexpr std::array<std::string_view, 24> kTokens = {
+    "user_message_bg", "text", "dim", "accent", "success", "warning", "error", "thinking", "heading", "link",
     "code.text", "code.border", "table.border", "prompt", "selection", "spinner",
     "status.left", "status.right", "status.context.warn", "status.context.critical",
     "syntax.string", "syntax.number", "syntax.comment", "syntax.keyword",

@@ -68,6 +68,16 @@ static void test_append_sgr(void) {
     TEST_ASSERT_EQUAL_STRING("\x1b[94m", sgr({}, {.fg = Color::ansi(12)}, c16).c_str());
 }
 
+static void test_background_degrades_to_none_at_16(void) {
+    const Style grey{.bg = Color::rgb(55, 55, 55)};
+    TEST_ASSERT_EQUAL_STRING("\x1b[48;2;55;55;55m", sgr({}, grey, {ColorDepth::TrueColor, true}).c_str());
+    TEST_ASSERT_EQUAL_STRING("\x1b[48;5;237m", sgr({}, grey, {ColorDepth::Ansi256, true}).c_str());
+    TEST_ASSERT_EQUAL_STRING("", sgr({}, grey, {ColorDepth::Ansi16, true}).c_str());
+    TEST_ASSERT_EQUAL_STRING("", sgr({}, {.bg = Color::idx(237)}, {ColorDepth::Ansi16, true}).c_str());
+    TEST_ASSERT_EQUAL_STRING("\x1b[41m", sgr({}, {.bg = Color::ansi(1)}, {ColorDepth::Ansi16, true}).c_str());
+    TEST_ASSERT_EQUAL_STRING("\x1b[31m", sgr({}, {.fg = Color::rgb(205, 0, 0)}, {ColorDepth::Ansi16, true}).c_str());
+}
+
 static void test_apply_patch(void) {
     Style s = tui::apply({.fg = Color::ansi(1), .bold = true}, {.fg = Color::ansi(2), .bold = false});
     assert_color(Color::ansi(2), s.fg);
@@ -80,6 +90,7 @@ int main(void) {
     RUN_TEST(test_degrade);
     RUN_TEST(test_detect_caps);
     RUN_TEST(test_append_sgr);
+    RUN_TEST(test_background_degrades_to_none_at_16);
     RUN_TEST(test_apply_patch);
     return UNITY_END();
 }

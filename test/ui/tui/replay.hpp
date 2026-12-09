@@ -13,8 +13,9 @@ namespace tui::test {
  * the result back through the VT screen model. */
 class Replay {
 public:
-    Replay(Element root, Size size, const Theme& theme = theme_default())
-        : backend_(size, {ColorDepth::Ansi16, true}),
+    Replay(Element root, Size size, const Theme& theme = theme_default(),
+           TermStyleCaps caps = {ColorDepth::Ansi16, true})
+        : backend_(size, caps),
           screen_(size.w, size.h),
           root_(backend_, {.theme = theme, .clock = [this] { return now_; }}) {
         root_.render(std::move(root));

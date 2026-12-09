@@ -178,13 +178,24 @@ Color degrade(Color c, ColorDepth d) {
     return c;
 }
 
+namespace {
+
+/* The nearest of 16 palette colours to a shaded background is a solid
+ * block, often the text colour itself, so it is dropped instead. */
+Color degrade_bg(Color c, ColorDepth d) {
+    const bool beyond_16 = c.kind == Color::Rgb || (c.kind == Color::Ansi256 && c.index >= 16);
+    return d == ColorDepth::Ansi16 && beyond_16 ? Color{} : degrade(c, d);
+}
+
+}  // namespace
+
 void append_sgr(std::string& out, const Style& from_in, const Style& to_in, TermStyleCaps caps) {
     if (!caps.attributes) return;
     Style from = from_in, to = to_in;
     from.fg = degrade(from.fg, caps.depth);
-    from.bg = degrade(from.bg, caps.depth);
+    from.bg = degrade_bg(from.bg, caps.depth);
     to.fg = degrade(to.fg, caps.depth);
-    to.bg = degrade(to.bg, caps.depth);
+    to.bg = degrade_bg(to.bg, caps.depth);
     if (from == to) return;
 
     const bool attr_off = (from.bold && !to.bold) || (from.dim && !to.dim) ||

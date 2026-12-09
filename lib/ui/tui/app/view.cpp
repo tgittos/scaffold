@@ -52,7 +52,9 @@ std::vector<Unit> units_of(const AppState& s) {
 
 Element text_line(const TranscriptItem& it, const std::string& line) {
     switch (it.kind) {
-        case ItemKind::UserMessage: return Text({}, {Text({.color = "prompt"}, "> "), Text({}, line)});
+        case ItemKind::UserMessage:
+            return Box({.width = Dim::pct(100), .background = "user_message_bg"},
+                       {Text({}, {Text({.color = "prompt"}, "> "), Text({}, line)})});
         case ItemKind::Error: return Text({.color = "error"}, line);
         case ItemKind::Notice:
             return Text({.color = it.level == Level::Error ? "error" : it.level == Level::Warn ? "warning" : "text"}, line);
