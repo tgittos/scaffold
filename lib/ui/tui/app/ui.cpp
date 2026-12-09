@@ -47,11 +47,12 @@ struct Tty {
     std::unique_ptr<tui::Root> root;
     std::unique_ptr<tui::Store<AppState>> store;
     PipeNotifier wake{-1, -1};
-    void (*on_line)(char*) = nullptr;
+    void (*on_line)(char*, int) = nullptr;
     void (*on_eof)(void) = nullptr;
     std::thread pump_thread;
     std::atomic<bool> stop{false};
     std::function<void(std::string)> choose;  // the open Choice's callback
+    std::string draft;                        // the prompt's text, UI thread only
 
     ~Tty() {
         root.reset();
@@ -209,7 +210,14 @@ std::unique_ptr<Tty> open_tty() {
     /* Submitted lines go to the REPL as malloc'd strings it frees. */
     auto on_submit = [](std::string line) {
         Tty* tty = ui().tty.get();
-        if (tty && tty->on_line) tty->on_line(strdup(line.c_str()));
+        if (tty && tty->on_line) tty->on_line(strdup(line.c_str()), 0);
+    };
+    auto on_follow_up = [](std::string line) {
+        Tty* tty = ui().tty.get();
+        if (tty && tty->on_line) tty->on_line(strdup(line.c_str()), 1);
+    };
+    auto on_change = [](const std::string& text) {
+        if (Tty* tty = ui().tty.get()) tty->draft = text;
     };
     auto on_eof = [] {
         Tty* tty = ui().tty.get();
@@ -220,6 +228,8 @@ std::unique_ptr<Tty> open_tty() {
     interrupt_set_winch_handler(ui_resize_pending);
     t->root->render(tui::create(App, AppProps{.store = t->store.get(),
                                                           .on_submit = on_submit,
+                                                          .on_follow_up = on_follow_up,
+                                                          .on_change = on_change,
                                                           .on_eof = on_eof,
                                                           .on_choose = on_choose,
                                                           .on_choose_cancel = on_choose_cancel}));
@@ -451,6 +461,14 @@ void ui_queued(const char* const* pending, int count) {
     dispatch(ev::Queued{std::move(q)});
 }
 
+void ui_queued_steering(const char* const* pending, int count) {
+    std::vector<std::string> q;
+    for (int i = 0; i < count && pending; i++) q.push_back(str(pending[i]));
+    dispatch(ev::Queued{std::move(q), true});
+}
+
+void ui_steered(const char* text) { dispatch(ev::Steered{str(text)}); }
+
 void ui_flush(void) {
     ui_print_flush(UI_OUT);
     ui_print_flush(UI_ERR);
@@ -536,7 +554,7 @@ void ui_pump(int stdin_ready) {
 
 /* Raw mode lasts only while something reads the prompt, so a one-shot run
  * leaves the terminal as it found it. */
-void ui_set_line_handler(void (*on_line)(char* line), void (*on_eof)(void)) {
+void ui_set_line_handler(void (*on_line)(char* line, int follow_up), void (*on_eof)(void)) {
     Tty* t = ui().tty.get();
     if (!t) return;
     t->on_line = on_line;
@@ -560,6 +578,19 @@ void ui_input_clear(void) {
     }
     t->root->feed_input("\x01\x0b");
     pump_tty(*t);
+}
+
+/* Typed as a bracketed paste at the start of the prompt, so the restored
+ * text keeps its line breaks and never submits. */
+void ui_input_restore(const char* text) {
+    try {
+        Tty* t = ui().tty.get();
+        if (!t || !text || !*text) return;
+        const std::string sep = t->draft.empty() ? "" : "\n";
+        t->root->feed_input("\x01\x1b[200~" + std::string(text) + sep + "\x1b[201~");
+        pump_tty(*t);
+    } catch (...) {
+    }
 }
 
 /* Async-signal-safe: the next pump re-reads the terminal size. */

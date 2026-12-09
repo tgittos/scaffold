@@ -4,6 +4,7 @@
 #include "../util/interrupt.h"
 
 #include "iterative_loop.h"
+#include "message_queue.h"
 #include "api_round_trip.h"
 #include "streaming_handler.h"
 #include "message_dispatcher.h"
@@ -38,6 +39,21 @@ static bool is_blank(const char* s) {
     return true;
 }
 
+/* Runs only at the top of a round: the conversation then ends with the
+ * previous batch's tool results, so the user message never separates a tool
+ * call from its result. */
+static void inject_steering(AgentSession* session) {
+    if (interrupt_pending()) return;
+    char* text = message_queue_take_all(session->steering_queue, "\n\n");
+    if (text == NULL) return;
+    if (append_conversation_message(&session->session_data.conversation, "user", text) == 0) {
+        ui_steered(text);
+    } else {
+        ui_notice(UI_WARN, "Warning: Failed to add steering message to conversation history");
+    }
+    free(text);
+}
+
 int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
     if (session == NULL || ctx == NULL) {
         return -1;
@@ -58,6 +74,7 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         }
         tool_orchestration_reset_batch(ctx);
         LOG_DEBUG("Tool calling loop iteration %d", loop_count);
+        inject_steering(session);
 
         TokenConfig token_config;
         token_config_init(&token_config, session->session_data.config.context_window);

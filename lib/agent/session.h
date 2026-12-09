@@ -50,6 +50,7 @@ typedef struct AgentSession {
     PromptMode current_mode;            /**< Active behavioral prompt mode */
     PluginManager plugin_manager;       /**< Plugin subprocess management */
     int first_turn_context_injected;    /**< Flag: repo context already injected */
+    struct message_queue* steering_queue; /**< Lines the REPL steers into the running turn; NULL outside the interactive terminal */
 } AgentSession;
 
 /**

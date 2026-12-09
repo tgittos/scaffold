@@ -241,6 +241,8 @@ Element App(const AppProps& p, Hooks& h) {
     }
     for (const ToolActivity& t : s.tools)
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
+    for (const std::string& q : s.steering)
+        rows.push_back(with_margin(Text({.dim = true}, "(steering) " + q), live_margin(ItemKind::Notice)));
     for (const std::string& q : s.queued)
         rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
     /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
@@ -261,7 +263,11 @@ Element App(const AppProps& p, Hooks& h) {
                                   "choice"));
     } else {
         rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
-                           {TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof})}, "prompt"));
+                           {TextInput({.prompt = "> ",
+                                       .on_submit = p.on_submit,
+                                       .on_follow_up = p.on_follow_up,
+                                       .on_change = p.on_change,
+                                       .on_eof = p.on_eof})}, "prompt"));
     }
     rows.push_back(status_row(s));
     return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));

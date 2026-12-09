@@ -204,8 +204,13 @@ The image is base64-encoded and sent to the LLM alongside your message. This req
 | Action | Key/Command |
 |--------|-------------|
 | Exit | `quit`, `exit`, or `Ctrl+D` |
+| Steer the running turn | `Enter` |
+| Queue a follow-up for after the turn | `Alt+Enter` |
+| New line in the prompt | `Ctrl+J` or `Shift+Enter` |
 | Cancel current operation | `Ctrl+C` |
 | Debug HTTP traffic | Launch with `--debug` flag |
+
+While a turn runs, a line sent with Enter steers it: it is shown as `(steering)` and enters the conversation as a user message before the model's next request, once the current tool calls finish. If the turn ends first, it runs as the next turn. A line sent with Alt+Enter is shown as `(queued)` and runs after the turn. Ctrl+C puts lines not yet sent back into the prompt. Shift+Enter needs a terminal that reports it (kitty keyboard protocol); Ctrl+J works everywhere.
 
 ## Status line
 
