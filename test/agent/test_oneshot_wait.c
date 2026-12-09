@@ -67,26 +67,29 @@ static int64_t now_millis(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static pid_t fork_sleeper_watched(int *out_read_fd) {
-    int pipefd[2];
-    if (pipe(pipefd) != 0) return -1;
-
+static pid_t fork_sleeper(void) {
     pid_t pid = fork();
     if (pid == 0) {
-        close(pipefd[0]);
         pause();
         _exit(0);
     }
-
-    close(pipefd[1]);
-    *out_read_fd = pipefd[0];
     return pid;
 }
 
-static void await_exit(int read_fd) {
-    char byte;
-    while (read(read_fd, &byte, 1) > 0) { }
-    close(read_fd);
+/*
+ * SIGKILL the child and return once it is a zombie, without reaping it. The
+ * kernel queues SIGCHLD and marks the child a zombie under one lock, so a
+ * received SIGCHLD means a later waitpid sees the zombie.
+ */
+static void kill_to_zombie(pid_t pid) {
+    sigset_t chld, old;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &chld, &old);
+    kill(pid, SIGKILL);
+    int sig = 0;
+    sigwait(&chld, &sig);
+    sigprocmask(SIG_SETMASK, &old, NULL);
 }
 
 /* ========================================================================
@@ -209,12 +212,10 @@ void test_wait_respawns_dead_supervisor(void) {
     create_goal("todo-web-app", id);
     goal_store_update_status(g_gs, id, GOAL_STATUS_ACTIVE);
 
-    int read_fd = -1;
-    pid_t dead_pid = fork_sleeper_watched(&read_fd);
+    pid_t dead_pid = fork_sleeper();
     TEST_ASSERT_TRUE(dead_pid > 0);
     goal_store_update_supervisor(g_gs, id, dead_pid, now_millis());
-    kill(dead_pid, SIGKILL);
-    await_exit(read_fd);
+    kill_to_zombie(dead_pid);
 
     WaitThreadArgs args = { &g_session, project, started_after, 50, -999 };
     pthread_t tid;
