@@ -426,11 +426,17 @@ $(eval $(call def_test,plugin_protocol,plugin/test_plugin_protocol,$(LIBDIR)/plu
 $(eval $(call def_test_lib,plugin_manager,plugin/test_plugin_manager,))
 $(eval $(call def_test_lib,hook_dispatcher,plugin/test_hook_dispatcher,))
 $(eval $(call def_test_lib,plugin_integration,plugin/test_plugin_integration,))
+$(eval $(call def_test_lib,turn_end,plugin/test_turn_end,))
 $(eval $(call def_test_lib,ui_sinks,ui/test_ui_sinks,))
 $(eval $(call def_test_lib,ui_capture,ui/test_ui_capture,))
 
 $(TEST_plugin_protocol_TARGET): $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
+
+# Drives the built out/plugins/herdr-state binary, so the plugins target runs first.
+$(eval $(call def_test,herdr_state,plugin/test_herdr_state,))
+$(TEST_herdr_state_TARGET): $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) | plugins
+	$(CC) -o $@ $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) -lpthread
 
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
@@ -441,7 +447,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status \
     slash_commands task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
-    goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait ui_sinks ui_capture recap
+    goap_state plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
@@ -540,7 +546,7 @@ VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_ralph_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
-    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) \
+    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_turn_end_TARGET) \
     $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))

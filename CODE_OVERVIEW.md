@@ -236,14 +236,15 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`pdf_extractor.c/h`** - PDF text extraction using PDFio library
 
 #### `lib/plugin/` - Plugin System
-- **`plugin_manager.c/h`** - Plugin discovery (scan `~/.local/scaffold/plugins/`, rejects symlinks via `lstat`), process spawning via fork/pipe with O_CLOEXEC, name validation (rejects duplicates after handshake), crash detection via lazy `waitpid`, 10 MB response limit, schema-only tool registration as `plugin_<name>_<tool>` (execution dispatched by `tool_batch_executor.c`), IPC, and graceful shutdown. `plugin_manager_shutdown_one()` for single-plugin shutdown (used during plugin updates)
-- **`plugin_protocol.c/h`** - JSON-RPC 2.0 message builders (initialize, hook events, tool execute, shutdown) and response parsers (manifest, hook response, tool result)
-- **`hook_dispatcher.c/h`** - Generic callback-driven hook dispatch: each hook provides a context struct, `build_params()`, and `apply_result()` callback; a single `hook_dispatch_generic()` loop handles subscriber ordering, event send/receive, and STOP/SKIP/CONTINUE chain semantics
+- **`plugin_manager.c/h`** - Plugin discovery (scan `~/.local/scaffold/plugins/`, rejects symlinks via `lstat`), process spawning via fork/pipe with O_CLOEXEC, name validation (rejects duplicates after handshake), crash detection via lazy `waitpid`, 10 MB response limit, schema-only tool registration as `plugin_<name>_<tool>` (execution dispatched by `tool_batch_executor.c`), IPC, graceful shutdown, and `plugin_manager_set_context()` (session mode and id sent in `initialize`). `plugin_manager_shutdown_one()` for single-plugin shutdown (used during plugin updates)
+- **`plugin_protocol.c/h`** - JSON-RPC 2.0 message builders (initialize with mode and session id, hook events, tool execute, shutdown) and response parsers (manifest, hook response, tool result)
+- **`hook_dispatcher.c/h`** - Generic callback-driven hook dispatch: each hook provides a context struct, `build_params()`, and `apply_result()` callback; a single `hook_dispatch_generic()` loop handles subscriber ordering, event send/receive, and STOP/SKIP/CONTINUE chain semantics; `turn_end` is dispatched by `async_executor.c` when a turn settles
 
 #### `plugins/` - First-Party Plugins (Cosmopolitan C)
 
 Built to `out/plugins/`. Not embedded in the scaffold binary — users install by copying to `~/.local/scaffold/plugins/`.
 
+- **`plugins/herdr-state/`** - herdr state plugin. Reports `working` / `idle` to herdr's Unix-socket API from a background sender thread; active only in `repl` mode with `HERDR_ENV`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` set
 - **`plugins/session-transcript/`** - Session transcript plugin. Records user messages, model responses, and tool calls to per-session markdown files. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`
 
 #### `lib/mcp/` - Model Context Protocol
@@ -393,6 +394,8 @@ The test directory mirrors the source structure:
 - **`test_plugin_protocol.c`** - Protocol serialization tests (16 tests: all JSON-RPC builders and response parsers)
 - **`test_plugin_manager.c`** - Plugin manager tests (22 tests: init, discover, symlink rejection, shutdown, send_request, execute_tool, name validation, alive check)
 - **`test_plugin_integration.c`** - Plugin integration tests
+- **`test_herdr_state.c`** - Drives the built `out/plugins/herdr-state` binary against a mock Unix-socket server (message contents, repl-only gating, dead and slow sockets, state coalescing, retry)
+- **`test_turn_end.c`** - `initialize` mode/session id and `turn_end` firing once per turn (completed, interrupted, error, context full) through the async executor
 - **`test_hook_dispatcher.c`** - Hook dispatch tests (11 tests: no-plugin, no-subscriber, priority ordering, uninitialized skip)
 
 #### `test/mcp/` - MCP Integration Tests

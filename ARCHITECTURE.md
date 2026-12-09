@@ -555,9 +555,9 @@ Three layers:
 
 1. **Discovery**: Scan `~/.local/scaffold/plugins/` for executable files (skip hidden files and symlinks)
 2. **Spawn**: Fork/exec each plugin, set up stdin/stdout pipes for bidirectional JSON-RPC
-3. **Handshake**: Send `initialize` request, receive manifest (name, version, hooks, tools, priority). Plugin names are validated: must not contain underscores, forward slashes, or backslashes, must be 1-64 chars. Duplicate names are rejected (second plugin is killed)
+3. **Handshake**: Send `initialize` request (params: `protocol_version`, the session `mode` — `repl`, `oneshot`, `json`, `subagent`, `worker` or `supervisor` — and `session_id`, set from `AgentSession.mode_name` through `plugin_manager_set_context()`), receive manifest (name, version, hooks, tools, priority). Plugin names are validated: must not contain underscores, forward slashes, or backslashes, must be 1-64 chars. Duplicate names are rejected (second plugin is killed)
 4. **Tool Registration**: Plugin tools registered as `plugin_<pluginname>_<toolname>` in the ToolRegistry as schema-only entries (`execute_func=NULL`). Execution is dispatched explicitly by `tool_batch_executor.c` via `plugin_manager_execute_tool()`, following the same pattern as MCP tools
-5. **Runtime**: Hook dispatcher routes pipeline events to subscribed plugins via IPC. Crash detection via lazy `waitpid` before each request
+5. **Runtime**: Hook dispatcher routes pipeline events to subscribed plugins via IPC. `turn_end` fires from the one place a REPL turn settles, the async executor thread (`async_executor.c`), with status `completed`, `interrupted` or `error`, before the executor reports the turn finished. Crash detection via lazy `waitpid` before each request
 6. **Shutdown**: Send `shutdown` request, SIGTERM, wait, SIGKILL if needed
 
 ### Hook Points
@@ -602,6 +602,7 @@ Plugins are distributed via GitHub Releases using namespaced git tags (`plugin-<
 
 Source in `plugins/`, built to `out/plugins/`. Not embedded in the scaffold binary — users install by copying to `~/.local/scaffold/plugins/`.
 
+- **herdr-state** (`plugins/herdr-state/`) — Reports `working` (on `pre_llm_send`) and `idle` (on `turn_end`) to herdr over its Unix-socket JSON-RPC API. Active only in `repl` mode inside a herdr pane. Hook replies are sent before any socket I/O; a background thread delivers reports, keeps only the newest unsent state, retries a failed send once, then drops it.
 - **session-transcript** (`plugins/session-transcript/`) — Records agent conversations to per-session markdown files. Subscribes to `post_user_input`, `post_llm_response`, `post_tool_execute`. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`.
 
 ## OAuth2 Authentication Architecture

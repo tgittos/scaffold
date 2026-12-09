@@ -29,6 +29,12 @@ void plugin_manager_init(PluginManager *mgr) {
     memset(mgr, 0, sizeof(PluginManager));
 }
 
+void plugin_manager_set_context(PluginManager *mgr, const char *mode, const char *session_id) {
+    if (!mgr) return;
+    snprintf(mgr->mode, sizeof(mgr->mode), "%s", mode ? mode : "");
+    snprintf(mgr->session_id, sizeof(mgr->session_id), "%s", session_id ? session_id : "");
+}
+
 int plugin_manager_discover(PluginManager *mgr) {
     if (!mgr) return -1;
 
@@ -393,8 +399,11 @@ int plugin_check_alive(PluginProcess *plugin) {
     return 1;
 }
 
-static int handshake_plugin(PluginProcess *plugin) {
-    char *init_msg = plugin_protocol_build_initialize(PLUGIN_PROTOCOL_VERSION);
+static int handshake_plugin(PluginProcess *plugin, const PluginManager *mgr) {
+    char *init_msg = plugin_protocol_build_initialize(
+        PLUGIN_PROTOCOL_VERSION,
+        mgr->mode[0] ? mgr->mode : NULL,
+        mgr->session_id[0] ? mgr->session_id : NULL);
     if (!init_msg) return -1;
 
     char *response = NULL;
@@ -425,7 +434,7 @@ static int handshake_plugin(PluginProcess *plugin) {
     /* Warn on unrecognized hook subscriptions to help plugin authors debug */
     static const char *known_hooks[] = {
         "post_user_input", "context_enhance", "pre_llm_send",
-        "post_llm_response", "pre_tool_execute", "post_tool_execute", NULL
+        "post_llm_response", "pre_tool_execute", "post_tool_execute", "turn_end", NULL
     };
     for (int h = 0; h < plugin->manifest.hook_count; h++) {
         int known = 0;
@@ -461,7 +470,7 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
             continue;
         }
 
-        if (handshake_plugin(p) != 0) {
+        if (handshake_plugin(p, mgr) != 0) {
             LOG_ERROR("Plugin: failed to handshake %s, killing", p->path);
             if (p->pid > 0) {
                 kill(p->pid, SIGKILL);

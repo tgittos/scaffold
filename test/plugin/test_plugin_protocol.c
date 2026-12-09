@@ -10,7 +10,7 @@ void tearDown(void) {}
 /* --- Build tests --- */
 
 static void test_build_initialize(void) {
-    char *json = plugin_protocol_build_initialize(1);
+    char *json = plugin_protocol_build_initialize(1, NULL, NULL);
     TEST_ASSERT_NOT_NULL(json);
 
     cJSON *root = cJSON_Parse(json);
@@ -23,6 +23,22 @@ static void test_build_initialize(void) {
     cJSON *params = cJSON_GetObjectItem(root, "params");
     TEST_ASSERT_NOT_NULL(params);
     TEST_ASSERT_EQUAL(1, cJSON_GetObjectItem(params, "protocol_version")->valueint);
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(params, "mode"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(params, "session_id"));
+
+    cJSON_Delete(root);
+    free(json);
+}
+
+static void test_build_initialize_with_mode_and_session(void) {
+    char *json = plugin_protocol_build_initialize(1, "repl", "sess-123");
+    TEST_ASSERT_NOT_NULL(json);
+
+    cJSON *root = cJSON_Parse(json);
+    TEST_ASSERT_NOT_NULL(root);
+    cJSON *params = cJSON_GetObjectItem(root, "params");
+    TEST_ASSERT_EQUAL_STRING("repl", cJSON_GetObjectItem(params, "mode")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("sess-123", cJSON_GetObjectItem(params, "session_id")->valuestring);
 
     cJSON_Delete(root);
     free(json);
@@ -274,6 +290,7 @@ int main(void) {
 
     /* Build tests */
     RUN_TEST(test_build_initialize);
+    RUN_TEST(test_build_initialize_with_mode_and_session);
     RUN_TEST(test_build_hook_event);
     RUN_TEST(test_build_hook_event_null_params);
     RUN_TEST(test_build_tool_execute);
