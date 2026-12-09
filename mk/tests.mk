@@ -102,9 +102,10 @@ $(eval $(call def_test,message_queue,ralph/test_message_queue,$(LIBDIR)/agent/me
 $(eval $(call def_test,pipe_notifier,utils/test_pipe_notifier,$(LIBDIR)/ipc/pipe_notifier.c))
 $(eval $(call def_test,stdin_reader,utils/test_stdin_reader,$(LIBDIR)/util/stdin_reader.c))
 $(eval $(call def_test,agent_identity,ralph/test_agent_identity,$(LIBDIR)/ipc/agent_identity.c))
-$(eval $(call def_test,prompt,utils/test_prompt_loader,$(LIBDIR)/util/prompt_loader.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/config.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
+$(eval $(call def_test,prompt,utils/test_prompt_loader,$(LIBDIR)/util/prompt_loader.c $(LIBDIR)/util/skills.c $(LIBDIR)/util/project_scope.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/config.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,app_home,utils/test_app_home,$(LIBDIR)/util/app_home.c))
 $(eval $(call def_test,project_scope,utils/test_project_scope,$(LIBDIR)/util/project_scope.c))
+$(eval $(call def_test,skills,utils/test_skills,$(LIBDIR)/util/skills.c $(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,executable_path,utils/test_executable_path,$(LIBDIR)/util/executable_path.c))
 $(eval $(call def_test,todo_manager,tools/test_todo_manager,$(LIBDIR)/tools/todo_manager.c))
 $(eval $(call def_test,document_chunker,test_document_chunker,$(LIBDIR)/util/document_chunker.c $(LIBDIR)/util/common_utils.c))
@@ -146,6 +147,9 @@ $(TEST_app_home_TARGET): $(TEST_app_home_OBJECTS)
 
 $(TEST_project_scope_TARGET): $(TEST_project_scope_OBJECTS)
 	$(CC) -o $@ $(TEST_project_scope_OBJECTS)
+
+$(TEST_skills_TARGET): $(TEST_skills_OBJECTS) $(CJSON_LIB)
+	$(CC) -o $@ $(TEST_skills_OBJECTS) $(CJSON_LIB) -lpthread
 
 $(TEST_executable_path_TARGET): $(TEST_executable_path_OBJECTS)
 	$(CC) -o $@ $(TEST_executable_path_OBJECTS)

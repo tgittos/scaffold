@@ -220,7 +220,8 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`debug_output.c/h`** - JSON summarization helpers (legacy; used by log.c)
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
 - **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`
-- **`prompt_loader.c/h`** - System prompt loading (core + AGENTS.md)
+- **`prompt_loader.c/h`** - System prompt loading (core + skills + AGENTS.md)
+- **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list
 - **`context_retriever.c/h`** - Vector database context retrieval for prompts
 - **`ansi_codes.h`** - Terminal color codes, box-drawing characters, and status symbols
 - **`app_home.c/h`** - Centralized application home directory management (~/.local/<app_name>/)
@@ -394,6 +395,7 @@ The test directory mirrors the source structure:
 #### `test/utils/` - Utility Tests
 - **`test_output_formatter.c`** - Output formatting tests
 - **`test_prompt_loader.c`** - Prompt loading tests
+- **`test_skills.c`** - Skill frontmatter parsing, discovery precedence and rendering tests
 - **`test_config.c`** - Configuration system tests
 - **`test_json_output.c`** - JSON output mode tests
 - **`test_log.c`** - Structured logging system tests (level/module filtering, parsing)

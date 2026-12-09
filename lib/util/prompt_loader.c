@@ -1,5 +1,8 @@
 #include "prompt_loader.h"
 #include "config.h"
+#include "app_home.h"
+#include "project_scope.h"
+#include "skills.h"
 #include <prompt_data.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -292,6 +295,21 @@ char* generate_model_tier_table(void) {
     return result;
 }
 
+static char *load_skills_section(void) {
+    char cwd[PATH_MAX];
+    char project[PATH_MAX];
+    const char *project_root = NULL;
+    if (getcwd(cwd, sizeof(cwd)) != NULL) {
+        project_root = project_scope_git_root(cwd, project, sizeof(project)) == 0 ? project : cwd;
+    }
+
+    char roots[SKILLS_MAX_ROOTS][PATH_MAX];
+    size_t n = skills_default_roots(app_home_get(), getenv("HOME"), project_root, roots);
+    const char *root_ptrs[SKILLS_MAX_ROOTS];
+    for (size_t i = 0; i < n; i++) root_ptrs[i] = roots[i];
+    return skills_prompt_section(root_ptrs, n);
+}
+
 int load_system_prompt(char **prompt_content) {
     if (prompt_content == NULL) {
         return -1;
@@ -341,18 +359,22 @@ int load_system_prompt(char **prompt_content) {
     char *model_table = generate_model_tier_table();
     size_t model_table_len = model_table ? strlen(model_table) : 0;
 
+    char *skills = load_skills_section();
+    size_t skills_len = skills ? strlen(skills) : 0;
+
     const char *base_prompt = SYSTEM_PROMPT_TEXT;
 
     size_t part1_len = strlen(base_prompt);
     size_t part2_len = strlen(SYSTEM_PROMPT_PART2);
     size_t user_len = user_prompt ? strlen(user_prompt) : 0;
-    size_t total_len = part1_len + platform_len + model_table_len + part2_len + user_len + 1;
+    size_t total_len = part1_len + platform_len + model_table_len + skills_len + part2_len + user_len + 1;
 
     char *combined_prompt = malloc(total_len);
     if (combined_prompt == NULL) {
         free(user_prompt);
         free(platform_info);
         free(model_table);
+        free(skills);
         return -1;
     }
 
@@ -366,6 +388,11 @@ int load_system_prompt(char **prompt_content) {
     if (model_table != NULL) {
         strcat(combined_prompt, model_table);
         free(model_table);
+    }
+
+    if (skills != NULL) {
+        strcat(combined_prompt, skills);
+        free(skills);
     }
 
     strcat(combined_prompt, SYSTEM_PROMPT_PART2);

@@ -497,6 +497,34 @@ void test_platform_info_present(void) {
     cleanup_system_prompt(&prompt_content);
 }
 
+void test_project_skills_listed_before_user_instructions(void) {
+    mkdir(".claude", 0755);
+    mkdir(".claude/skills", 0755);
+    mkdir(".claude/skills/demo", 0755);
+    FILE *f = fopen(".claude/skills/demo/SKILL.md", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("---\nname: demo\ndescription: Demo skill for tests\n---\nBody\n", f);
+    fclose(f);
+
+    char *prompt_content = NULL;
+    int result = load_system_prompt(&prompt_content);
+
+    unlink(".claude/skills/demo/SKILL.md");
+    rmdir(".claude/skills/demo");
+    rmdir(".claude/skills");
+    rmdir(".claude");
+
+    TEST_ASSERT_EQUAL(0, result);
+    char *skill = strstr(prompt_content, "Demo skill for tests");
+    char *user = strstr(prompt_content, "# User Instructions");
+    TEST_ASSERT_NOT_NULL(skill);
+    TEST_ASSERT_NOT_NULL(user);
+    TEST_ASSERT_TRUE(skill < user);
+    TEST_ASSERT_NOT_NULL(strstr(prompt_content, "/.claude/skills/demo/SKILL.md): Demo skill for tests"));
+
+    cleanup_system_prompt(&prompt_content);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -527,6 +555,9 @@ int main(void) {
 
     // Change reporting
     RUN_TEST(test_system_prompt_mentions_commit_reporting);
+
+    // Skills
+    RUN_TEST(test_project_skills_listed_before_user_instructions);
 
     return UNITY_END();
 }
