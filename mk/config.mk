@@ -18,8 +18,13 @@ TARGET := $(OUTDIR)/scaffold
 SRCDIR := src
 LIBDIR := lib
 TESTDIR := test
-DEPDIR := deps
+DEPDIR ?= deps
 BUILDDIR := build
+
+# Python's cpython build tree and outputs. scripts/build.sh points DEPDIR and
+# PYTHON_DIR at a shared cache when one is mounted.
+PYTHON_DIR ?= $(BUILDDIR)
+export DEPDIR PYTHON_DIR
 
 # Dependency versions
 CURL_VERSION := 8.4.0
@@ -55,8 +60,8 @@ CJSON_LIB := $(CJSON_DIR)/libcjson.a
 HISTORY_LIB := $(READLINE_DIR)/libhistory.a
 SQLITE_LIB := $(SQLITE_DIR)/.libs/libsqlite3.a
 OSSP_UUID_LIB := $(OSSP_UUID_DIR)/.libs/libuuid.a
-PYTHON_LIB := $(BUILDDIR)/libpython$(PYTHON_VERSION).a
-PYTHON_INCLUDE := $(BUILDDIR)/python-include
+PYTHON_LIB := $(PYTHON_DIR)/libpython$(PYTHON_VERSION).a
+PYTHON_INCLUDE := $(PYTHON_DIR)/python-include
 
 # Grouped library sets
 LIBS_MBEDTLS := $(CURL_LIB) $(MBEDTLS_LIB1) $(MBEDTLS_LIB2) $(MBEDTLS_LIB3)
@@ -96,7 +101,7 @@ CACERT_PEM := $(BUILDDIR)/cacert.pem
 CACERT_SOURCE := $(LIBDIR)/network/embedded_cacert.c
 
 # Python paths
-PYTHON_STDLIB_DIR := python/build/results/py-tmp
+PYTHON_STDLIB_DIR := $(PYTHON_DIR)/cpython-build/results/py-tmp
 PYTHON_DEFAULTS_DIR := src/tools/python_defaults
 
 # Valgrind settings

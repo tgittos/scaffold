@@ -71,6 +71,8 @@ embed-python: $(BUILDDIR)/.scaffold-linked
 
 python: $(PYTHON_LIB)
 
+dependencies: $(ALL_LIBS) $(HNSWLIB_DIR)/hnswlib/hnswlib.h
+
 # =============================================================================
 # COMPILATION RULES
 # =============================================================================
@@ -107,12 +109,12 @@ clean:
 	rm -f test/*.aarch64.elf test/*/*.aarch64.elf test/*.com.dbg test/*/*.com.dbg test/*.dbg test/*/*.dbg
 	rm -f test/*.log test/*.trs test/test-suite.log
 	rm -f $(BUILDDIR)/.scaffold-linked
-	find build -type f ! -name 'libpython*.a' ! -path 'build/python-include/*' -delete 2>/dev/null || true
+	find build -type f ! -name 'libpython*.a' ! -path 'build/python-include/*' ! -path '$(PYTHON_DIR)/cpython-build/*' -delete 2>/dev/null || true
 
 clean-python:
 	rm -f $(PYTHON_LIB)
 	rm -rf $(PYTHON_INCLUDE)
-	$(MAKE) -C python clean
+	$(MAKE) -C python PYTHON_DIR="$(abspath $(PYTHON_DIR))" clean
 
 distclean: clean
 	rm -rf $(DEPDIR)
@@ -143,10 +145,10 @@ $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
 # =============================================================================
 
 plugins: $(CJSON_LIB)
-	@$(MAKE) -C plugins/session-transcript
+	@$(MAKE) -C plugins/session-transcript CJSON_DIR="$(abspath $(CJSON_DIR))"
 
 # =============================================================================
 # PHONY
 # =============================================================================
 
-.PHONY: all test check check-no-stdio check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins
+.PHONY: dependencies all test check check-no-stdio check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins
