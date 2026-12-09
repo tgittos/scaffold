@@ -74,7 +74,7 @@ int margin_between(const AppState& s, const Unit* prev, const Unit& u) {
 }
 
 Element with_margin(Element e, int rows) {
-    if (rows <= 0) return e;
+    if (!e || rows <= 0) return e;
     return Box({.direction = FlexDirection::Column, .margin_top = rows}, {std::move(e)});
 }
 
@@ -131,6 +131,8 @@ Element tool_row(const ToolRowProps& p, Hooks& h) {
 }
 
 Element activity_row(const AppState& s) {
+    /* A running tool's row carries its own spinner. */
+    if (s.busy && !s.tools.empty()) return nullptr;
     const std::string left = footer_left(s.status, s.busy);
     if (left.empty()) return nullptr;
     return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left);
@@ -170,7 +172,7 @@ Element render_item(const TranscriptItem& item) {
 
 std::string footer_left(const Status& s, bool busy) {
     const int session = s.prompt_tokens + s.completion_tokens;
-    if (busy) return "  ● Working...";
+    if (busy) return "● Working...";
     if (!s.agents.empty()) {
         const size_t n = s.agents.size();
         std::string line = "  " + std::to_string(n) + (n > 1 ? " agents: " : " agent: ");

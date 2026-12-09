@@ -45,7 +45,7 @@ static void test_footer_text(void) {
     st.last_response_tokens = 5;
     st.completion_tokens = 20;
     TEST_ASSERT_EQUAL_STRING("  └ 5 tokens       520 session", footer_left(st, false).c_str());
-    TEST_ASSERT_EQUAL_STRING("  ● Working...", footer_left(st, true).c_str());
+    TEST_ASSERT_EQUAL_STRING("● Working...", footer_left(st, true).c_str());
     st.agents = {{"build the thing", 4}};
     TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)       520 tokens", footer_left(st, false).c_str());
     TEST_ASSERT_EQUAL_STRING("", footer_right(Status{}).c_str());
@@ -87,7 +87,6 @@ static void test_busy_footer_gap_below_any_row(void) {
         {"nothing streaming", {ev::TurnStart{TurnKind::User, "q"}}},
         {"thinking tail", {ev::TurnStart{TurnKind::User, "q"}, ev::ThinkingDelta{"hmm"}}},
         {"answer tail", {ev::TurnStart{TurnKind::User, "q"}, ev::TextDelta{"part"}}},
-        {"tool row", {ev::TurnStart{TurnKind::User, "q"}, ev::ToolStart{"1", "shell", ""}}},
     };
     for (const auto& [name, events] : cases) {
         AppState s = with_status();
@@ -137,7 +136,7 @@ static void test_live_rows_gap_below_transcript(void) {
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "● shell"));
     TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
-    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING(">", l[4].c_str());
 
     reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
     reduce(s, ev::ToolStart{"2", "shell", ""}, 0);
