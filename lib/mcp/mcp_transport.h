@@ -78,7 +78,12 @@ struct MCPTransport {
     void *data;                     /* Transport-specific state */
     int connected;
     char protocol_version[16];      /* Sent as MCP-Protocol-Version when non-empty */
+    const int *cancel;              /* Owner-set flag; once non-zero, requests fail at once. NULL: never cancelled */
 };
+
+static inline int mcp_transport_cancelled(const MCPTransport *transport) {
+    return transport && transport->cancel && __atomic_load_n(transport->cancel, __ATOMIC_ACQUIRE);
+}
 
 /* JSON-RPC error codes synthesized by transports for HTTP-level failures. */
 #define MCP_RPC_AUTH_REQUIRED (-32001)

@@ -18,6 +18,8 @@ struct HTTPConfig {
     int max_redirects;
     int capture_response_headers;  /* Store the final response headers in HTTPResponse.raw_headers (post only) */
     int no_retries;                /* Post once: skip api_max_retries and backoff */
+    int (*should_abort)(void *ctx); /* Polled while a post is in flight (post only); non-zero aborts it */
+    void *abort_ctx;
 };
 
 extern const struct HTTPConfig DEFAULT_HTTP_CONFIG;

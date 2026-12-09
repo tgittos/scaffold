@@ -107,9 +107,9 @@ For example, a tool named `search` from a server named `docs` becomes `mcp_docs_
 
 ## How it works
 
-1. On startup, scaffold discovers the configuration above and connects to all configured MCP servers
-2. It discovers available tools via the JSON-RPC `tools/list` method
-3. Tools are registered in scaffold's tool registry with their namespaced names
+1. On startup, scaffold discovers the configuration above. In an interactive session the prompt appears at once and the servers connect on background threads, one per server; one-shot, `--json`, subagent, worker and supervisor runs connect them before the first request.
+2. Each server's tools are fetched with the JSON-RPC `tools/list` method when it connects.
+3. Tools are registered in scaffold's tool registry with their namespaced names before the next request is built, so a server that connects mid-session is usable from its next round on.
 4. When the LLM calls an MCP tool, scaffold routes the call to the appropriate server via JSON-RPC `tools/call`
 
 ## Protocol compatibility
@@ -130,6 +130,20 @@ A 401 or 403 from an HTTP server fails the connection (or the tool call) with `M
 
 stdio servers are started with `execvp`, so `command` may be a bare name such as `npx`. Requests and responses are single-line JSON; lines that are not the response to the pending request are discarded. A request waits up to 30 seconds.
 
+## Startup status
+
+Each server is connecting, connected (N tools), needs authorization, failed (with a short reason) or skipped (a project server that is not trusted). Nothing is printed per server. When every server has settled, scaffold prints one line, omitting zero counts and printing nothing when no servers are configured:
+
+```
+MCP: 3 connected, 4 need sign-in, 1 failed — /mcp for details
+```
+
+Non-interactive runs print the same line without the hint on stderr; with `--json` it is a `{"type":"system","subtype":"mcp",...}` event on stdout. Failure reasons go to the scaffold log. Quitting aborts connects still in flight. In interactive mode `/mcp` lists each server with its status, reason, config source and log path.
+
+### Server stderr
+
+A stdio server's stderr is appended to `$SCAFFOLD_HOME/logs/mcp-<server>.log` (characters outside `A-Za-z0-9._-` in the name become `_`), each start preceded by a `--- <UTC timestamp> starting <command>` line. Nothing a server writes reaches the terminal.
+
 ## Graceful degradation
 
-MCP is optional. If no servers are configured, or if a server fails to connect, scaffold continues operating with its built-in tools. Server connection failures are logged but don't block startup.
+MCP is optional. If no servers are configured, or if a server fails to connect, scaffold continues operating with its built-in tools. Connection failures never block startup.

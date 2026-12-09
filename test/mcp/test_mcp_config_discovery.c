@@ -72,11 +72,17 @@ static int prompt(const char *root, const MCPServerConfigArray *servers, void *c
     return g_prompt_answer;
 }
 
-static const MCPServerConfig *find(const MCPClient *c, const char *name) {
+/* Never-started entries (untrusted project servers) are found by find_skipped(). */
+static const MCPServerConfig *find_any(const MCPClient *c, const char *name) {
     for (size_t i = 0; i < c->config.servers.count; i++) {
         if (strcmp(c->config.servers.data[i].name, name) == 0) return &c->config.servers.data[i];
     }
     return NULL;
+}
+
+static const MCPServerConfig *find(const MCPClient *c, const char *name) {
+    const MCPServerConfig *s = find_any(c, name);
+    return s && s->enabled ? s : NULL;
 }
 
 static void discover(MCPClient *c, const char *cwd, int with_prompt) {
@@ -188,6 +194,8 @@ void test_untrusted_project_servers_are_skipped_without_prompt(void) {
     discover(&c, PROJECT, 0);
     TEST_ASSERT_NULL(find(&c, "m"));
     TEST_ASSERT_NULL(find(&c, "p"));
+    TEST_ASSERT_NOT_NULL(find_any(&c, "m"));
+    TEST_ASSERT_EQUAL_STRING("project not trusted yet", find_any(&c, "m")->skip_reason);
     TEST_ASSERT_EQUAL_STRING("http://claude", find(&c, "a")->url);
     TEST_ASSERT_NOT_EQUAL(0, access(HOME_DIR "/mcp_trust.json", F_OK));
     mcp_client_cleanup(&c);

@@ -55,6 +55,8 @@ typedef struct AgentSession {
     const char* mode_name;              /**< Session mode reported to plugins ("repl", "oneshot", ...); set before session_init, NULL when unknown */
     time_t started_at;                  /**< Wall-clock time session_init() ran; used for the per-round status line */
     int mcp_trust_prompt_enabled;       /**< 1 when session_init() may ask whether to trust a project's MCP servers (interactive terminal only); set before session_init() */
+    int mcp_background;                 /**< 1 when MCP servers connect on background threads after session_mcp_start_background() instead of inside session_init(); set before session_init() */
+    int mcp_json_summary;               /**< 1 when the synchronous MCP summary is a JSONL event on stdout rather than a stderr line; set before session_init() */
 } AgentSession;
 
 /**
@@ -69,6 +71,25 @@ typedef struct AgentSession {
  * @return 0 on success, -1 on failure
  */
 int session_init(AgentSession* session);
+
+/**
+ * Starts connecting the MCP servers on background threads when
+ * session->mcp_background is set; no-op otherwise. Call once the UI is up. A
+ * single summary notice is printed when every server has settled.
+ */
+int session_mcp_start_background(AgentSession* session);
+
+/**
+ * Aborts MCP connects still in flight and joins their threads, so no summary is
+ * printed afterwards. Call before the UI shuts down.
+ */
+void session_mcp_stop_background(AgentSession* session);
+
+/**
+ * Registers the tools of MCP servers that connected since the last call. Runs
+ * before each request is built; only the thread that runs turns may call it.
+ */
+void session_sync_mcp_tools(AgentSession* session);
 
 /**
  * Clean up an agent session and free all resources.

@@ -207,6 +207,32 @@ static void move_servers(MCPClient* dst, MCPClient* src) {
     }
 }
 
+/* Adds `src`'s servers to `dst` as never-started entries so they show up with the
+ * reason. A name already defined by a trusted source keeps that definition. */
+static void add_skipped_servers(MCPClient* dst, MCPClient* src, const char* reason) {
+    for (size_t i = 0; i < src->config.servers.count; i++) {
+        MCPServerConfig* config = &src->config.servers.data[i];
+        int exists = 0;
+        for (size_t j = 0; j < dst->config.servers.count; j++) {
+            exists |= config->name && dst->config.servers.data[j].name &&
+                      strcmp(config->name, dst->config.servers.data[j].name) == 0;
+        }
+        char* why = strdup(reason);
+        if (exists || !why) {
+            free(why);
+            continue;
+        }
+        config->enabled = 0;
+        config->skip_reason = why;
+        if (mcp_client_upsert_server_config(dst, *config) == 0) {
+            memset(config, 0, sizeof(*config));
+        } else {
+            config->skip_reason = NULL;
+            free(why);
+        }
+    }
+}
+
 /* Adds the project's servers to `client` if the project is trusted. */
 static void merge_project_servers(MCPClient* client, MCPClient* project, const char* root,
                                   const MCPDiscoveryOptions* options) {
@@ -227,6 +253,9 @@ static void merge_project_servers(MCPClient* client, MCPClient* project, const c
         LOG_WARN("Skipping %zu MCP server(s) from project files in %s: %s", project->config.servers.count,
                  root, trusted == 0 ? "project not trusted" :
                  changed ? "server config changed since it was trusted" : "no stored trust answer and no prompt available");
+        add_skipped_servers(client, project,
+                            trusted == 0 ? "project not trusted" :
+                            changed ? "project servers changed since trusted" : "project not trusted yet");
         return;
     }
 

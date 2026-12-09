@@ -204,6 +204,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Commands registered with `slash_command_register_turn` (`/recap`) run on the executor as unsaved turns through `slash_command_run_turn`, which brackets the dispatch with `ui_turn_start(UI_TURN_UNSAVED)`/`ui_turn_end`; `slash_command_is_turn()` tells the REPL which ones. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management; `sessions` lists, deletes and prunes conversation sessions by running the `vector_db` session operations, so it applies their gates; `indices` shows each index's kind, document and vector counts and date range; `list` and `search` show one table row per chunk through `ui_table`: the ID, a Details cell (type and importance, timestamp, source on separate lines) and the content
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries; `/tasks` (ID, Status, Priority, Content, grouped by status) and `/tasks ready` (ID, Priority, Content) are tables through `ui_table`, coloured by status
+- **`mcp_commands.c/h`** - `/mcp` command: one block per MCP server (status, reason, source, log path) from `mcp_client_snapshot()`
 - **`agent_commands.c/h`** - `/agents` command for subagent and supervisor status; supervisors (ID, PID, Elapsed, Goal) and subagents (ID, Status, Elapsed, Task, under a running/done/failed summary) are tables through `ui_table`
 - **`goal_commands.c/h`** - `/goals` command for GOAP goal listing (current project only: action/state counts, `stalled` status, supervisor log path) and action tree display
 - **`model_commands.c/h`** - `/model` command: no args opens the configured tiers as a list to pick from (`ui_choose`; usage without the terminal sink), `list` shows tiers, `<name>` switches model
@@ -252,7 +253,7 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 - **`mcp_client.c/h`** - MCP client implementation and server management; `mcp_send_request()` adds the `_meta` envelope (protocol version, client info, capabilities) to every request outside the legacy era and sends single-line JSON
 - **`mcp_discover.c/h`** - Protocol era negotiation: `server/discover` probe, then legacy `initialize` / `notifications/initialized`, then (HTTP only) HTTP+SSE
 - **`mcp_transport.c/h`** - Transport abstraction layer using strategy pattern; request parsing and synthesized JSON-RPC error helpers
-- **`mcp_transport_stdio.c`** - STDIO transport for local MCP processes (`execvp`, newline-framed, response matched by request id, notifications dropped)
+- **`mcp_transport_stdio.c`** - STDIO transport for local MCP processes (`execvp`, newline-framed, response matched by request id, notifications dropped; server stderr appended to `logs/mcp-<server>.log`)
 - **`mcp_transport_http.c`** - HTTP transport: Streamable HTTP POST with `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Session-Id` headers, JSON or SSE replies, 401/403 reported as a "needs authorization" JSON-RPC error, and the deprecated HTTP+SSE mode (background GET stream thread)
 - **`mcp_sse_parser.c/h`** - Incremental `text/event-stream` parser and response-by-id lookup
 
@@ -403,6 +404,7 @@ The test directory mirrors the source structure:
 - **`test_mcp_config_discovery.c`** - Source precedence, both `~/.claude.json` shapes, type inference, env expansion, trust persistence
 - **`test_mcp_negotiation.c`** - Era negotiation, headers, SSE replies, HTTP+SSE fallback, 401 handling and stdio framing against `mock_mcp_http_server.c` and a shell-script stdio server
 - **`test_mcp_sse_parser.c`** - SSE parser tests
+- **`test_mcp_startup.c`** - Server stderr capture to the log file, summary counts, background connect and late tool registration
 
 #### `test/messaging/` - Messaging Tests
 - **`test_message_poller.c`** - Message poller background thread tests
@@ -433,6 +435,7 @@ The test directory mirrors the source structure:
 - **`test_ui_sinks.c`** - The C API and plain sink: turn text and footer, notices and tool lines, tables, JSON mode, `ui_printf` buffering and threads; through the real `display_*` entry points, one blank line at thinking→answer, answer→tool→answer, a notice mid-stream and a cancel, and a buffered response renders its markdown
 - **`test/stubs/ui_stub.c`** - The UI's C API as plain stdio, for standalone tests that link library code without the UI
 - **`test_repl_tty.cpp`, `repl_tty_child.c`** - The interactive REPL in a child process on a pty (`openpty`) against the mock API server, read back through `VtScreen`: typing during a reply survives, the footer after `/recap`, tool then reply, one cancel notice for a cancelled follow-up round, idle Ctrl-C clears the input, a bare /mode opens a list on the active mode whose pick switches mode, and Esc or Ctrl-C closes it and returns the prompt, and a resize mid-stream keeps rows within the new width and leaves scrollback intact
+- **`test_mcp_commands.c`** - /mcp output
 - **`test_agent_commands.c`** - /agents command tests; the supervisor and subagent tables carry every field
 - **`test_goal_commands.c`** - /goals command tests
 - **`test_mode_commands.c`** - /mode command tests
@@ -517,6 +520,7 @@ Model Context Protocol support:
 - **Multi-Transport**: STDIO (local processes), HTTP, and SSE connections
 - **Era negotiation**: modern (`_meta` per request) or legacy (`initialize`, `Mcp-Session-Id`, HTTP+SSE), resolved per server at connect time
 - **Dynamic Discovery**: Tools fetched via JSON-RPC at connection time
+- **Background connect**: `mcp_client_start_connect()` runs one thread per server in interactive sessions; status, `mcp_client_snapshot()` and `mcp_format_summary()` expose it (used by the startup summary and `/mcp`)
 - **Namespaced Tools**: Registered as `mcp_{servername}_{toolname}`
 
 ### 9. Configuration System (lib/util/config.c)

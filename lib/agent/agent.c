@@ -125,6 +125,8 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     agent->session.services = agent->services;
     agent->session.mcp_trust_prompt_enabled =
         agent->config.mode == AGENT_MODE_INTERACTIVE && !agent->config.json_mode;
+    agent->session.mcp_background = agent->session.mcp_trust_prompt_enabled;
+    agent->session.mcp_json_summary = agent->config.json_mode;
 
     agent->session.mode_name = agent_mode_name(&agent->config);
 
@@ -402,6 +404,7 @@ int agent_run(Agent* agent) {
             repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
 
             slash_commands_init(&agent->session);
+            session_mcp_start_background(&agent->session);
 
             session_start_message_polling(&agent->session);
 
@@ -409,6 +412,7 @@ int agent_run(Agent* agent) {
 
             session_stop_message_polling(&agent->session);
             slash_commands_cleanup();
+            session_mcp_stop_background(&agent->session);
             ui_shutdown();
 
             return result;

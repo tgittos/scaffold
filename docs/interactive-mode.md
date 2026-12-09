@@ -176,6 +176,20 @@ Switched to debug mode
 | `debug` | Reproduces problems first, forms and tests hypotheses, checks error messages, fixes root causes |
 | `review` | Checks for memory leaks, null derefs, buffer overflows, error handling gaps, thread safety, logic errors |
 
+### `/mcp` -- MCP server status
+
+List each configured MCP server with its status (connecting, connected with tool count, needs authorization, failed, skipped), the reason when there is one, the config file it came from, and the path of its stderr log (stdio servers).
+
+```
+> /mcp
+MCP servers
+  docs  connected (4 tools)
+    Source: /home/me/.local/scaffold/config.json
+    Log: /home/me/.local/scaffold/logs/mcp-docs.log
+  files  failed
+    Reason: server closed the connection
+```
+
 ### `/plugins` -- Plugin status
 
 View loaded plugins and their status.
