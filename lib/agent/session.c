@@ -190,6 +190,7 @@ int session_init(AgentSession* session) {
 
     /* Plugins are optional; failures are non-fatal */
     plugin_manager_init(&session->plugin_manager);
+    plugin_manager_set_context(&session->plugin_manager, session->mode_name, session->session_id);
     plugin_manager_discover(&session->plugin_manager);
     plugin_manager_start_all(&session->plugin_manager, &session->tools);
 

@@ -52,6 +52,7 @@ typedef struct AgentSession {
     PluginManager plugin_manager;       /**< Plugin subprocess management */
     int first_turn_context_injected;    /**< Flag: repo context already injected */
     struct message_queue* steering_queue; /**< Lines the REPL steers into the running turn; NULL outside the interactive terminal */
+    const char* mode_name;              /**< Session mode reported to plugins ("repl", "oneshot", ...); set before session_init, NULL when unknown */
     time_t started_at;                  /**< Wall-clock time session_init() ran; used for the per-round status line */
     int mcp_trust_prompt_enabled;       /**< 1 when session_init() may ask whether to trust a project's MCP servers (interactive terminal only); set before session_init() */
 } AgentSession;
@@ -61,7 +62,8 @@ typedef struct AgentSession {
  * Sets up all subsystems: tools, MCP, subagents, plugins, etc.
  *
  * Precondition: session must be zero-initialized or have session->services
- * pre-set before calling. session_init does NOT reset the services pointer.
+ * (and optionally session->mode_name) pre-set before calling. session_init
+ * does NOT reset either pointer.
  *
  * @param session Session structure to initialize
  * @return 0 on success, -1 on failure

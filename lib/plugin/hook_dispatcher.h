@@ -101,6 +101,19 @@ HookAction hook_dispatch_post_tool_execute(PluginManager *mgr,
                                             const ToolCall *call,
                                             ToolResult *result);
 
+/**
+ * Dispatch turn_end hook to subscribed plugins.
+ * Fires once when a REPL turn has fully settled, however it ended.
+ *
+ * @param mgr Plugin manager
+ * @param session Agent session (part of stable hook API; not currently used)
+ * @param status "completed", "interrupted" or "error"
+ * @return HOOK_CONTINUE always (stop/skip ignored; the event is informational)
+ */
+HookAction hook_dispatch_turn_end(PluginManager *mgr,
+                                   const struct AgentSession *session,
+                                   const char *status);
+
 #ifdef __cplusplus
 }
 #endif

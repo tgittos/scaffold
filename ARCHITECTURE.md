@@ -555,9 +555,9 @@ Three layers:
 
 1. **Discovery**: Scan `~/.local/scaffold/plugins/` for executable files (skip hidden files and symlinks)
 2. **Spawn**: Fork/exec each plugin, set up stdin/stdout pipes for bidirectional JSON-RPC
-3. **Handshake**: Send `initialize` request, receive manifest (name, version, hooks, tools, priority). Plugin names are validated: must not contain underscores, forward slashes, or backslashes, must be 1-64 chars. Duplicate names are rejected (second plugin is killed)
+3. **Handshake**: Send `initialize` request (params: `protocol_version`, the session `mode` — `repl`, `oneshot`, `json`, `subagent`, `worker` or `supervisor` — and `session_id`, set from `AgentSession.mode_name` through `plugin_manager_set_context()`), receive manifest (name, version, hooks, tools, priority). Plugin names are validated: must not contain underscores, forward slashes, or backslashes, must be 1-64 chars. Duplicate names are rejected (second plugin is killed)
 4. **Tool Registration**: Plugin tools registered as `plugin_<pluginname>_<toolname>` in the ToolRegistry as schema-only entries (`execute_func=NULL`). Execution is dispatched explicitly by `tool_batch_executor.c` via `plugin_manager_execute_tool()`, following the same pattern as MCP tools
-5. **Runtime**: Hook dispatcher routes pipeline events to subscribed plugins via IPC. Crash detection via lazy `waitpid` before each request
+5. **Runtime**: Hook dispatcher routes pipeline events to subscribed plugins via IPC. `turn_end` fires from the one place a REPL turn settles, the async executor thread (`async_executor.c`), with status `completed`, `interrupted` or `error`, before the executor reports the turn finished. Crash detection via lazy `waitpid` before each request
 6. **Shutdown**: Send `shutdown` request, SIGTERM, wait, SIGKILL if needed
 
 ### Hook Points

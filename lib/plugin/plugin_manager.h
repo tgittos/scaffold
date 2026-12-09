@@ -30,12 +30,21 @@ typedef struct {
 typedef struct {
     PluginProcess plugins[MAX_PLUGINS];
     int count;
+    char mode[16];         /**< Session mode sent in initialize; empty when unset */
+    char session_id[40];   /**< Session id sent in initialize; empty when unset */
 } PluginManager;
 
 /**
  * Initialize a plugin manager (zero-init).
  */
 void plugin_manager_init(PluginManager *mgr);
+
+/**
+ * Set the session mode ("repl", "oneshot", "json", "subagent", "worker",
+ * "supervisor") and session id that the next plugin_manager_start_all() sends
+ * in each plugin's initialize params. NULL or empty values are omitted.
+ */
+void plugin_manager_set_context(PluginManager *mgr, const char *mode, const char *session_id);
 
 /**
  * Scan the plugins directory for executables.

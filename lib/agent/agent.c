@@ -37,6 +37,19 @@ static void worker_signal_handler(int signum) {
     g_worker_running = 0;
 }
 
+/* The mode name plugins receive in initialize; "json" covers the interactive
+ * and one-shot runs that emit JSONL instead of drawing the terminal UI. */
+static const char* agent_mode_name(const AgentConfig* config) {
+    switch (config->mode) {
+        case AGENT_MODE_INTERACTIVE: return config->json_mode ? "json" : "repl";
+        case AGENT_MODE_SINGLE_SHOT: return config->json_mode ? "json" : "oneshot";
+        case AGENT_MODE_BACKGROUND:  return "subagent";
+        case AGENT_MODE_WORKER:      return "worker";
+        case AGENT_MODE_SUPERVISOR:  return "supervisor";
+    }
+    return NULL;
+}
+
 int agent_init(Agent* agent, const AgentConfig* config) {
     if (agent == NULL) {
         return -1;
@@ -112,6 +125,8 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     agent->session.services = agent->services;
     agent->session.mcp_trust_prompt_enabled =
         agent->config.mode == AGENT_MODE_INTERACTIVE && !agent->config.json_mode;
+
+    agent->session.mode_name = agent_mode_name(&agent->config);
 
     if (session_init(&agent->session) != 0) {
         return -1;

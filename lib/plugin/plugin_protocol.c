@@ -7,7 +7,8 @@
  * Message builders
  * -------------------------------------------------------------------------- */
 
-char *plugin_protocol_build_initialize(int protocol_version) {
+char *plugin_protocol_build_initialize(int protocol_version, const char *mode,
+                                       const char *session_id) {
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
 
@@ -16,6 +17,8 @@ char *plugin_protocol_build_initialize(int protocol_version) {
 
     cJSON *params = cJSON_CreateObject();
     cJSON_AddNumberToObject(params, "protocol_version", protocol_version);
+    if (mode) cJSON_AddStringToObject(params, "mode", mode);
+    if (session_id) cJSON_AddStringToObject(params, "session_id", session_id);
     cJSON_AddItemToObject(root, "params", params);
 
     cJSON_AddNumberToObject(root, "id", 1);

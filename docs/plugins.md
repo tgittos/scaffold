@@ -61,8 +61,21 @@ All messages are JSON-RPC 2.0, newline-terminated, over stdin/stdout. One JSON o
 Scaffold sends:
 
 ```json
-{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":1},"id":1}
+{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":1,"mode":"repl","session_id":"3f2c..."},"id":1}
 ```
+
+`mode` is the kind of session the plugin runs in; `session_id` is the session's UUID. Both are omitted when unknown (for example, when scaffold starts plugins only to check for updates).
+
+| `mode` | Session |
+|--------|---------|
+| `repl` | Interactive terminal REPL |
+| `oneshot` | Single message from the command line, then exit |
+| `json` | Interactive or one-shot run with `--json` |
+| `subagent` | Subagent process |
+| `worker` | Work-queue worker process |
+| `supervisor` | GOAP goal supervisor process |
+
+A plugin that only makes sense in an interactive session should do nothing unless `mode` is `repl`.
 
 Plugin responds with its manifest:
 
@@ -216,6 +229,16 @@ Request params: `{"tool_name":"write_file","arguments":"{...}","result":"...","s
 Response fields: `{"action":"...","result":"modified result"}`
 
 Use cases: result transformation, logging, side effects.
+
+### turn_end
+
+Fires once when a REPL turn has fully settled, however it ended: normal completion, Ctrl+C, or an error (including a full context window). Compaction retries and steering lines folded into the running turn belong to the same turn; a queued follow-up that starts afterwards is a new turn with its own `turn_end`. The hook runs before the next turn can start.
+
+Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`
+
+Response fields: `{"action":"continue"}`. The response is ignored; stop/skip have no effect.
+
+Use cases: reporting that the agent is idle, desktop notifications, per-turn summaries.
 
 ## Priority
 
