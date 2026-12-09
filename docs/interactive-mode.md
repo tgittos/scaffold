@@ -125,6 +125,7 @@ Subcommands:
 - `/memory edit <id> <field> <value>` -- Edit chunk metadata (fields: `type`, `source`, `importance`, `content`)
 - `/memory indices` -- List all vector indices with capacity stats
 - `/memory stats [index]` -- Show index statistics
+- `/memory sessions [delete <id> [--confirm] | prune <days> [--include-legacy] [--confirm]]` -- List, delete or prune this project's conversation sessions
 - `/memory help` -- Show help
 
 When you edit the `content` field, scaffold automatically re-embeds the chunk so semantic search stays accurate.

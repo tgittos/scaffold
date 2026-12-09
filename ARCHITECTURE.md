@@ -144,7 +144,7 @@ graph TB
     PromptLoader --> PromptFile[PROMPT.md]
     ConfigSystem --> ConfigFile[Config File<br/>scaffold.config.json]
     VectorDBService --> VectorStorage[Vector Storage<br/>~/.local/scaffold/]
-    DocumentStore --> DocStorage[Document JSON<br/>~/.local/scaffold/documents/]
+    DocumentStore --> DocStorage[Documents table<br/>~/.local/scaffold/scaffold.db]
     MetadataStore --> MetaStorage[Metadata JSON<br/>~/.local/scaffold/metadata/]
 
     %% Styling
@@ -265,7 +265,7 @@ graph TB
     VectorDBSvc --> IndexMgmt[Index Management<br/>Multiple indices]
     VectorDBSvc --> VectorOps[Vector Operations<br/>CRUD operations]
     VectorDBSvc --> Search[Similarity Search<br/>K-NN queries]
-    VectorDBSvc --> DocStore[Document Store<br/>JSON persistence]
+    VectorDBSvc --> DocStore[Document Store<br/>SQLite persistence]
     VectorDBSvc --> MetaStore[Metadata Store<br/>Chunk metadata]
 
     EmbeddingsSvc --> EmbedRegistry[Embedding Provider Registry]
@@ -736,7 +736,7 @@ graph TB
 - Configurable via `--no-stream` flag to disable
 
 ### Tool Message Shape (OpenAI-compatible)
-`format_openai_message()` sends the canonical Chat Completions shape: assistant messages carrying `tool_calls` are emitted verbatim from the stored canonical JSON, and tool results are `{"role":"tool","tool_call_id":...,"content":...}`. Tool results are not rewritten as system messages.
+`format_openai_message()` sends the canonical Chat Completions shape: assistant messages carrying `tool_calls` (flagged `has_tool_calls`, or content that parses as a JSON object with a `tool_calls` array) are emitted verbatim from the stored canonical JSON; other assistant content is sent as a plain string, and tool results are `{"role":"tool","tool_call_id":...,"content":...}`. Tool results are not rewritten as system messages.
 
 ### Empty-Round Handling
 `iterative_loop_run()` treats a round with no tool calls, no visible text and no reasoning as a degenerate completion: it retries up to `EMPTY_RETRY_MAX` (3) times with exponential backoff, printing a warning to stderr each time. If the model stays empty, the turn ends with a visible warning and no blank assistant message is stored. A round whose stream carried an in-band `{"error": ...}` event (OpenAI-compatible local servers answer HTTP 200 and then reject, e.g. "messages must include a user message") is a failed request, not an empty model response: `streaming_round_trip_execute()` returns an error and the round goes through the stream-failure retry path, with the server message displayed. A round that fails while an interrupt is pending (Ctrl+C) is not retried: `iterative_loop_run()` returns `-2` at once, so the cancel notice prints once and no backoff delay follows. `execute_plan`'s `clear_history` seed preserves the most recent user message (`conversation_last_user_text()`) because the re-appended `assistant(tool_calls)` + `tool` pair alone has no user turn, which local servers reject.
@@ -908,7 +908,7 @@ graph TB
 
 `repl_run_session()` owns one `async_executor_t` (`lib/agent/async_executor.c/h`) for the session's lifetime, created at the start of the function and destroyed (cancelling any in-flight turn first) when the loop exits. This replaces a synchronous `session_process_message()` call that used to block the entire `select()` loop for a turn's full LLM round-trip plus every tool call.
 
-- **Non-blocking submission**: `repl_line_callback()` (registered with `ui_set_line_handler()`) opens the turn with `ui_turn_start()` and calls `async_executor_start()`/`async_executor_continue()` instead of `session_process_message()`/`session_continue()` directly. Turn commands (`slash_command_is_turn()`, e.g. `/recap`) run through `async_executor_run(slash_command_run_turn)`, which opens and closes its own unsaved turn. If the executor is already running a turn, the line is pushed onto `g_pending_queue` (`lib/agent/message_queue.c/h`, a plain single-threaded FIFO — push and pop both run on the REPL thread) and shown with `ui_queued()`. Turn commands typed during a turn are queued the same way. Command handlers print through `ui_printf`, so their output joins the transcript like any other. Raw mode is entered only while a line handler is installed, so one-shot runs leave the terminal cooked.
+- **Non-blocking submission**: `repl_line_callback()` (registered with `ui_set_line_handler()`) opens the turn with `ui_turn_start()` and calls `async_executor_start()`/`async_executor_continue()` instead of `session_process_message()`/`session_continue()` directly. Turn commands (`slash_command_is_turn()`, e.g. `/recap`) run through `async_executor_run(slash_command_run_turn)`, which opens and closes its own unsaved turn. If the executor is already running a turn, the line is pushed onto `g_pending_queue` (`lib/agent/message_queue.c/h`, a plain single-threaded FIFO — push and pop both run on the REPL thread) and shown with `ui_queued()`. Turn commands typed during a turn are queued the same way. Command handlers print through `ui_printf`, so their output joins the transcript like any other. Raw mode, which also turns on bracketed paste so a multi-line paste submits as one message, is entered only while a line handler is installed, so one-shot runs leave the terminal cooked.
 - **Draining the queue**: the `select()` loop adds `async_executor_get_notify_fd()` to its `fd_set`. When readable, `async_executor_process_events()` returns one of `ASYNC_EVENT_COMPLETE`/`ASYNC_EVENT_ERROR`/`ASYNC_EVENT_INTERRUPTED`; `repl_handle_executor_event()` ends the turn it opened with `ui_turn_end()` (error text, or — on cancellation — clears the interrupt flag), then pops and starts the next queued message.
 - **Terminal UI pump**: the loop also selects on `ui_input_fd()` (stdin, when the terminal sink is active) and `ui_wake_fd()` (signalled whenever any thread posts a UI event), waits at most `ui_timeout_ms()`, and calls `ui_pump()` every iteration. The prompt is the UI's `TextInput`, so typing during a turn keeps its text; without the terminal sink (stdin not a tty, `--json`) the loop reads stdin lines itself. `SIGWINCH` wakes the pump, which re-reads the terminal size. While the terminal sink runs, fd 1 and fd 2 are pipes (`ui_capture_start`): a stray write from a tool, a child process or a library shows up as a transcript line instead of corrupting the screen.
 - **Theme, colour and keys**: when the terminal sink opens it reads the `color` config into the colour-depth detection, loads the `theme` config (built-in, or `themes/<name>.json` under the scaffold home) into the `Root`, and applies the `keybindings` object over the default bindings (`lib/ui/tui/app/config_bridge.cpp`). It opens before the UI lock is taken, so their warnings print to stderr ahead of the UI.
@@ -978,6 +978,7 @@ graph TB
     MemoryCommands --> MemEdit[/memory edit<br/>Edit metadata]
     MemoryCommands --> MemIndices[/memory indices<br/>List indices]
     MemoryCommands --> MemStats[/memory stats<br/>Index statistics]
+    MemoryCommands --> MemSessions[/memory sessions<br/>List, delete, prune sessions]
 
     MemList --> MetadataStore[Metadata Store]
     MemSearch --> MetadataStore
@@ -1008,6 +1009,7 @@ graph TB
 | `/memory edit` | `<chunk_id> <field> <value>` | Edit chunk metadata |
 | `/memory indices` | - | List all available indices with stats |
 | `/memory stats` | `[index_name]` | Show statistics for index |
+| `/memory sessions` | `[delete <id> [--confirm] \| prune <days> [--include-legacy] [--confirm]]` | List, delete or prune the project's conversation sessions through the `vector_db` session operations |
 | `/tasks` | `[subcommand]` | List/show tasks (`list`, `ready`, `show <id>`) |
 | `/agents` | `[subcommand]` | List subagents and supervisors (`show <id>`) |
 | `/model` | `[model_name]` | Switch AI models |
@@ -1021,7 +1023,7 @@ The embedding system uses a parallel registry pattern to the LLM provider system
 
 ```mermaid
 graph TB
-    EmbeddingsService[Embeddings Service<br/>Singleton<br/>probes model dimension at startup] --> EmbeddingProvider[Embedding Provider<br/>embedding_provider.c/h]
+    EmbeddingsService[Embeddings Service<br/>Singleton<br/>probes model dimension on first use] --> EmbeddingProvider[Embedding Provider<br/>embedding_provider.c/h]
 
     EmbeddingProvider --> Detection{Provider Detection<br/>URL-based}
     Detection -->|api.openai.com| OpenAIEmbed[OpenAI Provider<br/>openai_embedding_provider.c]
@@ -1045,8 +1047,8 @@ graph TB
 ### Embedding Configuration
 - **Separate API URL**: `embedding_api_url` can differ from `openai_api_url`
 - **Model Selection**: Configurable via `embedding_model` setting
-- **Dimension Probing**: at startup (and on reinitialize) the service embeds a short probe text and caches the vector dimension the model actually returns; all index creation uses that value, so models of the same provider (e.g. 384-dim vs 1536-dim OpenAI models) work correctly
-- **Hard Disable on Probe Failure**: if the probe request fails, the embedding feature is disabled for the session — no static-dimension fallback. Consumers get zero embeddings of the default size (1536) and semantic search is unavailable; no crash
+- **Dimension Probing**: on first use (and first use after reinitialize) the service embeds a short probe text and caches the vector dimension the model actually returns; all index creation uses that value, so models of the same provider (e.g. 384-dim vs 1536-dim OpenAI models) work correctly
+- **Hard Disable on Probe Failure**: if the probe request fails, the embedding feature is disabled for the session — no static-dimension fallback. Documents are stored without vectors, hybrid search runs full-text only, and vector-only search is unavailable; no crash
 - **Per-Request Failures Are Logged, Not Displayed**: a failed embedding request (e.g. empty text from an empty model reply) is reported through `LOG_ERROR` in the `llm` module, not the terminal, and the text is not stored
 - **Local Models**: Supports Qwen3-Embedding, all-MiniLM, all-mpnet, and others
 
@@ -1071,7 +1073,7 @@ graph TB
     subgraph Storage Layer
         VectorDB[Vector Database<br/>vector_db.c/h]
         HNSWLib[HNSWLIB<br/>hnswlib_wrapper.h]
-        DocJSON[Document JSON<br/>~/.local/scaffold/documents/]
+        DocJSON[Documents table<br/>~/.local/scaffold/scaffold.db]
         MetaJSON[Metadata JSON<br/>~/.local/scaffold/metadata/]
         IndexFiles[Index Files<br/>~/.local/scaffold/*.index]
     end
@@ -1103,8 +1105,21 @@ graph TB
 |------|------|--------|
 | Vector Indices | `~/.local/scaffold/*.index` | HNSWLIB binary |
 | Index Metadata | `~/.local/scaffold/*.meta` | JSON |
-| Documents | `~/.local/scaffold/documents/{index}/doc_{id}.json` | JSON |
+| Documents | `~/.local/scaffold/scaffold.db` (`documents`, `document_indexes`, `documents_fts`) | SQLite + FTS5 |
 | Chunk Metadata | `~/.local/scaffold/metadata/{index}/chunk_{id}.json` | JSON |
+
+### Document Store
+`document_store` (`lib/db/document_store.c`) keeps documents in the shared `scaffold.db` handle that `services_create_default()` opens. `documents` holds one row per document, keyed by `(index_name, id)`, with `content`, `type`, `source`, `timestamp`, `session_id`, `metadata_json` and `has_vector`. `documents_fts` is an external-content FTS5 table (default `unicode61` tokenizer) that insert, delete and content-update triggers keep in sync. The HNSW index is derived: its labels are document ids.
+
+- **Ids**: `document_indexes.next_id` only grows. A new id is the larger of `next_id` and the HNSW element count, so ids are never reused after a delete or after an HNSW index fails to load. `document_store_add()` returns the id. `document_store_delete_index()` removes an index entirely: its rows, its `document_indexes` row, its HNSW index and its `.index`/`.index.meta` files, so a recreated index starts again at 0.
+- **Writes without vectors**: the row is committed first, then the vector is added. A NULL embedding, an embedding failure or a dimension mismatch leaves the row with `has_vector = 0`. `vector_db_service_add_text()` passes no embedding when embeddings are unavailable.
+- **Full-text search**: `document_store_search_fts()` splits the query on whitespace, quotes each token as an FTS5 phrase (embedded quotes doubled) and ORs the phrases, so any input is a valid query; results are ranked by `bm25()` and scoped to the index.
+- **Hybrid search**: `document_store_search_hybrid()` runs the FTS leg and, when given a query embedding, the vector leg, each over `max(4k, 20)` candidates, and fuses them with reciprocal rank fusion: each leg adds `1/(60 + rank)` (rank from 1). A document found by both legs ranks above one found by either alone. `vector_db_service_search_text()` selects hybrid, FTS-only or vector-only with `search_mode_t`; hybrid without embeddings runs the FTS leg only, vector-only returns NULL.
+- **Time search**: `document_store_search_by_time()` is `ORDER BY timestamp DESC, id DESC LIMIT ?` over the `(index_name, timestamp)` index, so the conversation history load reads only its 7-day window.
+- **Sessions**: `session_init()` hands the session UUID to `conversation_tracker_set_session_id()`, and every conversation write stores it in `documents.session_id`. Rows written before session ids existed have NULL and are reported as one `"legacy"` session (`DOCUMENT_STORE_LEGACY_SESSION`). Every search takes an optional `session_id` filter in which `"legacy"` selects the NULL rows. FTS and time search filter in SQL; vector hits are filtered after the HNSW search, which then draws `max(4k, 20)` neighbours, so a session holding a small share of a large index can return fewer than `k`. `document_store_list_sessions()` groups an index by session over the `(index_name, session_id, timestamp)` index, most recently active first, with message count, content bytes, rows with a vector, first and last timestamp and `substr(content, 1, 200)` of the first `user` message (SQLite counts characters, so the preview never splits a UTF-8 sequence).
+- **Memory provenance**: `conversation_tracker` keeps the ids `vector_db_service_add_text()` returned for the current turn: a stored `user` message starts a turn, and each stored `assistant` message replaces the turn's assistant id. `conversation_tracker_current_turn_refs()` returns both (-1 when absent); `conversation_tracker_set_services()` clears them. `remember` writes `metadata_json.session_id` and `derived_from: [{"index": <conversation index>, "id": <id>}]` (the turn's user and assistant messages, then any `source_message_ids`, deduplicated; omitted when empty) and sets the memory row's `session_id`. Each `source_message_ids` entry must be a non-negative integer present in `conversation_tracker_index_name()`, otherwise `remember` fails and stores nothing. `recall_memories` passes the metadata through and adds `"source_missing": true` when any reference no longer resolves, or `"provenance": "none"` when `derived_from` is absent or empty. Nothing expires a memory automatically; the agent fetches the sources with `vector_db get_documents` and calls `forget_memory`.
+- **Index listing**: `document_store_list_indices()` returns every `document_indexes` row with live-row aggregates (`count`, `with_vectors`, first and last timestamp), plus HNSW indexes that have no rows, sorted by name. Indexes written with embeddings off appear even without an HNSW file. `document_index_kind()` maps the name prefix to `memory` (`memory_*`, including `memory_user`), `conversation`, `legacy_memory` (`long_term_memory`), `documents` or `other`.
+- **Legacy import**: `document_store_create()` imports every `~/.local/scaffold/documents/<index>/doc_N.json` directory in one `INSERT OR IGNORE` transaction per index, keeping ids and timestamps, setting `has_vector` from the HNSW index and raising `next_id` to `max(max_id + 1, HNSW element count)`. The files and directory are deleted only after the commit and only when every parsed id is present. Any unreadable or invalid file rolls the index back, keeps all its files and logs an error; the import retries on the next start.
 
 ### Index Configurations
 | Index Type | Max Elements | M | ef_construction | Use Case |
@@ -1113,7 +1128,7 @@ graph TB
 | Documents | 10,000 | 16 | 200 | PDF and document storage |
 
 ### Memory and Todo Scopes
-Memory, conversation-history, and todo indices are all per project. `project_scope_index_name()` (`lib/util/project_scope.c`) resolves the nearest ancestor of the working directory containing a `.git` entry, falling back to the working directory, and names the index `<prefix>_<basename>_<fnv1a64(root)>`. The memory tool and conversation tracker resolve their names once, when their services are set. Project memories go to `memory_<…>`; `remember` with `scope=user` writes `memory_user`, which every project shares. `recall_memories` searches both and merges by distance. History is stored in `conversations_<…>`, so the startup recap only covers the current project.
+Memory, conversation-history, and todo indices are all per project. `project_scope_index_name()` (`lib/util/project_scope.c`) resolves the nearest ancestor of the working directory containing a `.git` entry, falling back to the working directory, and names the index `<prefix>_<basename>_<fnv1a64(root)>`. The memory tool and conversation tracker resolve their names once, when their services are set. Project memories go to `memory_<…>`; `remember` with `scope=user` writes `memory_user`, which every project shares. `recall_memories` runs a hybrid search on both and merges by fused score; with embeddings off it is full-text only, and `remember` stores the row without a vector (no HNSW index is created) and reports `"vector": false`. History is stored in `conversations_<…>`, so the startup recap only covers the current project.
 
 Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls `project_scope_index_name("todos", …)` on each store read/write. The session key is computed from the current working directory at the time of each call, so todos from one project are never visible in another. The `/tasks` slash command (`lib/ui/task_commands.c`) uses the same `todo_session_key()` for consistency.
 
@@ -1139,8 +1154,8 @@ Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls
 ## Tool Categories
 
 ### Memory Tools (3 tools)
-- **`remember`**: Store information in long-term semantic memory
-- **`recall_memories`**: Search and retrieve relevant memories using semantic similarity
+- **`remember`**: Store information in long-term semantic memory, recording the conversation messages it came from (`source_message_ids` adds earlier ones)
+- **`recall_memories`**: Search and retrieve relevant memories by keywords and semantic similarity (hybrid search), with each memory's `derived_from` and `source_missing` or `provenance: none`
 - **`forget_memory`**: Delete a memory by ID
 
 ### PDF Processing Tools
@@ -1188,7 +1203,7 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default)
 
 ### Vector Database Tool (1 dispatch tool)
-- **`vector_db`**: Vector database operations (operation: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time)
+- **`vector_db`**: Vector database operations (operation: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, delete_session, prune_sessions, get_documents); `search_text` takes `mode`: `hybrid` (default), `fts` or `vector`; `search_text` and `search_by_time` take an optional `session_id`. `list_indices` returns `{name, kind, current_project, count, with_vectors, first_timestamp, last_timestamp}` per index (timestamps `null` when empty); `current_project` marks `conversation_tracker_index_name()` and `memory_tool_project_index()`. `list_sessions` takes `index_name` (default: the project's conversation index) and `limit` (default 20) and returns `{session_id, first_timestamp, last_timestamp, message_count, preview}` per session. `get_documents` takes `index_name` and `ids` and returns `{success, index_name, documents, missing}`: `documents` holds the found rows in the order the ids were given, `missing` the ids with no row, in the same order
 
 ## Storage and Persistence
 

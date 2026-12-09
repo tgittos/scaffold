@@ -1,12 +1,12 @@
 #include "../unity/unity.h"
 #include "session/conversation_tracker.h"
 #include "db/document_store.h"
+#include "db/sqlite_dal.h"
 #include "db/vector_db_service.h"
 #include "db/hnswlib_wrapper.h"
 #include "services/services.h"
 
 extern void hnswlib_clear_all(void);
-extern void document_store_clear_index(document_store_t* store, const char* index_name);
 #include "llm/embeddings_service.h"
 #include "util/app_home.h"
 #include "../mock_embeddings.h"
@@ -58,7 +58,11 @@ void setUp(void) {
     g_test_services->vector_db = vector_db_service_create();
     g_test_services->embeddings = embeddings_service_create();
     document_store_set_services(g_test_services);
-    g_test_services->document_store = document_store_create(NULL);
+    sqlite_dal_config_t dal_cfg = SQLITE_DAL_CONFIG_DEFAULT;
+    dal_cfg.default_name = "scaffold.db";
+    sqlite_dal_t* dal = sqlite_dal_create(&dal_cfg);
+    g_test_services->document_store = document_store_create(dal);
+    sqlite_dal_destroy(dal);
     conversation_tracker_set_services(g_test_services);
 }
 
@@ -238,6 +242,30 @@ void test_load_skips_unanswered_user_turns(void) {
     cleanup_conversation_history(&loaded);
 }
 
+void test_conversation_writes_carry_session_id(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+    conversation_tracker_set_session_id("session-1234");
+    TEST_ASSERT_EQUAL(0, append_conversation_message(&history, "user", "with a session"));
+    conversation_tracker_set_session_id(NULL);
+    TEST_ASSERT_EQUAL(0, append_conversation_message(&history, "assistant", "without a session"));
+    cleanup_conversation_history(&history);
+
+    document_search_results_t* results = document_store_search_by_time(
+        g_test_services->document_store, conversation_tracker_index_name(), 0, time(NULL), 0, NULL);
+    TEST_ASSERT_NOT_NULL(results);
+    TEST_ASSERT_EQUAL_UINT(2, results->results.count);
+    for (size_t i = 0; i < results->results.count; i++) {
+        document_t* doc = results->results.data[i].document;
+        if (strcmp(doc->content, "with a session") == 0) {
+            TEST_ASSERT_EQUAL_STRING("session-1234", doc->session_id);
+        } else {
+            TEST_ASSERT_NULL(doc->session_id);
+        }
+    }
+    document_store_free_results(results);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -248,6 +276,7 @@ int main(void) {
     RUN_TEST(test_extended_conversation_history);
     RUN_TEST(test_search_conversation_history);
     RUN_TEST(test_sliding_window_retrieval);
+    RUN_TEST(test_conversation_writes_carry_session_id);
 
     return UNITY_END();
 }

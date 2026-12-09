@@ -165,6 +165,13 @@ int session_execute_tool_workflow(AgentSession* session, ToolCall* tool_calls,
 int manage_conversation_tokens(AgentSession* session, const char* user_message,
                                TokenConfig* config, TokenUsage* usage);
 
+/**
+ * The response budget a request for user_message gets: the configured
+ * max_tokens, or when that is -1, what the context window leaves after the
+ * session's prompt.
+ */
+int session_response_token_budget(AgentSession* session, const char* user_message);
+
 #ifdef __cplusplus
 }
 #endif

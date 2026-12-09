@@ -16,12 +16,13 @@ Services* services_create_default(void) {
 
     services->metadata_store = metadata_store_create(NULL);
 
-    document_store_set_services(services);
-    services->document_store = document_store_create(NULL);
-
     sqlite_dal_config_t scaffold_cfg = SQLITE_DAL_CONFIG_DEFAULT;
     scaffold_cfg.default_name = "scaffold.db";
     sqlite_dal_t *scaffold_dal = sqlite_dal_create(&scaffold_cfg);
+
+    document_store_set_services(services);
+    services->document_store = document_store_create(scaffold_dal);
+
     if (scaffold_dal != NULL) {
         services->goal_store = goal_store_create_with_dal(scaffold_dal);
         services->action_store = action_store_create_with_dal(scaffold_dal);

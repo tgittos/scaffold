@@ -16,9 +16,12 @@
 
 static Services* g_services = NULL;
 static char g_conversation_index[PROJECT_SCOPE_NAME_MAX] = CONVERSATION_INDEX_UNSCOPED;
+static char* g_session_id = NULL;
+static ConversationTurnRefs g_turn_refs = {-1, -1};
 
 void conversation_tracker_set_services(Services* services) {
     g_services = services;
+    g_turn_refs = (ConversationTurnRefs){-1, -1};
     if (project_scope_index_name("conversations", g_conversation_index,
                                  sizeof(g_conversation_index)) != 0) {
         snprintf(g_conversation_index, sizeof(g_conversation_index), "%s",
@@ -30,10 +33,23 @@ const char* conversation_tracker_index_name(void) {
     return g_conversation_index;
 }
 
+void conversation_tracker_set_session_id(const char* session_id) {
+    free(g_session_id);
+    g_session_id = session_id != NULL ? strdup(session_id) : NULL;
+}
+
+const char* conversation_tracker_session_id(void) {
+    return g_session_id;
+}
+
+ConversationTurnRefs conversation_tracker_current_turn_refs(void) {
+    return g_turn_refs;
+}
+
 #define CONVERSATION_INDEX g_conversation_index
 
-/* Index dimension follows the configured embedding model (probed at
- * startup); falls back to the default when the feature is disabled. */
+/* Index dimension follows the configured embedding model (probed on
+ * first use); falls back to the default when the feature is disabled. */
 static size_t conversation_index_dimension(void) {
     return embeddings_service_get_dimension(services_get_embeddings(g_services));
 }
@@ -109,9 +125,10 @@ static int load_complete_conversation_turns(ConversationHistory* history, time_t
     document_store_t* store = services_get_document_store(g_services);
     if (!store) return -1;
 
-    // Fetch all messages (limit=0) so we can group into complete turns before truncating
+    // Fetch every message in the window (limit=0) so turns are grouped before truncating;
+    // the store returns newest first, so restore chronological order below.
     document_search_results_t* results = document_store_search_by_time(
-        store, CONVERSATION_INDEX, start_time, end_time, 0);
+        store, CONVERSATION_INDEX, start_time, end_time, 0, NULL);
 
     if (!results || results->results.count == 0) {
         if (results) document_store_free_results(results);
@@ -343,6 +360,10 @@ static int add_message_to_history(ConversationHistory *history, const char *role
         return -1;
     }
 
+    if (strcmp(role, "user") == 0) {
+        g_turn_refs = (ConversationTurnRefs){-1, -1};
+    }
+
     // Store in vector database only for user and assistant messages
     // Tool messages are ephemeral context and not worth the embedding cost
     if (strcmp(role, "tool") != 0) {
@@ -397,9 +418,14 @@ static int add_message_to_history(ConversationHistory *history, const char *role
                 cJSON_Delete(metadata);
 
                 if (metadata_json) {
-                    int add_result = vector_db_service_add_text(g_services, CONVERSATION_INDEX, content_to_store, "conversation", role, metadata_json);
-                    if (add_result != 0) {
+                    int64_t id = vector_db_service_add_text(g_services, CONVERSATION_INDEX, content_to_store,
+                                                            "conversation", role, metadata_json, g_session_id);
+                    if (id < 0) {
                         LOG_WARN("Failed to add conversation message to document store");
+                    } else if (strcmp(role, "user") == 0) {
+                        g_turn_refs.user_message_id = id;
+                    } else if (strcmp(role, "assistant") == 0) {
+                        g_turn_refs.assistant_message_id = id;
                     }
                     free(metadata_json);
                 }
@@ -503,7 +529,7 @@ ConversationHistory* search_conversation_history(const char *query, size_t max_r
     }
     
     document_search_results_t* results = vector_db_service_search_text(
-        g_services, CONVERSATION_INDEX, query, max_results);
+        g_services, CONVERSATION_INDEX, query, max_results, SEARCH_MODE_HYBRID, NULL);
     
     if (results == NULL || results->results.count == 0) {
         if (results) document_store_free_results(results);
@@ -633,20 +659,11 @@ time_t conversation_tracker_last_message_time(void) {
 
     time_t now = time(NULL);
     document_search_results_t* results = document_store_search_by_time(
-        store, CONVERSATION_INDEX, 0, now, 0);
+        store, CONVERSATION_INDEX, 0, now, 1, NULL);
+    if (results == NULL) return 0;
 
-    if (results == NULL || results->results.count == 0) {
-        if (results) document_store_free_results(results);
-        return 0;
-    }
-
-    time_t latest = 0;
-    for (size_t i = 0; i < results->results.count; i++) {
-        document_t* doc = results->results.data[i].document;
-        if (doc && doc->timestamp > latest) {
-            latest = doc->timestamp;
-        }
-    }
+    document_t* doc = results->results.count > 0 ? results->results.data[0].document : NULL;
+    time_t latest = doc != NULL ? doc->timestamp : 0;
 
     document_store_free_results(results);
     return latest;

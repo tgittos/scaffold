@@ -52,10 +52,20 @@ static void test_footer_text(void) {
 }
 
 static void test_idle_prompt_and_footer(void) {
-    const std::vector<std::string> l = lines(view(with_status()));
+    std::vector<std::string> l = lines(view(with_status()));
     TEST_ASSERT_EQUAL(2, l.size());
-    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "50.0%/1.0k  gpt-x"));
-    TEST_ASSERT_EQUAL_STRING(">", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[0].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "50.0%/1.0k  gpt-x"));
+
+    AppState s = with_status();
+    s.status.last_response_tokens = 5;
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(4, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
+    TEST_ASSERT_NULL(strstr(l[0].c_str(), "gpt-x"));
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
 }
 
 static void test_streaming_tail(void) {
@@ -68,7 +78,27 @@ static void test_streaming_tail(void) {
     TEST_ASSERT_EQUAL_STRING("done para", l[2].c_str());
     TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
     TEST_ASSERT_EQUAL_STRING("still go", l[4].c_str());
-    TEST_ASSERT_NOT_NULL(strstr(l[5].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[5].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[6].c_str(), "Working..."));
+}
+
+static void test_busy_footer_gap_below_any_row(void) {
+    const std::vector<std::pair<const char*, std::vector<Event>>> cases = {
+        {"nothing streaming", {ev::TurnStart{TurnKind::User, "q"}}},
+        {"thinking tail", {ev::TurnStart{TurnKind::User, "q"}, ev::ThinkingDelta{"hmm"}}},
+        {"answer tail", {ev::TurnStart{TurnKind::User, "q"}, ev::TextDelta{"part"}}},
+        {"tool row", {ev::TurnStart{TurnKind::User, "q"}, ev::ToolStart{"1", "shell", ""}}},
+    };
+    for (const auto& [name, events] : cases) {
+        AppState s = with_status();
+        for (const Event& e : events) reduce(s, e, 0);
+        const std::vector<std::string> l = lines(view(s));
+        size_t y = 0;
+        while (y < l.size() && l[y].find("Working...") == std::string::npos) y++;
+        TEST_ASSERT_TRUE_MESSAGE(y > 0 && y < l.size(), name);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("", l[y - 1].c_str(), name);
+        TEST_ASSERT_TRUE_MESSAGE(y >= 2 && !l[y - 2].empty(), name);
+    }
 }
 
 static void test_tool_row(void) {
@@ -78,22 +108,81 @@ static void test_tool_row(void) {
     TEST_ASSERT_NOT_NULL(strstr(view(s).c_str(), "● shell (ls -la) 3s"));
 }
 
-static void test_queued_above_footer(void) {
+/* Args too long for the row are cut; the tool name and timer stay on one line. */
+static void test_tool_row_long_args_keep_name_and_timer(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::ToolStart{"1", "shell", std::string(80, 'x')}, -123000);
+    bool found = false;
+    for (const std::string& l : lines(view(s, 40))) {
+        TEST_ASSERT_NOT_EQUAL(0, l.compare(0, 5, "shell"));
+        if (l.rfind("● shell (", 0) == 0) {
+            found = true;
+            TEST_ASSERT_EQUAL_STRING("123s", l.substr(l.size() - 4).c_str());
+        }
+    }
+    TEST_ASSERT_TRUE(found);
+}
+
+static void test_live_rows_gap_below_transcript(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
+    std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("> q", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "Working..."));
+
+    reduce(s, ev::ToolStart{"1", "shell", ""}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "● shell"));
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "Working..."));
+
+    reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
+    reduce(s, ev::ToolStart{"2", "shell", ""}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "✓ shell"));
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "● shell"));
+}
+
+static void test_idle_footer_hangs_off_answer(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::TextDelta{"a"}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+    s.status.last_response_tokens = 5;
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("a", l[0].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "└ 5 tokens"));
+}
+
+static void test_prompt_gap_below_output(void) {
+    AppState s = with_status();
+    reduce(s, ev::Print{false, "Resumed session"}, 0);
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("Resumed session", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
+}
+
+static void test_queued_above_prompt(void) {
     AppState s = with_status();
     s.queued = {"next thing"};
     const std::vector<std::string> l = lines(view(s));
     TEST_ASSERT_EQUAL_STRING("(queued) next thing", l[0].c_str());
-    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "gpt-x"));
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
 }
 
-static void test_narrow_footer_drops_right_first(void) {
+static void test_narrow_status_keeps_model(void) {
     AppState s = with_status();
-    s.status.last_response_tokens = 5;
-    s.status.completion_tokens = 20;
+    s.status.model = "a-very-long-model-name-for-the-test";
     const std::vector<std::string> l = lines(view(s, 30));
     TEST_ASSERT_EQUAL(2, l.size());
-    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
-    TEST_ASSERT_TRUE(cell_width(l[0]) <= 30);
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "model-name-for-the-test"));
+    TEST_ASSERT_EQUAL(30, cell_width(l[1]));
 }
 
 struct SpacingCase {
@@ -124,7 +213,7 @@ static void test_spacing_matrix(void) {
         AppState s;
         for (const Event& e : c.events) reduce(s, e, 0);
         std::string got = view(s);
-        const size_t prompt = got.rfind("\n>");
+        const size_t prompt = got.rfind("\n\n>");
         if (prompt != std::string::npos) got.erase(prompt);
         TEST_ASSERT_EQUAL_STRING_MESSAGE(c.expected, got.c_str(), c.name);
     }
@@ -181,6 +270,12 @@ static void test_choice_replaces_prompt(void) {
     TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "simple: gpt-a (active)"));
     TEST_ASSERT_NOT_NULL(strstr(got.c_str(), "high: gpt-b"));
     TEST_ASSERT_NULL_MESSAGE(strstr(got.c_str(), "> "), got.c_str());
+
+    AppState s = with_choice();
+    s.status = with_status().status;
+    const std::vector<std::string> l = lines(view(s, 60, 10));
+    TEST_ASSERT_EQUAL_STRING("Model", l[0].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l.back().c_str(), "gpt-x"));
 }
 
 static void test_choice_picks_and_cancels(void) {
@@ -204,7 +299,7 @@ static void test_choice_picks_and_cancels(void) {
 }
 
 static void test_thinking_is_dim(void) {
-    test::Replay r(Text({}, ""), {60, 10});
+    test::Replay r(Text({}, ""), {60, 12});
     Store<AppState> store(r.root().scheduler(), with_status());
     store.dispatch([](AppState& s) {
         reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
@@ -233,9 +328,14 @@ int main(void) {
     RUN_TEST(test_footer_text);
     RUN_TEST(test_idle_prompt_and_footer);
     RUN_TEST(test_streaming_tail);
+    RUN_TEST(test_busy_footer_gap_below_any_row);
     RUN_TEST(test_tool_row);
-    RUN_TEST(test_queued_above_footer);
-    RUN_TEST(test_narrow_footer_drops_right_first);
+    RUN_TEST(test_tool_row_long_args_keep_name_and_timer);
+    RUN_TEST(test_live_rows_gap_below_transcript);
+    RUN_TEST(test_idle_footer_hangs_off_answer);
+    RUN_TEST(test_prompt_gap_below_output);
+    RUN_TEST(test_queued_above_prompt);
+    RUN_TEST(test_narrow_status_keeps_model);
     RUN_TEST(test_spacing_matrix);
     RUN_TEST(test_long_text_item_renders_linearly);
     RUN_TEST(test_prompt_keeps_input_when_rows_change);

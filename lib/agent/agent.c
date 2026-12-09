@@ -107,10 +107,9 @@ int agent_init(Agent* agent, const AgentConfig* config) {
      * load_conversation_history() is called during session_init. */
     conversation_tracker_set_services(agent->services);
 
-    /* Wire services BEFORE session_init so registry->services is valid when
-     * register_*_tools() captures it during tool registration. */
+    /* Wire services BEFORE session_init: it hands them to the tool registry
+     * before register_*_tools() captures them. */
     agent->session.services = agent->services;
-    agent->session.tools.services = agent->services;
 
     if (session_init(&agent->session) != 0) {
         return -1;

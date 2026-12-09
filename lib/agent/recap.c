@@ -205,7 +205,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     }
 
     ConversationHistory empty_history = {0};
-    int max_tokens = 300;
+    int max_tokens = session_response_token_budget(session, prompt);
 
     /* No tools are sent, so the session prompt, which describes them, would
      * invite tool calls nothing can run. */
@@ -258,8 +258,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         .base = DEFAULT_STREAMING_HTTP_CONFIG.base,
         .stream_callback = recap_stream_http_callback,
         .callback_data = ctx,
-        .low_speed_limit = 1,
-        .low_speed_time = 30
+        .stall_timeout_seconds = DEFAULT_STREAMING_HTTP_CONFIG.stall_timeout_seconds
     };
 
     /* Refresh credential before building headers, matching the streaming handler. */

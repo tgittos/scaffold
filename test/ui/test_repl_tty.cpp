@@ -64,6 +64,7 @@ struct Tty {
     pid_t pid = -1;
     int master = -1;
     VtScreen vt{80, 24};
+    std::string raw;
     MockAPIServer server{};
     MockAPIResponse response{};
 
@@ -116,7 +117,10 @@ struct Tty {
             pollfd p{master, POLLIN, 0};
             if (poll(&p, 1, 20) > 0) {
                 const ssize_t n = read(master, buf, sizeof(buf));
-                if (n > 0) vt.feed(std::string_view(buf, static_cast<size_t>(n)));
+                if (n > 0) {
+                    raw.append(buf, static_cast<size_t>(n));
+                    vt.feed(std::string_view(buf, static_cast<size_t>(n)));
+                }
             }
         }
     }
@@ -151,12 +155,12 @@ struct Tty {
         return -1;
     }
 
-    /* The prompt is the last row and the footer sits right above it. */
+    /* The status row is the last row, directly under the prompt. */
     void assert_prompt_and_footer_at_bottom() {
         const int y = last_row();
         TEST_ASSERT_TRUE_MESSAGE(y >= 1, screen().c_str());
-        TEST_ASSERT_EQUAL_STRING_MESSAGE(">", vt.row(y).c_str(), screen().c_str());
-        TEST_ASSERT_TRUE_MESSAGE(vt.row(y - 1).find("test-model") != std::string::npos, screen().c_str());
+        TEST_ASSERT_TRUE_MESSAGE(vt.row(y).find("test-model") != std::string::npos, screen().c_str());
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(">", vt.row(y - 1).c_str(), screen().c_str());
     }
 
     int count(const std::string& needle) const {
@@ -323,6 +327,18 @@ static void test_hangup_ends_repl(void) {
     t.pid = -1;
 }
 
+/* Without bracketed paste mode the terminal sends each pasted line break as
+ * Enter, and every line would go out as its own message. */
+static void test_multiline_paste_is_one_message(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?2004h") != std::string::npos, "bracketed paste not enabled");
+    t.type("\x1b[200~one\rtwo\x1b[201~\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    t.pump(300);
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+}
+
 static void test_idle_ctrl_c_clears_input(void) {
     Tty& t = open_tty();
     TEST_ASSERT_TRUE(t.wait_for(">"));
@@ -361,7 +377,7 @@ static void test_resize_mid_stream(void) {
     for (size_t i = 0; i < before.size(); i++) TEST_ASSERT_EQUAL_STRING(before[i].c_str(), t.vt.scrollback()[i].c_str());
     /* The footer is repainted at the new width: its right side ends at 60. */
     const int y = t.last_row();
-    const std::string footer = t.vt.row(y - 1);
+    const std::string footer = t.vt.row(y);
     int cells = 0;
     for (unsigned char c : footer) cells += (c & 0xC0) != 0x80;
     TEST_ASSERT_TRUE_MESSAGE(footer.find("test-model") != std::string::npos, t.screen().c_str());
@@ -386,6 +402,7 @@ int main(void) {
     RUN_TEST(test_recap_queued_during_turn);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_hangup_ends_repl);
+    RUN_TEST(test_multiline_paste_is_one_message);
     RUN_TEST(test_idle_ctrl_c_clears_input);
     RUN_TEST(test_resize_mid_stream);
     return UNITY_END();

@@ -51,7 +51,7 @@ jobs:
             deps/
             build/
             python/build/
-          key: deps-${{ hashFiles('mk/config.mk', 'mk/deps.mk', 'python/Makefile') }}
+          key: deps-${{ hashFiles('mk/config.mk', 'mk/deps.mk', 'python/Makefile', 'python/Setup.local', 'python/build.py') }}
           restore-keys: |
             deps-
 

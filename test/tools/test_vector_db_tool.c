@@ -4,8 +4,14 @@
 #include "db/vector_db.h"
 #include "db/document_store.h"
 #include "services/services.h"
+#include "llm/embeddings_service.h"
 #include "util/config.h"
 #include "util/app_home.h"
+#include "session/conversation_tracker.h"
+#include "lib/tools/memory_tool.h"
+#include "ui/memory_commands.h"
+#include "agent/session.h"
+#include <cJSON.h>
 #include "../mock_api_server.h"
 #include "../mock_embeddings.h"
 #include "../mock_embeddings_server.h"
@@ -13,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <sqlite3.h>
 #include "../test_fs_utils.h"
 
 extern void hnswlib_clear_all(void);
@@ -556,6 +563,416 @@ void test_vector_db_add_text_error_handling(void) {
     free(bad_result.result);
 }
 
+static int run_search_text(const char* args, char** out) {
+    ToolCall call = {.id = "search_text_id", .name = "vector_db_search_text", .arguments = (char*)args};
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_vector_db_search_text_tool_call(&call, &result));
+    int success = result.success;
+    *out = result.result;
+    free(result.tool_call_id);
+    return success;
+}
+
+static void add_text(const char* index_name, const char* text) {
+    char args[512];
+    snprintf(args, sizeof(args), "{\"index_name\": \"%s\", \"text\": \"%s\"}", index_name, text);
+    ToolCall call = {.id = "add_text_id", .name = "vector_db_add_text", .arguments = args};
+    ToolResult result = {0};
+    execute_vector_db_add_text_tool_call(&call, &result);
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    free(result.tool_call_id);
+    free(result.result);
+}
+
+void test_vector_db_search_text_modes(void) {
+    add_text("mode_index", "read failed with EAGAIN");
+    add_text("mode_index", "unrelated note about lunch");
+
+    const char* modes[] = {"", ", \"mode\": \"hybrid\"", ", \"mode\": \"fts\"", ", \"mode\": \"vector\""};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        char args[256];
+        snprintf(args, sizeof(args), "{\"index_name\": \"mode_index\", \"query\": \"EAGAIN\"%s}", modes[i]);
+        char* out = NULL;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, run_search_text(args, &out), modes[i]);
+        TEST_ASSERT_NOT_NULL(strstr(out, "\"success\":true"));
+        if (strstr(modes[i], "vector") == NULL) {
+            TEST_ASSERT_NOT_NULL(strstr(out, "read failed with EAGAIN"));
+        }
+        if (strstr(modes[i], "fts") != NULL) {
+            TEST_ASSERT_NULL(strstr(out, "lunch"));
+        }
+        free(out);
+    }
+
+    char* out = NULL;
+    TEST_ASSERT_EQUAL_INT(0, run_search_text(
+        "{\"index_name\": \"mode_index\", \"query\": \"EAGAIN\", \"mode\": \"fuzzy\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "Invalid mode"));
+    free(out);
+}
+
+void test_vector_db_search_text_without_embeddings(void) {
+    unsetenv("OPENAI_API_KEY");
+    unsetenv("EMBEDDING_API_URL");
+    config_set("openai_api_key", "");
+    embeddings_service_t* embeddings = services_get_embeddings(test_services);
+    embeddings_service_reinitialize(embeddings);
+    TEST_ASSERT_FALSE(embeddings_service_is_configured(embeddings));
+
+    add_text("no_embeddings_index", "read failed with EAGAIN");
+
+    char* out = NULL;
+    TEST_ASSERT_EQUAL_INT(1, run_search_text(
+        "{\"index_name\": \"no_embeddings_index\", \"query\": \"EAGAIN\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "read failed with EAGAIN"));
+    free(out);
+
+    TEST_ASSERT_EQUAL_INT(1, run_search_text(
+        "{\"index_name\": \"no_embeddings_index\", \"query\": \"EAGAIN\", \"mode\": \"fts\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "read failed with EAGAIN"));
+    free(out);
+
+    TEST_ASSERT_EQUAL_INT(0, run_search_text(
+        "{\"index_name\": \"no_embeddings_index\", \"query\": \"EAGAIN\", \"mode\": \"vector\"}", &out));
+    TEST_ASSERT_NOT_NULL(strstr(out, "Embeddings service not configured"));
+    free(out);
+}
+
+static cJSON* run_tool(int (*execute)(const ToolCall*, ToolResult*), const char* args, int* success) {
+    ToolCall call = {.id = "call_id", .name = "vector_db", .arguments = (char*)args};
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute(&call, &result));
+    *success = result.success;
+    cJSON* json = cJSON_Parse(result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, result.result);
+    free(result.tool_call_id);
+    free(result.result);
+    return json;
+}
+
+static cJSON* find_by_string(cJSON* array, const char* key, const char* value) {
+    cJSON* item = NULL;
+    cJSON_ArrayForEach(item, array) {
+        const char* v = cJSON_GetStringValue(cJSON_GetObjectItem(item, key));
+        if (v != NULL && strcmp(v, value) == 0) return item;
+    }
+    return NULL;
+}
+
+static double number_of(cJSON* item, const char* key) {
+    cJSON* n = cJSON_GetObjectItem(item, key);
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsNumber(n), key);
+    return n->valuedouble;
+}
+
+void test_list_indices_reports_kind_counts_and_current_project(void) {
+    conversation_tracker_set_services(test_services);
+    memory_tool_set_services(test_services);
+    const char* conversations = conversation_tracker_index_name();
+    add_text(conversations, "hello there");
+    add_text(conversations, "second message");
+    add_text("memory_user", "user preference");
+    add_text("my_notes", "a note");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_indices_tool_call, "{}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON* indices = cJSON_GetObjectItem(json, "indices");
+    TEST_ASSERT_TRUE(cJSON_IsArray(indices));
+
+    cJSON* conv = find_by_string(indices, "name", conversations);
+    TEST_ASSERT_NOT_NULL(conv);
+    TEST_ASSERT_EQUAL_STRING("conversation", cJSON_GetStringValue(cJSON_GetObjectItem(conv, "kind")));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(conv, "current_project")));
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(conv, "count"));
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(conv, "with_vectors"));
+    TEST_ASSERT_TRUE(number_of(conv, "first_timestamp") > 0);
+    TEST_ASSERT_TRUE(number_of(conv, "last_timestamp") >= number_of(conv, "first_timestamp"));
+
+    cJSON* user = find_by_string(indices, "name", "memory_user");
+    TEST_ASSERT_NOT_NULL(user);
+    TEST_ASSERT_EQUAL_STRING("memory", cJSON_GetStringValue(cJSON_GetObjectItem(user, "kind")));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(user, "current_project")));
+
+    cJSON* notes = find_by_string(indices, "name", "my_notes");
+    TEST_ASSERT_NOT_NULL(notes);
+    TEST_ASSERT_EQUAL_STRING("other", cJSON_GetStringValue(cJSON_GetObjectItem(notes, "kind")));
+    TEST_ASSERT_EQUAL_INT(1, (int)number_of(notes, "count"));
+
+    cJSON_Delete(json);
+    memory_tool_set_services(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+static void write_conversation(const char* session_id, const char* user_text, const char* reply) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+    conversation_tracker_set_session_id(session_id);
+    TEST_ASSERT_EQUAL_INT(0, append_conversation_message(&history, "user", user_text));
+    TEST_ASSERT_EQUAL_INT(0, append_conversation_message(&history, "assistant", reply));
+    cleanup_conversation_history(&history);
+}
+
+void test_list_sessions_defaults_to_project_conversations(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-a", "question in a", "answer in a");
+    write_conversation("sess-b", "question in b", "answer in b");
+    conversation_tracker_set_session_id(NULL);
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_sessions_tool_call, "{}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_STRING(conversation_tracker_index_name(),
+                             cJSON_GetStringValue(cJSON_GetObjectItem(json, "index_name")));
+    cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(sessions));
+    cJSON* a = find_by_string(sessions, "session_id", "sess-a");
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(a, "message_count"));
+    TEST_ASSERT_EQUAL_STRING("question in a", cJSON_GetStringValue(cJSON_GetObjectItem(a, "preview")));
+    TEST_ASSERT_TRUE(number_of(a, "first_timestamp") > 0);
+    TEST_ASSERT_TRUE(number_of(a, "last_timestamp") >= number_of(a, "first_timestamp"));
+    cJSON_Delete(json);
+
+    json = run_tool(execute_vector_db_list_sessions_tool_call, "{\"limit\": 1}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(cJSON_GetObjectItem(json, "sessions")));
+    cJSON_Delete(json);
+
+    conversation_tracker_set_services(NULL);
+}
+
+void test_list_sessions_reports_size_and_current(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-old", "12345", "123");
+    write_conversation("sess-now", "question", "answer");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_sessions_tool_call, "{}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+    cJSON* old = find_by_string(sessions, "session_id", "sess-old");
+    cJSON* now = find_by_string(sessions, "session_id", "sess-now");
+    TEST_ASSERT_NOT_NULL(old);
+    TEST_ASSERT_NOT_NULL(now);
+    TEST_ASSERT_EQUAL_INT(8, (int)number_of(old, "content_bytes"));
+    TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(old, "with_vectors"));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(old, "current")));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(now, "current")));
+    cJSON_Delete(json);
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+/* Moves a session's rows `days` into the past through a second connection to scaffold.db. */
+static void age_session(const char* session_id, int days) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/scaffold.db", g_test_home);
+    sqlite3* db = NULL;
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_open(path, &db));
+    char sql[256];
+    snprintf(sql, sizeof(sql),
+             "UPDATE documents SET timestamp = timestamp - %d WHERE COALESCE(session_id, 'legacy') = '%s';",
+             days * 86400, session_id);
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(db, sql, NULL, NULL, NULL));
+    sqlite3_close(db);
+}
+
+static int session_count(void) {
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_list_sessions_tool_call, "{\"limit\": 0}", &success);
+    int n = cJSON_GetArraySize(cJSON_GetObjectItem(json, "sessions"));
+    cJSON_Delete(json);
+    return n;
+}
+
+void test_delete_session_gates_current_session(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-old", "old question", "old answer");
+    write_conversation("sess-now", "question", "answer");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_delete_session_tool_call, "{\"session_id\": \"sess-now\"}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(2, session_count());
+
+    json = run_tool(execute_vector_db_delete_session_tool_call, "{\"session_id\": \"sess-old\"}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(json, "deleted"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(1, session_count());
+
+    json = run_tool(execute_vector_db_delete_session_tool_call,
+                    "{\"session_id\": \"sess-now\", \"confirm\": true}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(json, "warning"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(0, session_count());
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+void test_memory_sessions_command_uses_the_same_gates(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-old", "old question", "old answer");
+    write_conversation("sess-now", "question", "answer");
+    age_session("sess-old", 30);
+    AgentSession session = {.services = test_services};
+
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions", &session));
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions prune 7", &session));
+    TEST_ASSERT_EQUAL_INT(2, session_count());
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions prune 7 --confirm", &session));
+    TEST_ASSERT_EQUAL_INT(1, session_count());
+
+    TEST_ASSERT_EQUAL_INT(-1, process_memory_command("sessions delete sess-now", &session));
+    TEST_ASSERT_EQUAL_INT(1, session_count());
+    TEST_ASSERT_EQUAL_INT(0, process_memory_command("sessions delete sess-now --confirm", &session));
+    TEST_ASSERT_EQUAL_INT(0, session_count());
+    TEST_ASSERT_EQUAL_INT(-1, process_memory_command("sessions prune soon", &session));
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+void test_prune_sessions_previews_then_deletes_old_sessions(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation(NULL, "legacy question", "legacy answer");
+    write_conversation("sess-old", "old question", "old answer");
+    write_conversation("sess-recent", "recent question", "recent answer");
+    write_conversation("sess-now", "question", "answer");
+    age_session("legacy", 30);
+    age_session("sess-old", 30);
+    age_session("sess-now", 30);
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_prune_sessions_tool_call, "{\"older_than_days\": 7}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(json, "preview")));
+    cJSON* sessions = cJSON_GetObjectItem(json, "sessions");
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(sessions));
+    TEST_ASSERT_NOT_NULL(find_by_string(sessions, "session_id", "sess-old"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(4, session_count());
+
+    json = run_tool(execute_vector_db_prune_sessions_tool_call,
+                    "{\"older_than_days\": 7, \"include_legacy\": true, \"confirm\": true}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(cJSON_GetObjectItem(json, "sessions")));
+    TEST_ASSERT_EQUAL_INT(4, (int)number_of(json, "deleted_messages"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL_INT(2, session_count());
+
+    json = run_tool(execute_vector_db_prune_sessions_tool_call, "{\"older_than_days\": 0}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+
+    conversation_tracker_set_session_id(NULL);
+    conversation_tracker_set_services(NULL);
+}
+
+void test_delete_index_removes_rows_and_spares_project_conversations(void) {
+    conversation_tracker_set_services(test_services);
+    add_text("scratch_index", "throwaway row");
+    add_text(conversation_tracker_index_name(), "kept conversation");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_delete_index_tool_call,
+                           "{\"index_name\": \"scratch_index\"}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON_Delete(json);
+    document_search_results_t* rows = document_store_search_by_time(
+        services_get_document_store(test_services), "scratch_index", 0, INT64_MAX, 10, NULL);
+    TEST_ASSERT_NULL(rows);
+
+    char args[256];
+    snprintf(args, sizeof(args), "{\"index_name\": \"%s\"}", conversation_tracker_index_name());
+    json = run_tool(execute_vector_db_delete_index_tool_call, args, &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+    rows = document_store_search_by_time(services_get_document_store(test_services),
+                                         conversation_tracker_index_name(), 0, INT64_MAX, 10, NULL);
+    TEST_ASSERT_NOT_NULL(rows);
+    TEST_ASSERT_EQUAL_UINT(1, rows->results.count);
+    document_store_free_results(rows);
+
+    conversation_tracker_set_services(NULL);
+}
+
+void test_search_by_time_and_search_text_filter_by_session(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-a", "deploy failed with EAGAIN", "retry the deploy");
+    write_conversation("sess-b", "deploy failed with EAGAIN again", "check the logs");
+    conversation_tracker_set_session_id(NULL);
+    const char* index_name = conversation_tracker_index_name();
+
+    char args[512];
+    snprintf(args, sizeof(args), "{\"index_name\": \"%s\", \"session_id\": \"sess-a\"}", index_name);
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_search_by_time_tool_call, args, &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON* results = cJSON_GetObjectItem(json, "results");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(results));
+    cJSON* item = NULL;
+    cJSON_ArrayForEach(item, results) {
+        TEST_ASSERT_EQUAL_STRING("sess-a", cJSON_GetStringValue(cJSON_GetObjectItem(item, "session_id")));
+    }
+    cJSON_Delete(json);
+
+    const char* modes[] = {"hybrid", "fts", "vector"};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        snprintf(args, sizeof(args),
+                 "{\"index_name\": \"%s\", \"query\": \"EAGAIN\", \"session_id\": \"sess-b\", \"mode\": \"%s\"}",
+                 index_name, modes[i]);
+        json = run_tool(execute_vector_db_search_text_tool_call, args, &success);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, success, modes[i]);
+        results = cJSON_GetObjectItem(json, "results");
+        TEST_ASSERT_TRUE_MESSAGE(cJSON_GetArraySize(results) > 0, modes[i]);
+        cJSON_ArrayForEach(item, results) {
+            TEST_ASSERT_EQUAL_STRING_MESSAGE("sess-b",
+                cJSON_GetStringValue(cJSON_GetObjectItem(item, "session_id")), modes[i]);
+        }
+        cJSON_Delete(json);
+    }
+
+    conversation_tracker_set_services(NULL);
+}
+
+void test_get_documents_preserves_id_order_and_reports_missing(void) {
+    add_text("ordered", "first row");
+    add_text("ordered", "second row");
+    add_text("ordered", "third row");
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_get_documents_tool_call,
+        "{\"index_name\": \"ordered\", \"ids\": [2, 999, 0]}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+
+    cJSON* docs = cJSON_GetObjectItem(json, "documents");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(docs));
+    TEST_ASSERT_EQUAL_INT(2, (int)number_of(cJSON_GetArrayItem(docs, 0), "id"));
+    TEST_ASSERT_EQUAL_STRING("third row",
+        cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(docs, 0), "content")));
+    TEST_ASSERT_EQUAL_INT(0, (int)number_of(cJSON_GetArrayItem(docs, 1), "id"));
+
+    cJSON* missing = cJSON_GetObjectItem(json, "missing");
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(missing));
+    TEST_ASSERT_EQUAL_INT(999, (int)cJSON_GetArrayItem(missing, 0)->valuedouble);
+    cJSON_Delete(json);
+
+    json = run_tool(execute_vector_db_get_documents_tool_call,
+        "{\"index_name\": \"ordered\", \"ids\": [\"x\"]}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+
+    json = run_tool(execute_vector_db_get_documents_tool_call, "{\"index_name\": \"ordered\"}", &success);
+    TEST_ASSERT_EQUAL_INT(0, success);
+    cJSON_Delete(json);
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -572,6 +989,17 @@ int main(void) {
     RUN_TEST(test_vector_db_error_handling);
     RUN_TEST(test_vector_db_add_text);
     RUN_TEST(test_vector_db_add_text_error_handling);
+    RUN_TEST(test_vector_db_search_text_modes);
+    RUN_TEST(test_vector_db_search_text_without_embeddings);
+    RUN_TEST(test_list_indices_reports_kind_counts_and_current_project);
+    RUN_TEST(test_list_sessions_defaults_to_project_conversations);
+    RUN_TEST(test_list_sessions_reports_size_and_current);
+    RUN_TEST(test_delete_index_removes_rows_and_spares_project_conversations);
+    RUN_TEST(test_delete_session_gates_current_session);
+    RUN_TEST(test_prune_sessions_previews_then_deletes_old_sessions);
+    RUN_TEST(test_memory_sessions_command_uses_the_same_gates);
+    RUN_TEST(test_search_by_time_and_search_text_filter_by_session);
+    RUN_TEST(test_get_documents_preserves_id_order_and_reports_missing);
     
     return UNITY_END();
 }

@@ -22,6 +22,7 @@ PYTHON_URL = f"https://github.com/python/cpython/archive/refs/tags/v{PYTHON_VERS
 
 # Dependency versions - MUST match main Makefile
 ZLIB_VERSION = "1.3.1"
+SQLITE_VERSION = "3450000"
 
 # Build directories - local to python/
 LOCAL_BUILD_DIR = Path("build").absolute()
@@ -35,6 +36,7 @@ RALPH_BUILD_DIR = RALPH_ROOT / "build"  # Main project build dir for outputs
 # Shared dependency paths - same as main Makefile
 ZLIB_DIR = DEPS_DIR / f"zlib-{ZLIB_VERSION}"
 ZLIB_LIB = ZLIB_DIR / "libz.a"
+SQLITE_DIR = DEPS_DIR / f"sqlite-autoconf-{SQLITE_VERSION}"
 
 # Colors for output
 COLOR_RED = "\033[91m"
@@ -158,8 +160,8 @@ def build_python(src_dir):
     print_status("Configuring Python...", COLOR_YELLOW)
 
     # Build include and library paths from shared deps
-    include_paths = [f"-I{install_dir}/include", f"-I{ZLIB_DIR}"]
-    lib_paths = [f"-L{install_dir}/lib", f"-L{ZLIB_DIR}"]
+    include_paths = [f"-I{install_dir}/include", f"-I{ZLIB_DIR}", f"-I{SQLITE_DIR}"]
+    lib_paths = [f"-L{install_dir}/lib", f"-L{ZLIB_DIR}", f"-L{SQLITE_DIR}/.libs"]
 
     cflags = "-O2 " + " ".join(include_paths)
     ldflags = " ".join(lib_paths)

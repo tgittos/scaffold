@@ -62,7 +62,7 @@ PYTHON_INCLUDE := $(BUILDDIR)/python-include
 LIBS_MBEDTLS := $(CURL_LIB) $(MBEDTLS_LIB1) $(MBEDTLS_LIB2) $(MBEDTLS_LIB3)
 ALL_LIBS := $(LIBS_MBEDTLS) $(PDFIO_LIB) $(ZLIB_LIB) $(CJSON_LIB) $(HISTORY_LIB) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(PYTHON_LIB)
 # HISTORY_LIB is the UI input history, which every libagent test links.
-LIBS_STANDARD := $(HISTORY_LIB) $(LIBS_MBEDTLS) $(PDFIO_LIB) $(CJSON_LIB) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(PYTHON_LIB) $(ZLIB_LIB) -lm -lpthread
+LIBS_STANDARD := $(HISTORY_LIB) $(LIBS_MBEDTLS) $(PDFIO_LIB) $(CJSON_LIB) $(OSSP_UUID_LIB) $(PYTHON_LIB) $(SQLITE_LIB) $(ZLIB_LIB) -lm -lpthread
 
 # Dependencies required for include paths to exist (order-only prerequisites)
 # These ensure deps are downloaded/built before compilation, without triggering
@@ -88,8 +88,8 @@ LDFLAGS := -L$(CURL_DIR)/lib/.libs -L$(MBEDTLS_DIR)/library -L$(PDFIO_DIR) \
     -L$(ZLIB_DIR) -L$(CJSON_DIR)
 
 LIBS := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto $(PDFIO_LIB) $(ZLIB_LIB) \
-    $(CJSON_LIB) $(HISTORY_LIB) $(SQLITE_LIB) \
-    $(OSSP_UUID_LIB) $(PYTHON_LIB) -lm
+    $(CJSON_LIB) $(HISTORY_LIB) \
+    $(OSSP_UUID_LIB) $(PYTHON_LIB) $(SQLITE_LIB) -lm
 
 # CA Certificate
 CACERT_PEM := $(BUILDDIR)/cacert.pem

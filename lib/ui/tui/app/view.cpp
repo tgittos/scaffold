@@ -117,30 +117,38 @@ Element tool_row(const ToolRowProps& p, Hooks& h) {
     auto [tick, set_tick] = h.use_state_fn(0);
     h.use_interval(1000, [set_tick = set_tick] { set_tick([](const int& t) { return t + 1; }); });
     const int64_t secs = std::max<int64_t>(0, (h.now() - p.tool.started_ms) / 1000);
-    std::vector<Element> spans;
-    if (!p.tool.args.empty()) spans.push_back(Text({.dim = true}, "(" + p.tool.args + ") "));
-    spans.push_back(Text({}, std::to_string(secs) + "s"));
-    if (!p.tool.progress.empty()) spans.push_back(Text({.dim = true}, " " + truncate(p.tool.progress, 60)));
-    return Box({}, {Spinner({.label = p.tool.name}, p.tool.id),
-                    Box({.padding_left = 1}, {Text({.wrap = TextWrap::TruncateEnd}, std::move(spans))})});
+    /* Only the args and progress shrink, so a narrow row never wraps the name or the timer. */
+    std::vector<Element> row;
+    row.push_back(Box({.shrink = 0}, {Spinner({.label = p.tool.name}, p.tool.id)}));
+    if (!p.tool.args.empty())
+        row.push_back(Box({.padding_left = 1},
+                          {Text({.dim = true, .wrap = TextWrap::TruncateEnd}, "(" + p.tool.args + ")")}));
+    row.push_back(Box({.shrink = 0, .padding_left = 1}, {Text({}, std::to_string(secs) + "s")}));
+    if (!p.tool.progress.empty())
+        row.push_back(Box({.padding_left = 1},
+                          {Text({.dim = true, .wrap = TextWrap::TruncateEnd}, truncate(p.tool.progress, 60))}));
+    return Box({}, std::move(row));
 }
 
-Element footer(const AppState& s) {
+Element activity_row(const AppState& s) {
     const std::string left = footer_left(s.status, s.busy);
+    if (left.empty()) return nullptr;
+    return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left);
+}
+
+Element status_row(const AppState& s) {
     const std::string right = footer_right(s.status);
-    if (left.empty() && right.empty()) return nullptr;
+    if (right.empty()) return nullptr;
     std::string color = "dim";
     if (s.status.context_window > 0 && s.status.prompt_tokens > 0) {
         const double pct = s.status.prompt_tokens * 100.0 / s.status.context_window;
         if (pct > 90.0) color = "error";
         else if (pct > 70.0) color = "warning";
     }
-    /* The right side shrinks first, so the row never wraps. */
     return Box({.width = Dim::pct(100)},
-               {Box({.shrink = 0}, {Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left)}), Spacer(),
-                Box({.shrink = 1, .min_width = Dim::cells(0)},
-                    {Text({.color = color, .wrap = TextWrap::TruncateStart}, right)})},
-               "footer");
+               {Spacer(), Box({.shrink = 1, .min_width = Dim::cells(0)},
+                              {Text({.color = color, .wrap = TextWrap::TruncateStart}, right)})},
+               "status");
 }
 
 }  // namespace
@@ -212,6 +220,11 @@ Element App(const AppProps& p, Hooks& h) {
     }, "transcript"));
 
     const Unit* last = units->empty() ? nullptr : &units->back();
+    /* The first live row sits one gap below the transcript, as it will once committed. */
+    const size_t transcript_rows = rows.size();
+    auto live_margin = [&](ItemKind kind) {
+        return rows.size() == transcript_rows && last ? gap(s.transcript[last->item].kind, kind) : 0;
+    };
     for (const MarkdownStream* m : {&s.thinking, &s.answer}) {
         const std::optional<MdBlock> tail = m->tail();
         if (!tail) continue;
@@ -224,12 +237,18 @@ Element App(const AppProps& p, Hooks& h) {
         }
         rows.push_back(with_margin(render_block(*tail, nullptr, token_of(kind)), margin));
     }
-    for (const ToolActivity& t : s.tools) rows.push_back(create(tool_row, ToolRowProps{t}, t.id));
-    for (const std::string& q : s.queued) rows.push_back(Text({.dim = true}, "(queued) " + q));
-    rows.push_back(footer(s));
+    for (const ToolActivity& t : s.tools)
+        rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
+    for (const std::string& q : s.queued)
+        rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
+    /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
+    Element activity = activity_row(s);
+    const bool above = last || rows.size() > transcript_rows;
+    const int input_margin = activity || above ? 1 : 0;
+    rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
-        rows.push_back(Text({.bold = true}, s.choice->title));
+        rows.push_back(with_margin(Text({.bold = true}, s.choice->title), input_margin));
         rows.push_back(SelectList({.items = s.choice->items,
                                    .initial = s.choice->initial,
                                    .focus_id = "choice",
@@ -239,8 +258,10 @@ Element App(const AppProps& p, Hooks& h) {
                                    .on_cancel = p.on_choose_cancel},
                                   "choice"));
     } else {
-        rows.push_back(TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof}, "prompt"));
+        rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
+                           {TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof})}, "prompt"));
     }
+    rows.push_back(status_row(s));
     return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));
 }
 

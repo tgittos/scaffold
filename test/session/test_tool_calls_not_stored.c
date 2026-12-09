@@ -1,11 +1,11 @@
 #include "../unity/unity.h"
 #include "session/conversation_tracker.h"
 #include "db/document_store.h"
+#include "db/sqlite_dal.h"
 #include "db/vector_db_service.h"
 #include "services/services.h"
 
 extern void hnswlib_clear_all(void);
-extern void document_store_clear_index(document_store_t* store, const char* index_name);
 #include "llm/embeddings_service.h"
 #include <stdio.h>
 #include <string.h>
@@ -52,15 +52,19 @@ void setUp(void) {
         g_test_services->vector_db = vector_db_service_create();
         g_test_services->embeddings = embeddings_service_create();
         document_store_set_services(g_test_services);
-        g_test_services->document_store = document_store_create(NULL);
+        sqlite_dal_config_t dal_cfg = SQLITE_DAL_CONFIG_DEFAULT;
+        dal_cfg.default_name = "scaffold.db";
+        sqlite_dal_t* dal = sqlite_dal_create(&dal_cfg);
+        g_test_services->document_store = document_store_create(dal);
+        sqlite_dal_destroy(dal);
     }
     conversation_tracker_set_services(g_test_services);
 
-    document_store_clear_index(services_get_document_store(g_test_services), conversation_tracker_index_name());
+    document_store_delete_index(services_get_document_store(g_test_services), conversation_tracker_index_name());
 }
 
 void tearDown(void) {
-    document_store_clear_index(services_get_document_store(g_test_services), conversation_tracker_index_name());
+    document_store_delete_index(services_get_document_store(g_test_services), conversation_tracker_index_name());
 
     conversation_tracker_set_services(NULL);
     document_store_set_services(NULL);

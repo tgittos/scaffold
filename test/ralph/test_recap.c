@@ -340,9 +340,76 @@ void test_recap_omits_session_system_prompt(void) {
     free(body);
 }
 
+/* The request body of a recap run with the given response budget settings. */
+static char* recap_request_body(int max_tokens, int context_window) {
+    app_home_init(NULL);
+    llm_client_init();
+    char* body = NULL;
+    MockAPIResponse responses[1];
+    memset(responses, 0, sizeof(responses));
+    responses[0].endpoint = "/v1/chat/completions";
+    responses[0].method = "POST";
+    responses[0].response_body = "{}";
+    responses[0].response_code = 200;
+    responses[0].callback = capture_request;
+    responses[0].callback_data = &body;
+
+    MockAPIServer server;
+    memset(&server, 0, sizeof(server));
+    server.port = MOCK_SERVER_DEFAULT_PORT;
+    server.responses = responses;
+    server.response_count = 1;
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
+
+    AgentSession session;
+    init_bare_session(&session);
+    append_conversation_message(&session.session_data.conversation, "user", "Hello");
+    session.session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
+    session.session_data.config.api_key = strdup("test-key");
+    session.session_data.config.model = strdup("gpt-4o");
+    session.session_data.config.max_tokens_param = "max_tokens";
+    session.session_data.config.max_tokens = max_tokens;
+    session.session_data.config.context_window = context_window;
+
+    int devnull = open("/dev/null", O_WRONLY);
+    int saved_out = dup(STDOUT_FILENO);
+    dup2(devnull, STDOUT_FILENO);
+    close(devnull);
+    session_generate_recap(&session, 5);
+    fflush(stdout);
+    dup2(saved_out, STDOUT_FILENO);
+    close(saved_out);
+
+    mock_api_server_stop(&server);
+    cleanup_bare_session(&session);
+    llm_client_cleanup();
+    app_home_cleanup();
+    TEST_ASSERT_NOT_NULL(body);
+    return body;
+}
+
+static int body_max_tokens(const char* body) {
+    const char* field = strstr(body, "\"max_tokens\":");
+    TEST_ASSERT_NOT_NULL_MESSAGE(field, body);
+    return atoi(field + strlen("\"max_tokens\":"));
+}
+
+/* A recap gets the same response budget as a turn: the configured one, else what the window leaves. */
+void test_recap_uses_the_turn_response_budget(void) {
+    char* body = recap_request_body(4321, 128000);
+    TEST_ASSERT_EQUAL_INT(4321, body_max_tokens(body));
+    free(body);
+
+    body = recap_request_body(-1, 128000);
+    TEST_ASSERT_TRUE_MESSAGE(body_max_tokens(body) > 4096, body);
+    free(body);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_recap_omits_session_system_prompt);
+    RUN_TEST(test_recap_uses_the_turn_response_budget);
 
     RUN_TEST(test_recap_null_session);
     RUN_TEST(test_recap_empty_conversation);

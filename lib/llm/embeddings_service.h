@@ -40,7 +40,7 @@ vector_t* embeddings_service_text_to_vector(embeddings_service_t* service, const
 size_t embeddings_service_get_dimension(embeddings_service_t* service);
 void embeddings_service_free_vector(vector_t* vector);
 
-/* Re-reads env vars and re-probes the model. Always returns 0 (except
+/* Re-reads env vars and re-probes the model on next use. Always returns 0 (except
  * for a NULL service): a failed probe disables the embedding feature
  * instead of failing, so check is_configured()/get_dimension() after. */
 int embeddings_service_reinitialize(embeddings_service_t* service);

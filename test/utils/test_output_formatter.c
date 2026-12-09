@@ -577,7 +577,7 @@ void test_summary_fits_terminal_120(void) {
     /* 100-char command: at 120 cols the budget is well above 100, so no truncation. */
     static const char *long_cmd =
         "{\"command\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}";
-    /* strlen of command value = 102 chars, budget = 120 - 5 - 4 - 4 = 107 */
+    /* strlen of command value = 102 chars, budget = 120 - 5 - 4 - 6 = 105 */
     char *summary = extract_arg_summary("shell", long_cmd);
     TEST_ASSERT_NOT_NULL_MESSAGE(summary, "extract_arg_summary must return non-NULL for a valid command");
     /* The returned summary must be the full command without truncation (no "..."). */
@@ -586,6 +586,29 @@ void test_summary_fits_terminal_120(void) {
     free(summary);
 
     terminal_set_columns_for_test(-1);
+}
+
+void test_summary_keeps_multiline_command_on_one_line(void) {
+    terminal_set_columns_for_test(120);
+    char *summary = extract_arg_summary("shell", "{\"command\": \"python3 -c \\\"\\nimport sqlite3\\n\\tdb = 1\\\"\"}");
+    TEST_ASSERT_NOT_NULL(summary);
+    TEST_ASSERT_EQUAL_STRING("python3 -c \" import sqlite3 db = 1\"", summary);
+    free(summary);
+    terminal_set_columns_for_test(-1);
+}
+
+static void assert_summary(const char *tool, const char *args, const char *expected);
+
+void test_summary_names_what_each_tool_acts_on(void) {
+    assert_summary("python", "{\"code\": \"import os\\nprint(os.getcwd())\"}", "import os print(os.getcwd())");
+    assert_summary("apply_patch",
+        "{\"patch\": \"*** Begin Patch\\n*** Update File: a.c\\n@@\\n-x\\n+y\\n*** Add File: b.h\\n+z\\n*** End Patch\"}",
+        "a.c, b.h");
+    assert_summary("pip", "{\"action\": \"install\", \"package\": \"requests\"}", "install requests");
+    assert_summary("goap", "{\"operation\": \"dispatch_action\", \"action_id\": \"a7\"}", "dispatch_action a7");
+    assert_summary("messaging", "{\"operation\": \"send_message\", \"recipient_id\": \"w2\", \"content\": \"hi\"}", "send_message w2");
+    assert_summary("orchestrator", "{\"operation\": \"list_goals\"}", "list_goals");
+    assert_summary("subagent_status", "{\"subagent_id\": \"sa-3\", \"wait\": true}", "sa-3");
 }
 
 void test_summary_truncates_40(void) {
@@ -610,6 +633,34 @@ void test_summary_truncates_40(void) {
     free(summary);
 
     terminal_set_columns_for_test(-1);
+}
+
+static void assert_summary(const char *tool, const char *args, const char *expected) {
+    terminal_set_columns_for_test(120);
+    char *summary = extract_arg_summary(tool, args);
+    TEST_ASSERT_NOT_NULL(summary);
+    TEST_ASSERT_EQUAL_STRING(expected, summary);
+    free(summary);
+    terminal_set_columns_for_test(-1);
+}
+
+void test_summary_vector_db(void) {
+    assert_summary("vector_db", "{\"operation\": \"list_indices\"}", "list_indices");
+    assert_summary("vector_db", "{\"operation\": \"delete_index\", \"index_name\": \"scratch\"}",
+                   "delete_index scratch");
+    assert_summary("vector_db",
+                   "{\"operation\": \"search_text\", \"index_name\": \"memory_x\", \"query\": \"inkling\"}",
+                   "search_text memory_x \"inkling\"");
+    assert_summary("vector_db",
+                   "{\"operation\": \"get_documents\", \"index_name\": \"conv\", \"ids\": [3, 7]}",
+                   "get_documents conv [3,7]");
+    assert_summary("vector_db",
+                   "{\"operation\": \"search_by_time\", \"index_name\": \"conv\", \"session_id\": \"legacy\"}",
+                   "search_by_time conv session legacy");
+}
+
+void test_summary_forget_memory(void) {
+    assert_summary("forget_memory", "{\"memory_id\": 42}", "#42");
 }
 
 void test_task_tool_display(void) {
@@ -728,7 +779,11 @@ int main(void) {
 
     // Width-aware display tests
     RUN_TEST(test_summary_fits_terminal_120);
+    RUN_TEST(test_summary_keeps_multiline_command_on_one_line);
+    RUN_TEST(test_summary_names_what_each_tool_acts_on);
     RUN_TEST(test_summary_truncates_40);
+    RUN_TEST(test_summary_vector_db);
+    RUN_TEST(test_summary_forget_memory);
 
     return UNITY_END();
 }
