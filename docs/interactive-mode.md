@@ -176,9 +176,11 @@ Switched to debug mode
 | `debug` | Reproduces problems first, forms and tests hypotheses, checks error messages, fixes root causes |
 | `review` | Checks for memory leaks, null derefs, buffer overflows, error handling gaps, thread safety, logic errors |
 
-### `/mcp` -- MCP server status
+### `/mcp` -- MCP servers
 
-List each configured MCP server with its status (connecting, connected with tool count, needs authorization, failed, skipped), the reason when there is one, the config file it came from, and the path of its stderr log (stdio servers).
+Opens a panel in place of the prompt listing each configured MCP server with its status (connecting, connected with tool count, needs sign-in, failed, skipped), the reason when there is one and the config file it came from. Up/Down and Enter pick a server, which offers Sign in (browser OAuth flow), Sign out (delete stored tokens and disconnect) and Reconnect; Esc closes. While a sign-in is pending the panel shows the authorization URL and a Cancel entry. See [MCP Servers](mcp.md#signing-in).
+
+Where the terminal UI is not available, `/mcp` prints the plain listing below, including the path of each stdio server's stderr log.
 
 ```
 > /mcp

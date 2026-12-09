@@ -46,7 +46,7 @@ static int open_mode_choice(AgentSession *session) {
     for (int i = 0; i < PROMPT_MODE_COUNT; i++) {
         snprintf(labels[i], sizeof(labels[i]), "%-10s %s%s", prompt_mode_name((PromptMode)i),
                  prompt_mode_description((PromptMode)i), session->current_mode == (PromptMode)i ? " (active)" : "");
-        choices[i] = (UiChoice){labels[i], prompt_mode_name((PromptMode)i)};
+        choices[i] = (UiChoice){labels[i], prompt_mode_name((PromptMode)i), NULL};
     }
     return ui_choose("Mode", choices, PROMPT_MODE_COUNT, prompt_mode_name(session->current_mode), choose_mode, session);
 }

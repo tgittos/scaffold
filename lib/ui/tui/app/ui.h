@@ -71,6 +71,7 @@ void ui_table(const char *const *headers, int ncols, const char *const *cells, i
 typedef struct {
     const char *label;
     const char *value;
+    const char *hint; /* dim text after the label; NULL for none */
 } UiChoice;
 
 /* Shows `choices` under `title` in place of the prompt, the one whose value
@@ -80,6 +81,13 @@ typedef struct {
  * caller prints its options instead. */
 int ui_choose(const char *title, const UiChoice *choices, int count, const char *initial,
               void (*on_choose)(const char *value, void *ctx), void *ctx);
+
+/* ui_choose with a `on_cancel(ctx)` that runs, on the UI thread, when the list is dismissed
+ * with Esc or Ctrl-C. Calling it (or ui_choose) while a list is open replaces that list
+ * without running its callbacks, and `title` may hold several lines. */
+int ui_choose_ex(const char *title, const UiChoice *choices, int count, const char *initial,
+                 void (*on_choose)(const char *value, void *ctx), void (*on_cancel)(void *ctx),
+                 void *ctx);
 
 /* The terminal sink's event loop, for the REPL's select(): add ui_input_fd()
  * (-1 unless input is a terminal) and ui_wake_fd() to the read set, wait at
