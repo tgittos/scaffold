@@ -45,6 +45,19 @@ int tool_batch_execute(ToolBatchContext* ctx,
                        int* executed_count);
 
 /**
+ * Execute one tool call through the pre/post tool hooks and MCP, plugin or
+ * registry dispatch. No result cap, display or dedup. Re-entrant: a tool may
+ * dispatch further calls while it runs.
+ */
+void tool_batch_dispatch(AgentSession* session, ToolCall* call, ToolResult* result);
+
+/**
+ * The session whose tool call is executing on this thread, or NULL outside
+ * tool_batch_dispatch().
+ */
+AgentSession* tool_batch_current_session(void);
+
+/**
  * Cap result->result at max_bytes of content, keeping the head and tail
  * around a "[... N bytes omitted; full output: <path> ...]" marker. The full
  * text is written to <path>, $TMPDIR/scaffold-tool-output/<pid>/<call id>.txt
