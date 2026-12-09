@@ -34,89 +34,7 @@ static void supervisor_signal_handler(int sig) {
     g_supervisor_running = 0;
 }
 
-/**
- * Build initial message for the PLAN phase.
- * Instructs LLM to research, decompose into actions, and save a plan document.
- * Lists any existing actions so the model can extend rather than duplicate.
- * Caller owns the returned string.
- */
-static char *build_planner_message(AgentSession *session, const char *goal_id) {
-    goal_store_t *gs = services_get_goal_store(session->services);
-    action_store_t *as = services_get_action_store(session->services);
-    if (gs == NULL) return NULL;
-
-    Goal *goal = goal_store_get(gs, goal_id);
-    if (goal == NULL) return NULL;
-
-    /* Collect any existing actions so the planner can extend them without
-     * creating duplicates. */
-    size_t existing_count = 0;
-    Action **existing = NULL;
-    if (as != NULL)
-        existing = action_store_list_by_goal(as, goal_id, &existing_count);
-
-    /* Build the existing-actions section (empty string when none). */
-    size_t existing_section_len = 0;
-    char *existing_section = NULL;
-    if (existing_count > 0) {
-        size_t sec_size = 128 + existing_count * 256;
-        existing_section = malloc(sec_size);
-        if (existing_section != NULL) {
-            int w = snprintf(existing_section, sec_size,
-                "\nExisting actions (%zu already created — do NOT recreate these):\n",
-                existing_count);
-            for (size_t i = 0; i < existing_count && w < (int)sec_size - 2; i++) {
-                int n = snprintf(existing_section + w, sec_size - (size_t)w,
-                    "- %s\n",
-                    existing[i]->description ? existing[i]->description : "(no description)");
-                if (n > 0) w += n;
-            }
-            existing_section_len = (size_t)w;
-        }
-    }
-    if (existing != NULL) action_free_list(existing, existing_count);
-
-    size_t buf_size = 2048 + strlen(goal->name) + strlen(goal_id)
-        + (goal->description ? strlen(goal->description) : 0)
-        + (goal->goal_state ? strlen(goal->goal_state) : 0)
-        + existing_section_len;
-    char *msg = malloc(buf_size);
-    if (msg == NULL) {
-        goal_free(goal);
-        free(existing_section);
-        return NULL;
-    }
-
-    int written = snprintf(msg, buf_size,
-        "You are the PLANNER for goal \"%s\" (ID: %s).\n\n"
-        "Description: %s\n\n"
-        "Goal state (acceptance criteria):\n%s\n\n"
-        "Your job is to research and plan how to achieve this goal, then:\n"
-        "1. Decompose it into actions using goap(operation=\"create_actions\")\n"
-        "2. Save your research findings and execution strategy using goap(operation=\"save_plan_document\")\n\n"
-        "Do NOT dispatch actions or update world state. Focus only on planning.\n"
-        "When you have created actions and saved a plan document, your work is done.",
-        goal->name, goal_id,
-        goal->description ? goal->description : "(none)",
-        goal->goal_state ? goal->goal_state : "{}");
-
-    if (existing_section != NULL && written > 0 && (size_t)written < buf_size) {
-        strncat(msg, existing_section, buf_size - (size_t)written - 1);
-        free(existing_section);
-    } else {
-        free(existing_section);
-    }
-
-    goal_free(goal);
-    return msg;
-}
-
-/**
- * Build initial message for the EXECUTE phase.
- * Includes plan_document context and instructs LLM to dispatch/verify/update.
- * Caller owns the returned string.
- */
-static char *build_executor_message(AgentSession *session, const char *goal_id) {
+char *build_supervisor_message(AgentSession *session, const char *goal_id) {
     goal_store_t *gs = services_get_goal_store(session->services);
     action_store_t *as = services_get_action_store(session->services);
     if (gs == NULL || as == NULL) return NULL;
@@ -150,7 +68,7 @@ static char *build_executor_message(AgentSession *session, const char *goal_id) 
     if (msg == NULL) goto cleanup;
 
     int written = snprintf(msg, buf_size,
-        "You are the EXECUTOR for goal \"%s\" (ID: %s).\n\n"
+        "You are the supervisor for goal \"%s\" (ID: %s).\n\n"
         "Description: %s\n\n",
         goal->name, goal_id,
         goal->description ? goal->description : "(none)");
@@ -158,7 +76,7 @@ static char *build_executor_message(AgentSession *session, const char *goal_id) 
 
     if (goal->plan_document) {
         int n = snprintf(msg + written, buf_size - written,
-            "Plan document (from planning phase):\n%s\n\n",
+            "Plan document:\n%s\n\n",
             goal->plan_document);
         if (n > 0) written += n;
     }
@@ -177,14 +95,13 @@ static char *build_executor_message(AgentSession *session, const char *goal_id) 
         "Current world state:\n%s\n\n"
         "Progress: %d/%d assertions satisfied.\n"
         "Actions: %d pending, %d running, %d completed, %d failed (total: %zu).\n\n"
-        "Use the goap tool to progress this goal to completion:\n"
-        "1. Check for ready actions with goap(operation=\"list_actions\", status=\"pending\")\n"
-        "2. Decompose ready compound actions into children with goap(operation=\"create_actions\")\n"
-        "3. Dispatch ready primitive actions to workers with goap(operation=\"dispatch_action\")\n"
-        "4. When workers complete, verify their effects with goap(operation=\"get_action_results\")\n"
-        "5. Update world state with goap(operation=\"update_world_state\") for verified effects\n"
-        "6. Check goal completion with goap(operation=\"check_complete\")\n\n"
-        "Begin by examining the current state and taking the next appropriate action.",
+        "The goal is done when every acceptance-criteria assertion holds in the world state. "
+        "The goap tool lets you create and decompose actions, dispatch primitive actions to "
+        "worker agents, read their results, update world state and check completion. Workers "
+        "start with no context beyond the action and earlier action results, so make each "
+        "action self-contained. Update world state only for effects you have confirmed. If the "
+        "goal needs research first, save what you learn with save_plan_document: a respawned "
+        "supervisor reads it when your context fills.",
         goal->goal_state ? goal->goal_state : "{}",
         goal->world_state ? goal->world_state : "{}",
         progress.satisfied, progress.total,
@@ -199,29 +116,6 @@ cleanup:
     action_free_list(actions, action_count);
     goal_free(goal);
     return msg;
-}
-
-/**
- * Check if the plan phase is complete: goal has a non-null plan_document
- * AND at least one action exists in the action store.
- */
-static bool plan_is_complete(AgentSession *session, const char *goal_id) {
-    goal_store_t *gs = services_get_goal_store(session->services);
-    action_store_t *as = services_get_action_store(session->services);
-    if (gs == NULL || as == NULL) return false;
-
-    Goal *goal = goal_store_get(gs, goal_id);
-    if (goal == NULL) return false;
-
-    bool has_plan = (goal->plan_document != NULL && goal->plan_document[0] != '\0');
-    goal_free(goal);
-    if (!has_plan) return false;
-
-    size_t action_count = 0;
-    Action **actions = action_store_list_by_goal(as, goal_id, &action_count);
-    if (actions != NULL) action_free_list(actions, action_count);
-
-    return action_count > 0;
 }
 
 /**
@@ -288,20 +182,13 @@ static void supervisor_heartbeat(AgentSession *session, const char *goal_id) {
 }
 
 /**
- * Is there work in flight for this goal?
- *
- * Execute phase: at least one action is RUNNING, so a worker will report back.
- * Plan phase: no worker ever runs, so "work" means the planner produced actions
- * for the execute phase to pick up.
+ * Is there work in flight for this goal? True when at least one action is
+ * RUNNING, so a worker will report back.
  */
-static bool work_in_flight(AgentSession *session, const char *goal_id,
-                            SupervisorPhase phase) {
+static bool work_in_flight(AgentSession *session, const char *goal_id) {
     action_store_t *as = services_get_action_store(session->services);
     if (as == NULL) return false;
 
-    if (phase == SUPERVISOR_PHASE_PLAN) {
-        return action_store_has_actions(as, goal_id);
-    }
     return action_store_count_by_status(as, goal_id, ACTION_STATUS_RUNNING) > 0;
 }
 
@@ -436,33 +323,24 @@ int supervisor_recover_orphaned_actions(Services *services, const char *goal_id)
 }
 
 /**
- * Handle context-full exit for any phase.
- * Saves a summary and returns SUPERVISOR_EXIT_CONTEXT.
+ * Handle context-full exit: save a summary and return SUPERVISOR_EXIT_CONTEXT.
  */
-static int handle_context_full_exit(AgentSession *session, const char *goal_id,
-                                     SupervisorPhase phase) {
-    const char *phase_name = (phase == SUPERVISOR_PHASE_PLAN) ? "planning" : "execution";
-    LOG_WARN("Supervisor: context full during %s", phase_name);
+static int handle_context_full_exit(AgentSession *session, const char *goal_id) {
+    LOG_WARN("Supervisor: context full for goal %s", goal_id);
     goal_store_t *gs = services_get_goal_store(session->services);
     if (gs != NULL) {
-        char summary[128];
-        snprintf(summary, sizeof(summary),
-                 "Context full during %s, respawn needed", phase_name);
-        goal_store_update_summary(gs, goal_id, summary);
+        goal_store_update_summary(gs, goal_id, "Context full, respawn needed");
     }
     return SUPERVISOR_EXIT_CONTEXT;
 }
 
 /**
- * Re-prompt the model for the current phase with the latest world state.
+ * Re-prompt the model with the latest world state.
  * Returns 0 on success, SUPERVISOR_EXIT_CONTEXT when the context filled up,
  * SUPERVISOR_EXIT_ERROR otherwise.
  */
-static int reprompt_with_world_state(AgentSession *session, const char *goal_id,
-                                      SupervisorPhase phase) {
-    char *msg = (phase == SUPERVISOR_PHASE_PLAN)
-        ? build_planner_message(session, goal_id)
-        : build_executor_message(session, goal_id);
+static int reprompt_with_world_state(AgentSession *session, const char *goal_id) {
+    char *msg = build_supervisor_message(session, goal_id);
     if (msg == NULL) return SUPERVISOR_EXIT_ERROR;
 
     LOG_INFO("Supervisor: no workers running for goal %s, re-prompting with "
@@ -475,57 +353,40 @@ static int reprompt_with_world_state(AgentSession *session, const char *goal_id,
 }
 
 /**
- * Phase-aware completion check.
- * Plan phase: plan_is_complete → set goal ACTIVE, return SUPERVISOR_EXIT_COMPLETE
- *   (caller continues into execute in the same process).
- * Execute phase: goal_is_complete → mark COMPLETED, return SUPERVISOR_EXIT_COMPLETE.
- * Returns SUPERVISOR_EXIT_COMPLETE when done, -1 to continue.
+ * Check whether the goal is complete; mark it COMPLETED and return
+ * SUPERVISOR_EXIT_COMPLETE if so. Returns -1 when not complete yet.
  */
-static int check_phase_completion(AgentSession *session, const char *goal_id,
-                                   SupervisorPhase phase) {
-    goal_store_t *gs = services_get_goal_store(session->services);
-
-    if (phase == SUPERVISOR_PHASE_PLAN) {
-        if (plan_is_complete(session, goal_id)) {
-            LOG_INFO("Supervisor: plan complete for goal %s, activating", goal_id);
-            if (gs != NULL)
-                goal_store_update_status(gs, goal_id, GOAL_STATUS_ACTIVE);
-            return SUPERVISOR_EXIT_COMPLETE;
-        }
-    } else {
-        if (goal_is_complete(session, goal_id)) {
-            LOG_INFO("Supervisor: goal %s complete", goal_id);
-            if (gs != NULL)
-                goal_store_update_status(gs, goal_id, GOAL_STATUS_COMPLETED);
-            return SUPERVISOR_EXIT_COMPLETE;
-        }
+static int check_goal_completion(AgentSession *session, const char *goal_id) {
+    if (goal_is_complete(session, goal_id)) {
+        LOG_INFO("Supervisor: goal %s complete", goal_id);
+        goal_store_t *gs = services_get_goal_store(session->services);
+        if (gs != NULL)
+            goal_store_update_status(gs, goal_id, GOAL_STATUS_COMPLETED);
+        return SUPERVISOR_EXIT_COMPLETE;
     }
     return -1;  /* not complete yet */
 }
 
-SupervisorPhase supervisor_resolve_phase(Services *services, const char *goal_id,
-                                          SupervisorPhase requested) {
-    if (services == NULL || goal_id == NULL) return requested;
-    if (requested != SUPERVISOR_PHASE_PLAN) return requested;
-
+/**
+ * Promote a goal left in PLANNING status to ACTIVE. Called when the
+ * supervisor starts, so a goal created by (or resumed from) an older binary
+ * that still used a separate plan phase becomes ACTIVE regardless of
+ * whether it already has actions or a plan_document.
+ */
+static void supervisor_activate_goal(Services *services, const char *goal_id) {
     goal_store_t *gs = services_get_goal_store(services);
-    action_store_t *as = services_get_action_store(services);
-    if (gs == NULL || as == NULL) return requested;
+    if (gs == NULL || goal_id == NULL) return;
 
     Goal *goal = goal_store_get(gs, goal_id);
-    if (goal == NULL) return requested;
+    if (goal == NULL) return;
 
     bool is_planning = (goal->status == GOAL_STATUS_PLANNING);
     goal_free(goal);
 
-    if (is_planning && action_store_has_actions(as, goal_id)) {
-        LOG_INFO("Supervisor: PLANNING goal %s has existing actions, skipping plan phase",
-                 goal_id);
+    if (is_planning) {
+        LOG_INFO("Supervisor: activating PLANNING goal %s", goal_id);
         goal_store_update_status(gs, goal_id, GOAL_STATUS_ACTIVE);
-        return SUPERVISOR_PHASE_EXECUTE;
     }
-
-    return requested;
 }
 
 /**
@@ -661,13 +522,13 @@ void supervisor_mark_goal_failed(AgentSession *session, const char *goal_id,
     if (reason != NULL) goal_store_update_summary(gs, goal_id, reason);
 }
 
-int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase phase) {
+int supervisor_run(AgentSession *session, const char *goal_id) {
     if (session == NULL || goal_id == NULL) return SUPERVISOR_EXIT_ERROR;
 
-    /* If the caller passes PLAN but the goal already has actions (e.g. plan was
-     * done in a prior session and the supervisor is being restarted without
-     * --phase execute), skip straight to execute. */
-    phase = supervisor_resolve_phase(session->services, goal_id, phase);
+    /* A goal left in PLANNING (fresh, or by an older binary that used a
+     * separate plan phase, with or without actions/plan_document already
+     * present) becomes ACTIVE as soon as the supervisor starts. */
+    supervisor_activate_goal(session->services, goal_id);
 
     /* Progress events are published under the goal's name/project, fetched
      * once up front — both are immutable after goal creation. */
@@ -702,125 +563,134 @@ int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase p
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
 
-    /*
-     * Phase loop: run PLAN then, in the same process, continue as EXECUTE.
-     * When the plan phase completes, check_phase_completion sets the goal
-     * ACTIVE and returns SUPERVISOR_EXIT_COMPLETE.  Instead of returning to
-     * the OS we simply advance `phase` and loop — one decomposition, one
-     * supervisor process.
-     */
-    for (;;) {
-        LOG_INFO("Supervisor started for goal %s (phase=%s)", goal_id,
-                     phase == SUPERVISOR_PHASE_PLAN ? "plan" : "execute");
+    LOG_INFO("Supervisor started for goal %s", goal_id);
 
+    supervisor_publish_goal_event(session->services, progress_project, progress_goal_name,
+                                   "phase_started", "running");
+    supervisor_cleanup_progress(session->services);
+
+    supervisor_heartbeat(session, goal_id);
+
+    int orphans = supervisor_recover_orphaned_actions(session->services, goal_id);
+    if (orphans > 0) {
+        LOG_INFO("Supervisor: recovered %d orphaned actions", orphans);
+    }
+
+    char *initial_msg = build_supervisor_message(session, goal_id);
+    if (initial_msg == NULL) {
+        ui_printf(UI_ERR, "Supervisor: failed to build initial message for goal %s\n", goal_id);
+        supervisor_mark_goal_failed(session, goal_id,
+                                     "Supervisor failed to build the initial message");
+        return SUPERVISOR_EXIT_ERROR;
+    }
+
+    int rc = session_process_message(session, initial_msg);
+    free(initial_msg);
+
+    if (rc == SESSION_CONTEXT_FULL) {
+        return handle_context_full_exit(session, goal_id);
+    }
+
+    if (rc != 0) {
+        ui_printf(UI_ERR, "Supervisor: initial session_process_message failed (%d)\n", rc);
+        supervisor_mark_goal_failed(session, goal_id,
+                                     "Supervisor failed on the initial message");
+        return SUPERVISOR_EXIT_ERROR;
+    }
+
+    supervisor_publish_action_events(session->services, goal_id, progress_project, progress_goal_name,
+                                      progress_snapshot, &progress_snapshot_count);
+
+    int completion = check_goal_completion(session, goal_id);
+    if (completion == SUPERVISOR_EXIT_COMPLETE) {
         supervisor_publish_goal_event(session->services, progress_project, progress_goal_name,
-                                       "phase_started",
-                                       phase == SUPERVISOR_PHASE_PLAN ? "planning" : "executing");
-        supervisor_cleanup_progress(session->services);
+                                       "goal_completed", "all actions complete");
+        return SUPERVISOR_EXIT_COMPLETE;
+    }
+
+    int notify_fd = -1;
+    if (session->message_poller != NULL) {
+        notify_fd = message_poller_get_notify_fd(session->message_poller);
+    }
+
+    int consecutive_errors = 0;
+    /* Single failures may be transient notification issues; give up after 3 */
+    const int max_consecutive_errors = 3;
+    SupervisorIdle idle = { 0, 0 };
+
+    while (g_supervisor_running) {
+        rc = 0;  /* Reset per iteration to avoid stale context-full signals */
+        fd_set read_fds;
+        int max_fd = rebuild_fd_set(&read_fds, notify_fd);
+
+        struct timeval timeout;
+        timeout.tv_sec = SUPERVISOR_IDLE_TIMEOUT_SEC;
+        timeout.tv_usec = 0;
+
+        int ready = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);
 
         supervisor_heartbeat(session, goal_id);
+        supervisor_cleanup_progress(session->services);
 
-        /* Recover orphaned running actions at the start of execute phase. */
-        if (phase == SUPERVISOR_PHASE_EXECUTE) {
-            int orphans = supervisor_recover_orphaned_actions(session->services, goal_id);
-            if (orphans > 0) {
-                LOG_INFO("Supervisor: recovered %d orphaned actions", orphans);
-            }
+        if (ready < 0) {
+            if (!g_supervisor_running) break;
+            continue;
         }
 
-        char *initial_msg = (phase == SUPERVISOR_PHASE_PLAN)
-            ? build_planner_message(session, goal_id)
-            : build_executor_message(session, goal_id);
-
-        if (initial_msg == NULL) {
-            ui_printf(UI_ERR, "Supervisor: failed to build initial message for goal %s\n", goal_id);
-            supervisor_mark_goal_failed(session, goal_id,
-                                         "Supervisor failed to build the initial message");
-            return SUPERVISOR_EXIT_ERROR;
+        int changes = subagent_poll_all(&session->subagent_manager);
+        if (changes > 0) {
+            LOG_DEBUG("Supervisor: %d subagent state changes detected", changes);
         }
 
-        int rc = session_process_message(session, initial_msg);
-        free(initial_msg);
-
-        if (rc == SESSION_CONTEXT_FULL) {
-            return handle_context_full_exit(session, goal_id, phase);
+        if (notify_fd >= 0 && ready > 0 && FD_ISSET(notify_fd, &read_fds)) {
+            message_poller_clear_notification(session->message_poller);
+            rc = process_notifications(session);
         }
 
+        /* On timeout with subagent changes, check for notifications
+         * that arrived between the poller cycle and the select wake */
+        if (changes > 0 && !(notify_fd >= 0 && ready > 0 &&
+                             FD_ISSET(notify_fd, &read_fds))) {
+            rc = process_notifications(session);
+        }
+
+        if (rc == SUPERVISOR_EXIT_CONTEXT) {
+            return handle_context_full_exit(session, goal_id);
+        }
         if (rc != 0) {
-            ui_printf(UI_ERR, "Supervisor: initial session_process_message failed (%d)\n", rc);
+            consecutive_errors++;
+            if (consecutive_errors >= max_consecutive_errors) {
+                ui_printf(UI_ERR, "Supervisor: too many consecutive errors, exiting\n");
+                supervisor_mark_goal_failed(session, goal_id,
+                                             "Supervisor gave up: too many consecutive errors");
+                return SUPERVISOR_EXIT_ERROR;
+            }
+        } else {
+            consecutive_errors = 0;
+        }
+
+        /* Nothing running means nothing will report back: nudge the model
+         * with the current world state rather than spinning on an empty
+         * queue — but only after two idle timeouts, and only while the
+         * re-prompt budget lasts. */
+        SupervisorIdleAction idle_action = supervisor_idle_next(
+            &idle, ready == 0, work_in_flight(session, goal_id),
+            max_consecutive_errors);
+
+        if (idle_action == SUPERVISOR_IDLE_GIVE_UP) {
+            ui_printf(UI_ERR, "Supervisor: no progress after %d re-prompts for goal %s, "
+                            "exiting\n", max_consecutive_errors, goal_id);
             supervisor_mark_goal_failed(session, goal_id,
-                                         "Supervisor failed on the initial message");
+                                         "Supervisor gave up: no progress after re-prompt budget");
             return SUPERVISOR_EXIT_ERROR;
         }
 
-        supervisor_publish_action_events(session->services, goal_id, progress_project, progress_goal_name,
-                                          progress_snapshot, &progress_snapshot_count);
-
-        int completion = check_phase_completion(session, goal_id, phase);
-        if (completion == SUPERVISOR_EXIT_COMPLETE) {
-            if (phase == SUPERVISOR_PHASE_PLAN) {
-                /* Plan done in one shot — continue as executor. */
-                LOG_INFO("Supervisor: plan complete (initial pass), continuing as executor for goal %s",
-                         goal_id);
-                phase = SUPERVISOR_PHASE_EXECUTE;
-                continue;
+        if (idle_action == SUPERVISOR_IDLE_REPROMPT) {
+            int reprompt_rc = reprompt_with_world_state(session, goal_id);
+            if (reprompt_rc == SUPERVISOR_EXIT_CONTEXT) {
+                return handle_context_full_exit(session, goal_id);
             }
-            supervisor_publish_goal_event(session->services, progress_project, progress_goal_name,
-                                           "goal_completed", "all actions complete");
-            return SUPERVISOR_EXIT_COMPLETE;
-        }
-
-        int notify_fd = -1;
-        if (session->message_poller != NULL) {
-            notify_fd = message_poller_get_notify_fd(session->message_poller);
-        }
-
-        int consecutive_errors = 0;
-        /* Single failures may be transient notification issues; give up after 3 */
-        const int max_consecutive_errors = 3;
-        SupervisorIdle idle = { 0, 0 };
-        bool plan_phase_complete = false;
-
-        while (g_supervisor_running) {
-            rc = 0;  /* Reset per iteration to avoid stale context-full signals */
-            fd_set read_fds;
-            int max_fd = rebuild_fd_set(&read_fds, notify_fd);
-
-            struct timeval timeout;
-            timeout.tv_sec = SUPERVISOR_IDLE_TIMEOUT_SEC;
-            timeout.tv_usec = 0;
-
-            int ready = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);
-
-            supervisor_heartbeat(session, goal_id);
-            supervisor_cleanup_progress(session->services);
-
-            if (ready < 0) {
-                if (!g_supervisor_running) break;
-                continue;
-            }
-
-            int changes = subagent_poll_all(&session->subagent_manager);
-            if (changes > 0) {
-                LOG_DEBUG("Supervisor: %d subagent state changes detected", changes);
-            }
-
-            if (notify_fd >= 0 && ready > 0 && FD_ISSET(notify_fd, &read_fds)) {
-                message_poller_clear_notification(session->message_poller);
-                rc = process_notifications(session);
-            }
-
-            /* On timeout with subagent changes, check for notifications
-             * that arrived between the poller cycle and the select wake */
-            if (changes > 0 && !(notify_fd >= 0 && ready > 0 &&
-                                 FD_ISSET(notify_fd, &read_fds))) {
-                rc = process_notifications(session);
-            }
-
-            if (rc == SUPERVISOR_EXIT_CONTEXT) {
-                return handle_context_full_exit(session, goal_id, phase);
-            }
-            if (rc != 0) {
+            if (reprompt_rc != 0) {
                 consecutive_errors++;
                 if (consecutive_errors >= max_consecutive_errors) {
                     ui_printf(UI_ERR, "Supervisor: too many consecutive errors, exiting\n");
@@ -831,73 +701,20 @@ int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase p
             } else {
                 consecutive_errors = 0;
             }
-
-            /* Nothing running means nothing will report back: nudge the model
-             * with the current world state rather than spinning on an empty
-             * queue — but only after two idle timeouts, and only while the
-             * re-prompt budget lasts. */
-            SupervisorIdleAction idle_action = supervisor_idle_next(
-                &idle, ready == 0, work_in_flight(session, goal_id, phase),
-                max_consecutive_errors);
-
-            if (idle_action == SUPERVISOR_IDLE_GIVE_UP) {
-                ui_printf(UI_ERR, "Supervisor: no progress after %d re-prompts for goal %s, "
-                                "exiting\n", max_consecutive_errors, goal_id);
-                supervisor_mark_goal_failed(session, goal_id,
-                                             "Supervisor gave up: no progress after re-prompt budget");
-                return SUPERVISOR_EXIT_ERROR;
-            }
-
-            if (idle_action == SUPERVISOR_IDLE_REPROMPT) {
-                int reprompt_rc = reprompt_with_world_state(session, goal_id, phase);
-                if (reprompt_rc == SUPERVISOR_EXIT_CONTEXT) {
-                    return handle_context_full_exit(session, goal_id, phase);
-                }
-                if (reprompt_rc != 0) {
-                    consecutive_errors++;
-                    if (consecutive_errors >= max_consecutive_errors) {
-                        ui_printf(UI_ERR, "Supervisor: too many consecutive errors, exiting\n");
-                        supervisor_mark_goal_failed(session, goal_id,
-                                                     "Supervisor gave up: too many consecutive errors");
-                        return SUPERVISOR_EXIT_ERROR;
-                    }
-                } else {
-                    consecutive_errors = 0;
-                }
-                supervisor_heartbeat(session, goal_id);
-            }
-
-            supervisor_publish_action_events(session->services, goal_id, progress_project, progress_goal_name,
-                                              progress_snapshot, &progress_snapshot_count);
-
-            completion = check_phase_completion(session, goal_id, phase);
-            if (completion == SUPERVISOR_EXIT_COMPLETE) {
-                if (phase == SUPERVISOR_PHASE_PLAN) {
-                    /* Break inner loop to transition to execute phase. */
-                    plan_phase_complete = true;
-                    break;
-                }
-                supervisor_publish_goal_event(session->services, progress_project, progress_goal_name,
-                                               "goal_completed", "all actions complete");
-                return SUPERVISOR_EXIT_COMPLETE;
-            }
+            supervisor_heartbeat(session, goal_id);
         }
 
-        if (!g_supervisor_running) {
-            LOG_INFO("Supervisor: shutting down (signal received)");
-            return SUPERVISOR_EXIT_ERROR;
-        }
+        supervisor_publish_action_events(session->services, goal_id, progress_project, progress_goal_name,
+                                          progress_snapshot, &progress_snapshot_count);
 
-        if (plan_phase_complete) {
-            LOG_INFO("Supervisor: plan complete (event loop), continuing as executor for goal %s",
-                     goal_id);
-            phase = SUPERVISOR_PHASE_EXECUTE;
-            continue;
+        completion = check_goal_completion(session, goal_id);
+        if (completion == SUPERVISOR_EXIT_COMPLETE) {
+            supervisor_publish_goal_event(session->services, progress_project, progress_goal_name,
+                                           "goal_completed", "all actions complete");
+            return SUPERVISOR_EXIT_COMPLETE;
         }
-
-        /* Should only reach here on signal exit (handled above) */
-        break;
     }
 
+    LOG_INFO("Supervisor: shutting down (signal received)");
     return SUPERVISOR_EXIT_ERROR;
 }

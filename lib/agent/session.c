@@ -45,6 +45,7 @@ int session_init(AgentSession* session) {
     session->model_registry = NULL;
     session->current_mode = PROMPT_MODE_DEFAULT;
     session->first_turn_context_injected = 0;
+    session->started_at = time(NULL);
 
     if (uuid_generate_v4(session->session_id) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to generate session ID, using fallback\n");
@@ -462,7 +463,7 @@ int session_process_message(AgentSession* session, const char* user_message) {
         result = streaming_process_message(session, dispatch.provider, effective_message, max_tokens);
     } else {
         LLMRoundTripResult rt;
-        if (api_round_trip_execute(session, effective_message, max_tokens, &rt) != 0) {
+        if (api_round_trip_execute(session, effective_message, max_tokens, NULL, &rt) != 0) {
             free(hook_msg);
             if (has_images) {
                 api_common_clear_pending_images();
@@ -513,7 +514,7 @@ int session_continue(AgentSession* session) {
     }
 
     LLMRoundTripResult rt;
-    if (api_round_trip_execute(session, NULL, max_tokens, &rt) != 0) {
+    if (api_round_trip_execute(session, NULL, max_tokens, NULL, &rt) != 0) {
         return -1;
     }
 

@@ -13,6 +13,7 @@ typedef struct {
     char *embedding_api_url;
     char *embedding_model;
     char *system_prompt;
+    char *effort;             // reasoning effort sent to the provider; NULL = unset, nothing sent
     int context_window;
     int tool_result_max_bytes;
     int max_tokens;

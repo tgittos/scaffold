@@ -11,6 +11,7 @@
 #include "../ipc/message_poller.h"
 #include "../services/services.h"
 #include "../plugin/plugin_manager.h"
+#include <time.h>
 
 /** Returned when context window is nearly full after compaction attempts. */
 #define SESSION_CONTEXT_FULL -3
@@ -51,6 +52,7 @@ typedef struct AgentSession {
     PluginManager plugin_manager;       /**< Plugin subprocess management */
     int first_turn_context_injected;    /**< Flag: repo context already injected */
     struct message_queue* steering_queue; /**< Lines the REPL steers into the running turn; NULL outside the interactive terminal */
+    time_t started_at;                  /**< Wall-clock time session_init() ran; used for the per-round status line */
 } AgentSession;
 
 /**

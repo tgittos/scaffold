@@ -6,7 +6,7 @@
 scaffold [OPTIONS] [MESSAGE]
 ```
 
-If `MESSAGE` is provided, scaffold processes it in one-shot mode. If the turn creates a goal (no explicit `--phase`), scaffold waits for that goal's supervisor to finish before exiting, printing progress lines as the goal runs, so the process doesn't return control while work is still in flight. Without a message, scaffold enters interactive mode.
+If `MESSAGE` is provided, scaffold processes it in one-shot mode. If the turn creates a goal, scaffold waits for that goal's supervisor to finish before exiting, printing progress lines as the goal runs, so the process doesn't return control while work is still in flight. Without a message, scaffold enters interactive mode.
 
 ## Options
 
@@ -62,7 +62,7 @@ These are used by scaffold's agent system and are not typically invoked directly
 | `--queue <name>` | Worker queue name |
 | `--supervisor` | Run in supervisor mode (requires `--goal`) |
 | `--goal <id>` | Goal ID for supervisor |
-| `--phase plan\|execute` | Set supervisor phase (default: auto-detect from goal status) |
+| `--phase plan\|execute` | Accepted and ignored for compatibility with older orchestrators/scripts; the supervisor no longer has a separate plan phase |
 
 ## Examples
 

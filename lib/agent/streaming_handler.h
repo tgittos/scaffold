@@ -37,8 +37,13 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
  * (e.g., Codex Responses API). Returns the response in the same
  * LLMRoundTripResult format as api_round_trip_execute.
  */
+/**
+ * status_line, when non-NULL, is appended to the newest message of the
+ * outgoing request only; it is never stored in conversation history.
+ */
 int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
                                   const char* user_message, int max_tokens,
+                                  const char* status_line,
                                   LLMRoundTripResult* result);
 
 #endif /* STREAMING_HANDLER_H */

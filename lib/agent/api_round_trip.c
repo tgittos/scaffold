@@ -3,6 +3,7 @@
 #include "../util/log.h"
 #include "api_round_trip.h"
 #include "message_dispatcher.h"
+#include "../network/api_common.h"
 #include "../network/api_error.h"
 #include "../llm/llm_client.h"
 #include "../llm/llm_provider.h"
@@ -31,7 +32,8 @@ static char* response_stop_reason(const char* body) {
 }
 
 static int round_trip_once(AgentSession* session, const char* user_message,
-                           int max_tokens, LLMRoundTripResult* result,
+                           int max_tokens, const char* status_line,
+                           LLMRoundTripResult* result,
                            int* overflowed) {
     *overflowed = 0;
     memset(result, 0, sizeof(*result));
@@ -40,6 +42,12 @@ static int round_trip_once(AgentSession* session, const char* user_message,
 
     if (post_data == NULL) {
         return -1;
+    }
+
+    char* with_status = api_common_append_status(post_data, status_line);
+    if (with_status != NULL) {
+        free(post_data);
+        post_data = with_status;
     }
 
     status_line_set_busy("Requesting...");
@@ -167,20 +175,21 @@ static int round_trip_once(AgentSession* session, const char* user_message,
 }
 
 int api_round_trip_execute(AgentSession* session, const char* user_message,
-                           int max_tokens, LLMRoundTripResult* result) {
+                           int max_tokens, const char* status_line,
+                           LLMRoundTripResult* result) {
     if (session == NULL || result == NULL) {
         return -1;
     }
 
     int overflowed = 0;
-    int rc = round_trip_once(session, user_message, max_tokens, result, &overflowed);
+    int rc = round_trip_once(session, user_message, max_tokens, status_line, result, &overflowed);
     if (!overflowed || !session_compact_for_overflow(session)) {
         return rc;
     }
     api_round_trip_cleanup(result);
     return round_trip_once(session, user_message,
                            session_response_token_budget(session, user_message),
-                           result, &overflowed);
+                           status_line, result, &overflowed);
 }
 
 void api_round_trip_cleanup(LLMRoundTripResult* result) {

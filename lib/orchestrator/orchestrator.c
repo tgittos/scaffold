@@ -63,12 +63,6 @@ static char* prepare_log_path(const char* goal_id) {
 int orchestrator_spawn_supervisor(goal_store_t* store, const char* goal_id) {
     if (store == NULL || goal_id == NULL) return -1;
 
-    Goal* goal = goal_store_get(store, goal_id);
-    if (goal == NULL) return -1;
-
-    const char* phase_str = (goal->status == GOAL_STATUS_PLANNING) ? "plan" : "execute";
-    goal_free(goal);
-
     char* exe_path = get_executable_path();
     if (exe_path == NULL) {
         ui_printf(UI_ERR, "orchestrator: failed to get executable path\n");
@@ -86,7 +80,6 @@ int orchestrator_spawn_supervisor(goal_store_t* store, const char* goal_id) {
         exe_path,
         "--supervisor",
         "--goal", (char*)goal_id,
-        "--phase", (char*)phase_str,
         "--log", "info",
         NULL
     };
@@ -111,8 +104,8 @@ int orchestrator_spawn_supervisor(goal_store_t* store, const char* goal_id) {
         return -1;
     }
 
-    LOG_INFO("orchestrator: spawned supervisor pid=%d for goal %s (phase=%s, log=%s)",
-                 pid, goal_id, phase_str, log_path);
+    LOG_INFO("orchestrator: spawned supervisor pid=%d for goal %s (log=%s)",
+                 pid, goal_id, log_path);
     free(log_path);
     return 0;
 }

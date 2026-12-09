@@ -107,6 +107,7 @@ static StreamingContext* streaming_send_once(AgentSession* session,
                                               LLMProvider* provider,
                                               const char* user_message,
                                               int max_tokens,
+                                              const char* status_line,
                                               StreamingSSEUserData* sse_user_data_out) {
     EnhancedPromptParts parts;
     if (message_dispatcher_prepare_prompt(session, user_message, &parts) != 0) {
@@ -133,6 +134,12 @@ static StreamingContext* streaming_send_once(AgentSession* session,
     if (post_data == NULL) {
         ui_notice(UI_ERROR, "Error: Failed to build streaming JSON payload");
         return NULL;
+    }
+
+    char* with_status = api_common_append_status(post_data, status_line);
+    if (with_status != NULL) {
+        free(post_data);
+        post_data = with_status;
     }
 
     LOG_DEBUG("Streaming POST data length: %zu", strlen(post_data));
@@ -229,17 +236,18 @@ static StreamingContext* streaming_send_request(AgentSession* session,
                                                  LLMProvider* provider,
                                                  const char* user_message,
                                                  int max_tokens,
+                                                 const char* status_line,
                                                  StreamingSSEUserData* sse_user_data_out) {
     clear_last_api_error();
     StreamingContext* ctx = streaming_send_once(session, provider, user_message,
-                                                max_tokens, sse_user_data_out);
+                                                max_tokens, status_line, sse_user_data_out);
     if (!stream_overflowed(ctx) || !session_compact_for_overflow(session)) {
         return ctx;
     }
     streaming_context_free(ctx);
     return streaming_send_once(session, provider, user_message,
                                session_response_token_budget(session, user_message),
-                               sse_user_data_out);
+                               status_line, sse_user_data_out);
 }
 
 int streaming_process_message(AgentSession* session, LLMProvider* provider,
@@ -250,7 +258,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
     StreamingSSEUserData sse_user_data;
     StreamingContext* ctx = streaming_send_request(session, provider, user_message,
-                                                    max_tokens, &sse_user_data);
+                                                    max_tokens, NULL, &sse_user_data);
     if (ctx == NULL) {
         return -1;
     }
@@ -365,6 +373,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
 int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
                                   const char* user_message, int max_tokens,
+                                  const char* status_line,
                                   LLMRoundTripResult* result) {
     if (session == NULL || provider == NULL || result == NULL) return -1;
 
@@ -372,7 +381,7 @@ int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
 
     StreamingSSEUserData sse_user_data;
     StreamingContext* ctx = streaming_send_request(session, provider, user_message,
-                                                    max_tokens, &sse_user_data);
+                                                    max_tokens, status_line, &sse_user_data);
     if (ctx == NULL) return -1;
 
     if (ctx->state == STREAM_STATE_ERROR) {

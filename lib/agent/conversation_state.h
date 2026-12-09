@@ -46,17 +46,4 @@ int conversation_append_tool_results(AgentSession* session,
                                      const ToolCall* source_calls,
                                      const int* call_indices);
 
-/**
- * Return a copy of the most recent non-blank user message's content, or
- * NULL when the conversation holds none.
- *
- * Used by the clear_history seed (execute_plan) so a reset conversation
- * keeps a user turn -- OpenAI-compatible local servers (splash/omlx,
- * llama.cpp) reject message lists without any user message.
- *
- * @param history  Conversation history (may be NULL)
- * @return malloc'd string, or NULL; caller frees
- */
-char* conversation_last_user_text(const ConversationHistory* history);
-
 #endif

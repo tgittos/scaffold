@@ -9,7 +9,7 @@ This document provides a comprehensive overview of Ralph's codebase structure an
 Application-specific code that uses the library layer. This is a thin wrapper around lib/.
 
 #### `src/scaffold/` - Scaffold CLI
-- **`main.c`** - Application entry point with CLI argument parsing, GOAP orchestration, Python tools, update management, OAuth login (`--login`/`--logout`, auto-sets Codex API URL on login), memory, sub-agents, and orchestrator-specific modes (--supervisor --goal, --worker --queue, --phase plan|execute). Uses system prompt from `data/prompts/scaffold_system.txt`.
+- **`main.c`** - Application entry point with CLI argument parsing, GOAP orchestration, Python tools, update management, OAuth login (`--login`/`--logout`, auto-sets Codex API URL on login), memory, sub-agents, and orchestrator-specific modes (--supervisor --goal, --worker --queue). `--phase plan|execute` is accepted and ignored (logged at debug level) for compatibility with older orchestrators/scripts; the supervisor no longer has a separate plan phase. Uses system prompt from `data/prompts/scaffold_system.txt`.
 
 #### `src/tools/` - Python Tool Integration
 - **`python_tool.c/h`** - Embedded Python interpreter execution; the interpreter includes `sqlite3`, linked against the vendored SQLite; the GIL is released after init and taken per call
@@ -38,12 +38,12 @@ Application-specific code that uses the library layer. This is a thin wrapper ar
 Generic, CLI-independent components that can be reused. The ralph CLI is a thin wrapper around this library.
 
 #### `lib/agent/` - Agent Abstraction and Session Management
-- **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration. `AgentConfig` includes `supervisor_phase` field (default -1 = auto-detect from goal status)
-- **`session.c/h`** - Thin coordinator delegating to extracted modules below, `SESSION_CONTEXT_FULL` (-3) return code for context pressure propagation
+- **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration.
+- **`session.c/h`** - Thin coordinator delegating to extracted modules below, `SESSION_CONTEXT_FULL` (-3) return code for context pressure propagation; `started_at` (set in `session_init()`) is the elapsed-time base for the per-round status line
 - **`session_configurator.c/h`** - Configuration loading: API settings, type detection (including Codex URL), OAuth credential injection for Codex with credential provider registration for session-level token refresh, system prompt, context window
 - **`message_dispatcher.c/h`** - Dispatch path selection (streaming vs buffered) based on provider capabilities
 - **`message_processor.c/h`** - Buffered (non-streaming) response handling and tool call extraction
-- **`api_round_trip.c/h`** - Single LLM request-response cycle (payload build, HTTP, parse); a context overflow (`api_is_context_overflow()`) compacts via `session_compact_for_overflow()` and resends once
+- **`api_round_trip.c/h`** - Single LLM request-response cycle (payload build, HTTP, parse); a context overflow (`api_is_context_overflow()`) compacts via `session_compact_for_overflow()` and resends once; an optional `status_line` argument is appended to the outgoing request's newest message only (`api_common_append_status()`), never stored
 - **`conversation_state.c/h`** - Conversation history append helpers (assistant messages, tool results)
 - **`tool_batch_executor.c/h`** - Batch tool execution; `tool_batch_dispatch()` is the single per-call entry point (pre/post hooks, then MCP, plugin or registry dispatch; also used by `python` tool scripts) and `tool_batch_current_session()` returns the session of the call running on this thread; explicitly dispatches MCP and plugin tools (schema-only registry entries); caps each result at `tool_result_max_bytes` (default 32768) keeping head and tail around a `[... N bytes omitted; full output: <path> ...]` marker, the full text written to `$TMPDIR/scaffold-tool-output/<pid>/<call id>.txt` (`tool_result_spill_cleanup()` removes the directory at `session_cleanup()`, `tool_result_spill_sweep_stale()` removes dead processes' directories at `session_init()`; on write failure the marker has no path); in a serial batch, a tool queued after a Ctrl-C gets an `interrupted` result instead of running; each tool gets its own running row and its result line shows as soon as it finishes, while `--json` result events are emitted in call order after the batch
 - **`tool_orchestration.c/h`** - Tool call deduplication and per-batch tracking
@@ -54,9 +54,9 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`recap.c/h`** - Conversation recap (one-shot LLM call with no tools and a short plain-text system prompt in place of the session prompt, no history persistence; its response budget comes from `session_response_token_budget()`, the same as a turn); its token usage goes to `ui_round_end` of the unsaved turn and never into the context-window figures; `session_generate_recap` is called by `/recap` command; a user interrupt returns `-2` (the turn reports the cancel) and errors are shown as notices. Startup no longer calls LLM — `repl_show_greeting` prints a static banner for new sessions, or a resume line for existing ones.
 - **`change_report.c/h`** - Post-run change report comparing HEAD to a captured pre-run ref. `change_report_collect` runs `git log` and `git diff --shortstat` via `process_spawn_capture` (no shell, no interpolation) and returns a `change_report_t`; `change_report_format` renders it as human-readable text; `change_report_build` is the string facade (collect+format+free, returns NULL if nothing changed). JSON mode calls `json_output_change_report` with the struct directly.
 - **`oneshot_wait.c/h`** - Makes a one-shot turn (`AGENT_MODE_SINGLE_SHOT`) block until the goal(s) it created finish, instead of returning while a supervisor is still working in the background. `oneshot_wait_for_goals(session, project, started_after, poll_ms)` tracks only goals created at/after `started_after` (never a pre-existing one), polls to a terminal status, respawns a dead supervisor via `orchestrator_respawn_dead()`, and renders `goals:<project>` progress the same way the REPL does. Returns 0 (all completed), 1 (any failed — prints `Goal <name> failed: <reason>` and the supervisor log path), or 130 (interrupted — prints `goal_progress_quit_warning()`'s resume hint). `main.c` propagates 130 through to the process exit code instead of collapsing it to `EXIT_FAILURE`.
-- **`streaming_handler.c/h`** - Application-layer streaming orchestration and provider registry management; `-2` (user interrupt) prints a distinct cancellation notice (`json_output_system("cancelled", ...)` in `--json` mode, a plain stderr line otherwise) without touching the api_error path; `streaming_send_request()` compacts and resends once on a context overflow, the same as the buffered path
-- **`tool_executor.c/h`** - Thin entry point for tool execution workflow (init, initial batch, clear_history support, hand-off)
-- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning; a round failed by Ctrl+C returns `-2` without retry
+- **`streaming_handler.c/h`** - Application-layer streaming orchestration and provider registry management; `-2` (user interrupt) prints a distinct cancellation notice (`json_output_system("cancelled", ...)` in `--json` mode, a plain stderr line otherwise) without touching the api_error path; `streaming_send_request()` compacts and resends once on a context overflow, the same as the buffered path; `streaming_round_trip_execute()` takes an optional `status_line` argument, applied the same way as the buffered path
+- **`tool_executor.c/h`** - Thin entry point for tool execution workflow (init, initial batch, hand-off)
+- **`iterative_loop.c/h`** - Iterative tool-calling loop for follow-up LLM rounds; bounded retry of empty rounds (no text, reasoning or tool calls) with a visible warning; a round failed by Ctrl+C returns `-2` without retry; `iterative_loop_format_status()` builds the `[status] iteration N/max · context used/window tokens · elapsed Hh MMm` line sent with each round's request (context segment omitted when the window is unknown)
 - **`prompt_mode.c/h`** - Behavioral prompt mode definitions and parsing (plan, explore, debug, review)
 
 #### `lib/session/` - Session Data Management
@@ -73,7 +73,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`metadata_store.c/h`** - Chunk metadata storage layer (separate from vectors)
 - **`task_store.c/h`** - SQLite-based persistent task storage with hierarchies and dependencies
 - **`goal_store.c/h`** - GOAP goal persistence: goal state, world state, plan_document (TEXT column), per-project scoping (`project` column stamped on insert from `goal_project_key()`, which uses the same `project_scope_index_name` helper as the todo store; `goal_store_list_by_project()`; pre-scoping rows keep a NULL project and are never listed or respawned), supervisor PID and heartbeat tracking (`supervisor_heartbeat_at`, written by `goal_store_heartbeat()`), lock/unlock API for atomic read-modify-write sequences, `goal_store_update_plan_document()`, schema migration for existing DBs
-- **`action_store.c/h`** - GOAP action persistence: hierarchy (compound/primitive), preconditions/effects, readiness queries, work_item_id correlation for dispatch tracking. `action_store_has_actions()` returns true if any actions exist for a goal (used by both `supervisor_resolve_phase` and `execute_start_goal` as the shared plan-detection helper).
+- **`action_store.c/h`** - GOAP action persistence: hierarchy (compound/primitive), preconditions/effects, readiness queries, work_item_id correlation for dispatch tracking. `action_store_has_actions()` returns true if any actions exist for a goal.
 - **`oauth2_store.c/h`** - OAuth2 token management with PKCE, AES-256-GCM encryption, vtable-based provider pattern (unified `refresh_token` callback with optional rotation, nullable `revoke_token` hook), auto-refresh with 60s margin, heap-allocated refresh context, value-copied provider ops, `oauth2_error_string()` utility
 - **`sqlite_dal.c/h`** - SQLite data access layer with recursive mutex protection (supports nested locking for atomic read-modify-write), ref-counted shared connections, schema initialization, and common query patterns
 - **`hnswlib_wrapper.cpp/h`** - C++ wrapper for HNSW vector indexing
@@ -93,7 +93,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`response_processing.c/h`** - Thinking tag processing for reasoning models
 
 ##### `lib/llm/providers/` - API Provider Implementations
-- **`codex_provider.c/h`** - OpenAI Codex Responses API client (subscription-based via OAuth, `chatgpt-account-id` header, thread-local account ID, flat tool format, structured function_call emission for tool call round-trips, error/incomplete/failed stream event handling)
+- **`codex_provider.c/h`** - OpenAI Codex Responses API client (subscription-based via OAuth, `chatgpt-account-id` header, thread-local account ID, flat tool format, structured function_call emission for tool call round-trips, error/incomplete/failed stream event handling); adds `reasoning.effort` from the `effort` config key when set
 - **`anthropic_provider.c`** - Anthropic API client (Messages format)
 - **`openai_provider.c`** - OpenAI API client (Chat completions); streams `delta.reasoning_content` as thinking
 - **`local_ai_provider.c`** - Local AI server integration (LM Studio, Ollama); streams `delta.reasoning_content` as thinking
@@ -103,7 +103,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 #### `lib/network/` - Network Communication
 - **`http_client.c/h`** - HTTP client implementation using libcurl (buffered and streaming)
 - **`http_form_post.c/h`** - Form-urlencoded POST for OAuth token endpoints (URL-encodes via `curl_easy_escape`, sets Content-Type)
-- **`api_common.c/h`** - JSON payload building with prompt caching support (`SystemPromptParts` split, Anthropic `cache_control` markers, model-aware payload construction), canonical OpenAI tool message formatting (`role:tool` + `tool_call_id`, assistant `tool_calls` verbatim), `streaming_add_params()` shared utility for adding stream/store params
+- **`api_common.c/h`** - JSON payload building with prompt caching support (`SystemPromptParts` split, Anthropic `cache_control` markers, model-aware payload construction), canonical OpenAI tool message formatting (`role:tool` + `tool_call_id`, assistant `tool_calls` verbatim), `streaming_add_params()` shared utility for adding stream/store params; adds Anthropic `output_config.effort`/OpenAI `reasoning_effort` from the `effort` config key when set; `api_common_append_status()` appends a status line to the newest message of an already-built request's `messages`/`input` array (string content, Anthropic content-array text block, or Codex `function_call_output.output`)
 - **`streaming.c/h`** - SSE streaming infrastructure for real-time response handling; `<tool_call>` blocks a model writes as plain text stay in `text_content` but never reach `on_text_chunk`
 - **`api_error.c/h`** - Enhanced API error handling with retry logic; `APIError.provider_body[1024]` captures the first 1 KiB of a non-2xx response body; `api_error_user_message()` includes HTTP status and the provider's `error.message` when the body is JSON; 3xx responses with no body produce a redirect hint with the status code; function-local statics are single-threaded display-path only; `api_is_context_overflow()` recognises a context-window overflow from an error body/message (`context_length_exceeded`, `maximum context length`, `prompt is too long`, `exceed_context_size_error`) or a `length`/`max_tokens`/`model_context_window_exceeded` stop with no output
 - **`embedded_cacert.c/h`** - Embedded Mozilla CA certificate bundle for portable SSL/TLS
@@ -129,8 +129,9 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`todo_tool.c/h`** - Todo tool call handler
 - **`todo_display.c/h`** - Todo console visualization
 - **`goap_tools.c/h`** - GOAP dispatch tool for supervisors (single `goap` tool with `operation` enum: get_goal, list_actions, create_goal, create_actions, update_action, dispatch_action, update_world_state, check_complete, get_action_results, save_plan_document). Includes plan_document persistence and plan_guidance injection via `build_work_context()`. `create_actions` performs per-action duplicate detection (checks existing descriptions for each action in the batch, inserts non-duplicates, reports all duplicates by name + count in a `warning` field).
-- **`orchestrator_tool.c/h`** - Orchestrator dispatch tool (single `orchestrator` tool with `operation` enum: execute_plan, list_goals, goal_status, start_goal, pause_goal, cancel_goal). `start_goal` uses `action_store_has_actions` to detect plans completed in a prior session and promotes PLANNING→ACTIVE before spawning so the supervisor uses `--phase execute`.
+- **`orchestrator_tool.c/h`** - Orchestrator dispatch tool (single `orchestrator` tool with `operation` enum: list_goals, goal_status, start_goal, pause_goal, cancel_goal). `start_goal` always promotes PLANNING/PAUSED → ACTIVE before spawning the supervisor — there's no plan phase for it to skip.
 - **`mode_tool.c/h`** - LLM-callable switch_mode tool for changing behavioral modes
+- **`problem_tool.c/h`** - LLM-callable report_problem tool; appends JSON lines to `<app home>/problems.jsonl` for the user to review
 - **`tool_cache.c/h`** - Thread-safe tool result caching with file mtime invalidation
 
 #### `lib/ipc/` - Inter-Process Communication
@@ -220,7 +221,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering); lines go to the terminal through `ui_vprintf(UI_ERR, …)`
 - **`debug_output.c/h`** - JSON summarization helpers (legacy; used by log.c)
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
-- **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`
+- **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`; `effort` (`low`/`medium`/`high`/`xhigh`/`max`) is validated on load/set, an invalid value is rejected with a warning and left unset
 - **`prompt_loader.c/h`** - System prompt loading (core + skills + AGENTS.md)
 - **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list
 - **`context_retriever.c/h`** - Vector database context retrieval for prompts
@@ -264,8 +265,8 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 - **`jwt_decode.c/h`** - JWT payload decoding: base64url decode via mbedTLS, nested claim extraction (`https://api.openai.com/auth` -> `chatgpt_account_id`)
 
 #### `lib/orchestrator/` - Scaffold Orchestration
-- **`supervisor.c/h`** - Supervisor event loop (10s idle timeout; heartbeats the goal on every wake; re-prompts with the current world state after two consecutive wakes with no running actions) with `SupervisorPhase` enum (`SUPERVISOR_PHASE_PLAN`, `SUPERVISOR_PHASE_EXECUTE`): phase-aware execution via `supervisor_run(phase)`, split message builders (`build_planner_message`, `build_executor_message`), `plan_is_complete()` check, context pressure exit (`SUPERVISOR_EXIT_CONTEXT`), message-poller-based wake-on-worker-completion, orphaned action recovery on startup (ASSIGNED work items of dead workers go back to the queue, or FAIL once attempts run out). `supervisor_resolve_phase()` checks at startup whether a PLANNING goal already has actions and promotes to EXECUTE, closing the teardown+respawn gap for manually restarted supervisors.
-- **`orchestrator.c/h`** - Supervisor spawning (via `process_spawn_logged`, with `--log info` into `logs/supervisor-<goal_id>.log`) with auto-detected `--phase` flag from goal status, heartbeat-based liveness (`orchestrator_supervisor_alive(const Goal*, time_t)`: live pid, not a zombie, heartbeat < 30s), zombie reaping, stale PID cleanup (dead processes only), respawn for PLANNING and ACTIVE goals of one project whose supervisor process is gone (`orchestrator_respawn_dead(store, project)`), `orchestrator_supervisor_log_path()`
+- **`supervisor.c/h`** - Single-agent supervisor event loop (10s idle timeout; heartbeats the goal on every wake; re-prompts with the current world state after two consecutive wakes with no running actions): `supervisor_run(session, goal_id)` promotes a PLANNING goal to ACTIVE at startup, builds one message via `build_supervisor_message()` (goal, plan document, progress summary, acceptance criteria, world state, action counts), and loops until `goal_is_complete()`. Context pressure exit (`SUPERVISOR_EXIT_CONTEXT`), message-poller-based wake-on-worker-completion, orphaned action recovery on startup (ASSIGNED work items of dead workers go back to the queue, or FAIL once attempts run out).
+- **`orchestrator.c/h`** - Supervisor spawning (via `process_spawn_logged`, with `--log info` into `logs/supervisor-<goal_id>.log`), heartbeat-based liveness (`orchestrator_supervisor_alive(const Goal*, time_t)`: live pid, not a zombie, heartbeat < 30s), zombie reaping, stale PID cleanup (dead processes only), respawn for PLANNING and ACTIVE goals of one project whose supervisor process is gone (`orchestrator_respawn_dead(store, project)`), `orchestrator_supervisor_log_path()`
 - **`goap_state.c/h`** - Shared GOAP state evaluation: precondition checking (`goap_preconditions_met`) and progress tracking (`goap_check_progress`) used by 5 call sites
 - **`role_prompts.c/h`** - Role-based system prompts for workers: loads from `<app_home>/prompts/<role>.md` with built-in defaults for 6 standard roles (implementation, code_review, architecture_review, design_review, pm_review, testing)
 - **`goal_progress.c/h`** - Live goal progress events on top of `message_store`'s channel primitives: per-project channel `goals:<project>` (`goal_progress_channel_name`), `goal_progress_publish`/`goal_progress_subscribe` (lazily create the channel, non-persistent, self-healing legacy persistent rows via `channel_set_persistent`), `goal_progress_format` (renders one event into a display line, e.g. `◆ todo-web-app: ✓ Write tests/conftest.py (3/7)`), `goal_progress_quit_warning` (REPL quit message listing goals still running), `goal_progress_cleanup` (bounds channel growth via `message_cleanup_channel_messages_by_prefix("goals:")` — never the unscoped cleanup, since the message store is shared with unrelated agent/subagent channels)
@@ -317,6 +318,7 @@ The test directory mirrors the source structure:
 - **`test_async_executor.c`** - Async executor background thread tests
 - **`test_message_queue.c`** - Message queue FIFO push/pop/ordering, `take_all`, observer and concurrent push/pop tests
 - **`test_iterative_loop_steering.c`** - Steering lines enter as one user message before the next request, after the tool batch's results, and stay queued when the final round has no tool calls
+- **`test_iterative_loop_status.c`** - `iterative_loop_format_status()` formatting (normal, unknown/negative context window, elapsed ≥ 1h) and `api_common_append_status()` attachment (string content, Anthropic content array, Codex `function_call_output`); mock-server test confirms the status line increments each round and never lands in stored conversation history
 - **`test_interrupt.c`** - Cooperative Ctrl+C cancellation tests
 - **`test_agent_identity.c`** - Agent identity thread-safety tests
 - **`test_incomplete_task_bug.c`** - Incomplete task handling regression tests
@@ -334,6 +336,7 @@ The test directory mirrors the source structure:
 - **`test_http_form_post.c`** - Form-urlencoded POST tests
 - **`test_messages_array_bug.c`** - Message handling regression tests
 - **`test_openai_message_format.c`** - Canonical OpenAI tool message shape (`role:tool`, assistant `tool_calls`)
+- **`test_effort_config.c`** - `effort` config key mapped to Anthropic `output_config.effort`, OpenAI `reasoning_effort` and Codex `reasoning.effort`; unset leaves the payload unchanged; an invalid value (direct `config_set` or from a config file) is rejected and stays unset
 - **`test_streaming.c`** - SSE streaming infrastructure tests, including tool-call markup split across chunks
 - **`test_http_retry.c`** - HTTP retry logic tests
 - **`test_http_streaming_error.c`** - Streaming error propagation tests: 404 body extraction and 302-as-failure via mock API server
@@ -357,8 +360,10 @@ The test directory mirrors the source structure:
 - **`test_subagent_tool.c`** - Subagent system tests, including a child that streams through the display facade without starting the UI and reaches the parent as the plain text the model wrote
 - **`test_tool_param_dsl.c`** - Tool parameter DSL tests
 - **`test_goap_tools.c`** - GOAP tool unit tests (30+ tests: goal/action CRUD, persistent goals, readiness, dispatch validation, world state, summary, completion checking, plan document save/retrieve)
-- **`test_orchestrator_tool.c`** - Orchestrator tool unit tests (13 tests: execute_plan, list_goals, goal_status, start/pause/cancel_goal)
+- **`test_orchestrator_tool.c`** - Orchestrator tool unit tests (list_goals, goal_status, start/pause/cancel_goal; execute_plan returns an unknown-operation error since the op was removed)
+- **`test_supervisor_message.c`** - `build_supervisor_message()` unit tests: goal name/acceptance criteria/world state present, plan document included only when set, action counts, no PLANNER/EXECUTOR/numbered-step text
 - **`test_mode_tool.c`** - Mode tool switch_mode tests
+- **`test_problem_tool.c`** - report_problem tool tests (JSONL append, missing parameter, unwritable log)
 - **`test_tool_cache.c`** - Tool result caching tests
 - **`test_sys_python.c`** - Python system info extension tests
 

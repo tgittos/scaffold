@@ -4,7 +4,6 @@
 #include "db/goal_store.h"
 #include "db/action_store.h"
 #include "services/services.h"
-#include "orchestrator/supervisor.h"
 #include "util/app_home.h"
 #include "util/common_utils.h"
 #include <cJSON.h>
@@ -76,39 +75,25 @@ static void create_test_goal(char *out_id) {
 
 /* ========================================================================
  * execute_plan
+ *
+ * Removed: orchestrator(execute_plan) no longer exists. Calling it through
+ * the dispatch table returns an unknown-operation error.
  * ======================================================================== */
 
-void test_execute_plan(void) {
-    ToolCall tc = make_tc("1", "execute_plan",
-        "{\"plan_text\":\"Build a Twitter clone with auth and timeline\"}");
+void test_execute_plan_unknown_operation(void) {
+    ToolCall tc = make_tc("1", "orchestrator",
+        "{\"operation\":\"execute_plan\",\"plan_text\":\"Build a Twitter clone\"}");
     ToolResult tr = {0};
 
-    TEST_ASSERT_EQUAL(0, execute_execute_plan(&tc, &tr));
-    TEST_ASSERT_EQUAL(1, tr.success);
+    TEST_ASSERT_EQUAL(0, execute_orchestrator_dispatch(&tc, &tr));
+    TEST_ASSERT_EQUAL(0, tr.success);
 
     cJSON *resp = parse_result(&tr);
     TEST_ASSERT_NOT_NULL(resp);
-    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(resp, "success")));
-
-    const char *inst = cJSON_GetStringValue(cJSON_GetObjectItem(resp, "instruction"));
-    TEST_ASSERT_NOT_NULL(inst);
-    TEST_ASSERT_NOT_NULL(strstr(inst, "DECOMPOSITION MODE"));
-    TEST_ASSERT_NOT_NULL(strstr(inst, "Twitter clone"));
-    TEST_ASSERT_NOT_NULL(strstr(inst, "create_goal"));
-    TEST_ASSERT_NOT_NULL(strstr(inst, "start_goal"));
+    const char *err = cJSON_GetStringValue(cJSON_GetObjectItem(resp, "error"));
+    TEST_ASSERT_NOT_NULL(err);
 
     cJSON_Delete(resp);
-    free_tc(&tc);
-    free_tr(&tr);
-}
-
-void test_execute_plan_missing_param(void) {
-    ToolCall tc = make_tc("2", "execute_plan", "{}");
-    ToolResult tr = {0};
-
-    TEST_ASSERT_EQUAL(0, execute_execute_plan(&tc, &tr));
-    TEST_ASSERT_EQUAL(0, tr.success);
-
     free_tc(&tc);
     free_tr(&tr);
 }
@@ -311,18 +296,13 @@ void test_goal_status_not_found(void) {
  * start_goal (validation only — supervisor spawn requires fork/exec)
  * ======================================================================== */
 
-/* When a PLANNING goal already has actions, start_goal must transition it to
- * ACTIVE immediately so the supervisor spawns with --phase execute instead of
- * running a redundant second plan pass. */
-void test_start_goal_with_actions_skips_plan(void) {
+/* start_goal always activates the goal before spawning the supervisor —
+ * there is no separate plan phase to skip. */
+void test_start_goal_activates_goal(void) {
     char goal_id[40];
     create_test_goal(goal_id);
-    /* Goal is in PLANNING status (default from goal_store_insert) */
-
-    /* Pre-populate an action — simulates plan already done */
-    char action_id[40];
-    action_store_insert(as, goal_id, NULL, "Phase 1",
-                        "[]", "[]", true, NULL, action_id);
+    /* Goal is in PLANNING status (default from goal_store_insert), no
+     * actions yet — activation no longer depends on actions existing. */
 
     char args[128];
     snprintf(args, sizeof(args), "{\"goal_id\":\"%s\"}", goal_id);
@@ -331,8 +311,6 @@ void test_start_goal_with_actions_skips_plan(void) {
 
     TEST_ASSERT_EQUAL(0, execute_start_goal(&tc, &tr));
 
-    /* Goal must be ACTIVE — that is what causes orchestrator_spawn_supervisor
-     * to pass --phase execute (it uses PLANNING→"plan", else→"execute"). */
     Goal *goal = goal_store_get(gs, goal_id);
     TEST_ASSERT_NOT_NULL(goal);
     TEST_ASSERT_EQUAL(GOAL_STATUS_ACTIVE, goal->status);
@@ -383,54 +361,6 @@ void test_start_goal_not_found(void) {
 
     free_tc(&tc);
     free_tr(&tr);
-}
-
-/* ========================================================================
- * supervisor_resolve_phase — no-phase-arg path
- * Tests the shared helper used by supervisor_run when started without
- * --phase execute for a goal that already has actions.
- * ======================================================================== */
-
-void test_resolve_phase_planning_no_actions_stays_plan(void) {
-    char goal_id[40];
-    create_test_goal(goal_id);
-    /* Goal is PLANNING, no actions yet */
-    SupervisorPhase phase = supervisor_resolve_phase(svc, goal_id,
-                                                      SUPERVISOR_PHASE_PLAN);
-    TEST_ASSERT_EQUAL(SUPERVISOR_PHASE_PLAN, phase);
-    /* Status unchanged */
-    Goal *goal = goal_store_get(gs, goal_id);
-    TEST_ASSERT_NOT_NULL(goal);
-    TEST_ASSERT_EQUAL(GOAL_STATUS_PLANNING, goal->status);
-    goal_free(goal);
-}
-
-void test_resolve_phase_planning_with_actions_promotes_to_execute(void) {
-    char goal_id[40];
-    create_test_goal(goal_id);
-    /* Pre-populate an action — simulates plan done in prior session */
-    char action_id[40];
-    action_store_insert(as, goal_id, NULL, "Step 1",
-                        "[]", "[]", false, NULL, action_id);
-
-    SupervisorPhase phase = supervisor_resolve_phase(svc, goal_id,
-                                                      SUPERVISOR_PHASE_PLAN);
-    /* Must switch to execute */
-    TEST_ASSERT_EQUAL(SUPERVISOR_PHASE_EXECUTE, phase);
-    /* Goal must have been promoted to ACTIVE */
-    Goal *goal = goal_store_get(gs, goal_id);
-    TEST_ASSERT_NOT_NULL(goal);
-    TEST_ASSERT_EQUAL(GOAL_STATUS_ACTIVE, goal->status);
-    goal_free(goal);
-}
-
-void test_resolve_phase_explicit_execute_unchanged(void) {
-    char goal_id[40];
-    create_test_goal(goal_id);
-    /* Even without actions, explicit EXECUTE is returned unchanged */
-    SupervisorPhase phase = supervisor_resolve_phase(svc, goal_id,
-                                                      SUPERVISOR_PHASE_EXECUTE);
-    TEST_ASSERT_EQUAL(SUPERVISOR_PHASE_EXECUTE, phase);
 }
 
 /* ========================================================================
@@ -551,9 +481,8 @@ int main(int argc, char **argv) {
     }
     UNITY_BEGIN();
 
-    /* execute_plan */
-    RUN_TEST(test_execute_plan);
-    RUN_TEST(test_execute_plan_missing_param);
+    /* execute_plan (removed op) */
+    RUN_TEST(test_execute_plan_unknown_operation);
 
     /* list_goals */
     RUN_TEST(test_list_goals_empty);
@@ -565,14 +494,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_goal_status_not_found);
 
     /* start_goal */
-    RUN_TEST(test_start_goal_with_actions_skips_plan);
+    RUN_TEST(test_start_goal_activates_goal);
     RUN_TEST(test_start_goal_wrong_status);
     RUN_TEST(test_start_goal_not_found);
-
-    /* supervisor_resolve_phase */
-    RUN_TEST(test_resolve_phase_planning_no_actions_stays_plan);
-    RUN_TEST(test_resolve_phase_planning_with_actions_promotes_to_execute);
-    RUN_TEST(test_resolve_phase_explicit_execute_unchanged);
 
     /* pause_goal */
     RUN_TEST(test_pause_goal_wrong_status);

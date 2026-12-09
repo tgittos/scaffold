@@ -106,6 +106,25 @@ void test_flag_missing_value_errors(void) {
     TEST_ASSERT_EQUAL_INT(2, WEXITSTATUS(ret));
 }
 
+/* --phase is accepted and ignored (old orchestrators/scripts may still pass
+ * --phase plan|execute): any value, not just "plan"/"execute", must not be
+ * rejected as invalid. A --supervisor run with a bogus goal id exercises
+ * the full arg parse without needing a configured provider or network. */
+void test_phase_flag_accepted_and_ignored(void) {
+    char *output = run_command("timeout 10 ./out/scaffold --supervisor --goal nonexistent-id "
+        "--phase bogus --home /tmp/scaffold_test_home_phase 2>&1");
+    TEST_ASSERT_NOT_NULL(output);
+    TEST_ASSERT_NULL(strstr(output, "--phase must be"));
+}
+
+void test_phase_flag_missing_value_errors(void) {
+    char *output = run_command("./out/scaffold --phase 2>&1");
+    TEST_ASSERT_NOT_NULL(output);
+    TEST_ASSERT_NOT_NULL(strstr(output, "--phase requires a value"));
+    int ret = system("./out/scaffold --phase > /dev/null 2>&1");
+    TEST_ASSERT_EQUAL_INT(2, WEXITSTATUS(ret));
+}
+
 void test_help_lists_model_flag(void) {
     char *output = run_command("./out/scaffold --help 2>&1");
     TEST_ASSERT_NOT_NULL(output);
@@ -233,6 +252,8 @@ int main(void) {
     RUN_TEST(test_help_exits_immediately);
     RUN_TEST(test_unknown_flag_errors);
     RUN_TEST(test_flag_missing_value_errors);
+    RUN_TEST(test_phase_flag_accepted_and_ignored);
+    RUN_TEST(test_phase_flag_missing_value_errors);
     RUN_TEST(test_help_lists_model_flag);
     RUN_TEST(test_help_lists_slash_commands);
     RUN_TEST(test_help_tagline);
