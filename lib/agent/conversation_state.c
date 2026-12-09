@@ -6,15 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int content_is_blank(const char* s) {
-    for (const char* p = s; p != NULL && *p != '\0'; p++) {
-        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
-            return 0; /* not blank */
-        }
-    }
-    return 1;
-}
-
 int conversation_append_assistant(AgentSession* session,
                                   const char* content,
                                   const ToolCall* calls,
@@ -63,22 +54,6 @@ int conversation_append_assistant(AgentSession* session,
         }
     }
     return 0;
-}
-
-char* conversation_last_user_text(const ConversationHistory* history) {
-    if (history == NULL) {
-        return NULL;
-    }
-
-    for (size_t i = history->count; i-- > 0; ) {
-        if (strcmp(history->data[i].role, "user") == 0 &&
-            history->data[i].content != NULL &&
-            !content_is_blank(history->data[i].content)) {
-            return strdup(history->data[i].content);
-        }
-    }
-
-    return NULL;
 }
 
 int conversation_append_tool_results(AgentSession* session,

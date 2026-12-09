@@ -82,7 +82,7 @@ set -a && source .env && set +a && out/scaffold --debug "your message"
 | `--update-plugins` | Download and install latest plugin versions from GitHub Releases |
 | `--system-prompt-file <path>` | Load system prompt from file (scaffold reads and deletes it) |
 
-Internal flags used by the orchestrator/subagent system (not for direct user invocation): `--subagent`, `--task`, `--context`, `--worker`, `--queue`, `--supervisor`, `--goal`, `--phase`, `--no-auto-messages`, `--message-poll-interval`.
+Internal flags used by the orchestrator/subagent system (not for direct user invocation): `--subagent`, `--task`, `--context`, `--worker`, `--queue`, `--supervisor`, `--goal`, `--no-auto-messages`, `--message-poll-interval`. `--phase <plan|execute>` is still accepted for compatibility with older orchestrators/scripts but is ignored (logged at debug level): the supervisor no longer has a separate plan phase.
 
 ## Development Environment
 

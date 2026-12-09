@@ -8,7 +8,6 @@ struct Services;
 int register_orchestrator_tools(ToolRegistry *registry);
 void orchestrator_tool_set_services(struct Services *services);
 
-int execute_execute_plan(const ToolCall *tc, ToolResult *result);
 int execute_list_goals(const ToolCall *tc, ToolResult *result);
 int execute_goal_status(const ToolCall *tc, ToolResult *result);
 int execute_start_goal(const ToolCall *tc, ToolResult *result);

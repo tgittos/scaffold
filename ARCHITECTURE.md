@@ -739,7 +739,7 @@ graph TB
 `format_openai_message()` sends the canonical Chat Completions shape: assistant messages carrying `tool_calls` (flagged `has_tool_calls`, or content that parses as a JSON object with a `tool_calls` array) are emitted verbatim from the stored canonical JSON; other assistant content is sent as a plain string, and tool results are `{"role":"tool","tool_call_id":...,"content":...}`. Tool results are not rewritten as system messages.
 
 ### Empty-Round Handling
-`iterative_loop_run()` treats a round with no tool calls, no visible text and no reasoning as a degenerate completion: it retries up to `EMPTY_RETRY_MAX` (3) times with exponential backoff, printing a warning to stderr each time. If the model stays empty, the turn ends with a visible warning and no blank assistant message is stored. A round whose stream carried an in-band `{"error": ...}` event (OpenAI-compatible local servers answer HTTP 200 and then reject, e.g. "messages must include a user message") is a failed request, not an empty model response: `streaming_round_trip_execute()` returns an error and the round goes through the stream-failure retry path, with the server message displayed. A round that fails while an interrupt is pending (Ctrl+C) is not retried: `iterative_loop_run()` returns `-2` at once, so the cancel notice prints once and no backoff delay follows. `execute_plan`'s `clear_history` seed preserves the most recent user message (`conversation_last_user_text()`) because the re-appended `assistant(tool_calls)` + `tool` pair alone has no user turn, which local servers reject.
+`iterative_loop_run()` treats a round with no tool calls, no visible text and no reasoning as a degenerate completion: it retries up to `EMPTY_RETRY_MAX` (3) times with exponential backoff, printing a warning to stderr each time. If the model stays empty, the turn ends with a visible warning and no blank assistant message is stored. A round whose stream carried an in-band `{"error": ...}` event (OpenAI-compatible local servers answer HTTP 200 and then reject, e.g. "messages must include a user message") is a failed request, not an empty model response: `streaming_round_trip_execute()` returns an error and the round goes through the stream-failure retry path, with the server message displayed. A round that fails while an interrupt is pending (Ctrl+C) is not retried: `iterative_loop_run()` returns `-2` at once, so the cancel notice prints once and no backoff delay follows.
 
 ## Subagent System
 
@@ -847,61 +847,50 @@ When a subagent completes (success, failure, or timeout), the parent harness aut
 
 Subagents do not have access to messaging tools - the parent harness handles all notification automatically.
 
-## Supervisor Phase Architecture
+## Supervisor Architecture
 
-Supervisors operate in two distinct phases, enabling plan-then-execute workflows for GOAP goals.
+A supervisor runs as a single agent for the lifetime of a goal: no PLANNER/EXECUTOR split, no separate plan phase. It gets the goal, its acceptance criteria and the current world state, and decides for itself whether to research, decompose, dispatch or update state via the `goap` tool.
 
 ```mermaid
 graph TB
-    Orchestrator[Orchestrator<br/>orchestrator.c] --> PhaseDetect{Auto-Detect Phase<br/>from Goal Status}
-    PhaseDetect -->|PLANNING| SpawnPlan[Spawn Supervisor<br/>--phase plan]
-    PhaseDetect -->|ACTIVE| SpawnExec[Spawn Supervisor<br/>--phase execute]
+    Orchestrator[Orchestrator<br/>orchestrator.c] --> Spawn[Spawn Supervisor<br/>--goal id]
+    Spawn --> Activate{Goal in PLANNING?}
+    Activate -->|Yes| GoalActive[Goal → ACTIVE]
+    Activate -->|No| Run
+    GoalActive --> Run[Supervisor Run]
 
-    SpawnPlan --> PlanPhase[Plan Phase<br/>SUPERVISOR_PHASE_PLAN]
-    SpawnExec --> ExecPhase[Execute Phase<br/>SUPERVISOR_PHASE_EXECUTE]
+    Run --> BuildMsg[build_supervisor_message<br/>Goal + plan_document + world state]
+    Run --> Tools[GOAP Tools:<br/>create_actions, dispatch_action,\nupdate_world_state, save_plan_document]
+    Run --> Complete{Goal complete?}
+    Complete -->|Yes| GoalDone[Goal → COMPLETED]
+    Complete -->|No| Loop[Continue: idle re-prompt\nor worker notification]
 
-    PlanPhase --> BuildPlanMsg[build_planner_message<br/>Goal + decomposition instructions]
-    PlanPhase --> PlanTools[GOAP Tools:<br/>create_actions, save_plan_document]
-    PlanPhase --> PlanComplete{plan_is_complete?<br/>Actions exist}
-    PlanComplete -->|Yes| GoalActive[Goal → ACTIVE<br/>Supervisor exits]
-    PlanComplete -->|No| PlanLoop[Continue planning]
-
-    ExecPhase --> BuildExecMsg[build_executor_message<br/>Work context + plan_guidance]
-    ExecPhase --> ExecTools[GOAP Tools:<br/>dispatch_action, update_world_state]
-    ExecPhase --> ExecComplete{Goal complete?}
-    ExecComplete -->|Yes| GoalDone[Goal → COMPLETED]
-    ExecComplete -->|No| ExecLoop[Continue executing]
-
-    %% Context pressure
-    ExecPhase --> ContextCheck{Context > 92%?}
+    Run --> ContextCheck{Context > 92%?}
     ContextCheck -->|Yes| ContextExit[SUPERVISOR_EXIT_CONTEXT<br/>Supervisor exits for respawn]
-    PlanPhase --> ContextCheck
 
-    classDef plan fill:#e3f2fd
-    classDef exec fill:#e8f5e8
+    classDef run fill:#e8f5e8
     classDef detect fill:#fff3e0
     classDef exit fill:#ffcdd2
 
-    class PlanPhase,BuildPlanMsg,PlanTools,PlanComplete,PlanLoop plan
-    class ExecPhase,BuildExecMsg,ExecTools,ExecComplete,ExecLoop exec
-    class Orchestrator,PhaseDetect,SpawnPlan,SpawnExec detect
+    class Run,BuildMsg,Tools,Complete,Loop run
+    class Orchestrator,Spawn,Activate detect
     class ContextExit,GoalActive,GoalDone exit
 ```
 
-### Phase Lifecycle
+### Supervisor Lifecycle
 
-1. **Orchestrator spawns supervisor** with auto-detected `--phase` flag based on goal status (PLANNING = plan, ACTIVE = execute)
-2. **Plan-skip detection**: `supervisor_resolve_phase()` runs at the top of `supervisor_run`. If the goal is PLANNING but already has actions (plan done in a prior session), it promotes the goal to ACTIVE and returns EXECUTE — preventing redundant re-planning. The same `action_store_has_actions()` check is used by `execute_start_goal` in orchestrator_tool.c.
-3. **Plan phase**: Supervisor builds a planner message with goal description and decomposition instructions. The LLM creates actions and optionally saves a plan document via `goap_save_plan_document`. When `plan_is_complete()` detects actions exist, the goal transitions to ACTIVE and the supervisor loops into execute phase in-process.
-4. **Execute phase**: Supervisor builds an executor message with work context and `plan_guidance` (from the goal's `plan_document`). The LLM dispatches actions to workers and updates world state. Goal completion triggers COMPLETED status
-5. **Respawn**: Orchestrator respawns supervisors for the current project's PLANNING and ACTIVE goals whose supervisor process is gone, re-detecting the appropriate phase. A process that still exists but has stopped heartbeating is left alone so a busy supervisor never gets a twin.
+1. **Orchestrator spawns the supervisor** (`orchestrator_spawn_supervisor()`) with `--supervisor --goal <id>`. There is no `--phase` flag on the spawn path; an older orchestrator/script that still passes one is accepted and ignored (logged at debug level) by `main.c`.
+2. **Activation**: `supervisor_run()` promotes a goal found in PLANNING to ACTIVE as soon as it starts, whether that goal is fresh or was left in PLANNING by an older binary that used a separate plan phase (with or without actions/plan_document already present). `execute_start_goal` in orchestrator_tool.c also activates PLANNING/PAUSED goals immediately, before spawning.
+3. **Message**: `build_supervisor_message()` describes the goal, its plan document and progress summary (when present), the acceptance criteria, the current world state and action counts, and explains what the `goap` tool does and when to use `save_plan_document`.
+4. **Run**: the LLM uses `goap` to create/decompose/dispatch actions, read worker results and update world state, calling it however many times it needs across the idle-reprompt loop described below. Goal completion (`goal_is_complete()`, pure C check against `goal_state`/`world_state`) transitions the goal to COMPLETED.
+5. **Respawn**: Orchestrator respawns supervisors for the current project's PLANNING and ACTIVE goals whose supervisor process is gone. A process that still exists but has stopped heartbeating is left alone so a busy supervisor never gets a twin.
 
 ### Supervisor Liveness
 
 - **Heartbeat**: `goals.supervisor_heartbeat_at` (INTEGER column, auto-migrated and backfilled to 0) is written by `goal_store_heartbeat()` on every wake of the supervisor loop. The idle wait uses a 10s `select` timeout, so a running supervisor heartbeats at least that often.
 - **Predicate**: `orchestrator_supervisor_alive(const Goal*, time_t now)` is true when the pid exists (`kill(pid, 0)` succeeding, or failing with EPERM for another user's process), is not a zombie (zombie children are reaped by the check), and `now - supervisor_heartbeat_at < SUPERVISOR_HEARTBEAT_TIMEOUT_SEC` (30s). `goal_store_update_supervisor()` stamps the heartbeat when a pid is recorded and clears it when the pid is cleared.
 - **Logs**: supervisors are spawned with `process_spawn_logged()` (setsid, stdin from /dev/null, stdout+stderr appended) and `--log info`, writing to `~/.local/scaffold/logs/supervisor-<goal_id>.log`. `orchestrator_supervisor_log_path()` builds the path for `/goals <id>`.
-- **Idle re-prompt**: `supervisor_idle_next()` (pure, in `supervisor.c`) tracks idle wakes. Only idle *timeout* wakes count — notification wakes never shorten the window — and after two of them with nothing in flight the supervisor re-prompts the model with the current world state. Re-prompts that produce no work consume the loop's error budget (3), after which the supervisor exits with `SUPERVISOR_EXIT_ERROR` instead of prompting forever. In the plan phase "work in flight" means actions exist; in execute it means an action is RUNNING.
+- **Idle re-prompt**: `supervisor_idle_next()` (pure, in `supervisor.c`) tracks idle wakes. Only idle *timeout* wakes count — notification wakes never shorten the window — and after two of them with nothing in flight the supervisor re-prompts the model with the current world state. Re-prompts that produce no work consume the loop's error budget (3), after which the supervisor exits with `SUPERVISOR_EXIT_ERROR` instead of prompting forever. "Work in flight" means at least one action is RUNNING.
 - **Orphan recovery**: on supervisor start, running actions whose work item is still ASSIGNED belong to workers of a dead supervisor. The item is handed back to the queue via `work_queue_fail()` (action → PENDING), or marked FAILED once its attempts are exhausted.
 
 ### Interactive Input Handling
@@ -921,8 +910,8 @@ graph TB
 Goal work runs out-of-band (supervisor process, possibly across REPL restarts), so progress is surfaced through a pub/sub channel rather than direct calls:
 
 - **Channel**: `lib/orchestrator/goal_progress.c` builds a per-project channel name `goals:<project>` on top of the existing `message_store` channel primitives (`channel_create`/`channel_subscribe`/`channel_publish`/`channel_receive` in `lib/ipc/message_store.c`). The channel is created lazily on first publish or subscribe.
-- **Publish**: `supervisor_run()` calls `goal_progress_publish(store, project, event, goal_name, detail)` on phase transitions (`phase_started`) and action status transitions it observes between LLM turns (`action_started`, `action_finished`, `action_failed`, `action_skipped`), plus `goal_completed` when the goal finishes. Action transitions are detected by diffing each poll's `action_store_list_by_goal()` result against a fixed-size, stack-allocated snapshot of previously-seen statuses (`ProgressSnapshotEntry[SUPERVISOR_PROGRESS_SNAPSHOT_MAX]`, declared in `supervisor.h` so tests can drive the diff directly) — no heap allocation needed across the loop's many return paths.
-- **Restart-safe**: `supervisor_seed_action_snapshot()` runs once, before the phase loop, populating the snapshot with the goal's actions at their CURRENT status without publishing. Without this, every respawn (routine — `orchestrator_respawn_dead` runs on a ~5s timer plus on every supervisor startup) would replay `action_finished`/`action_failed`/`action_started` for every action already terminal from the previous process lifetime.
+- **Publish**: `supervisor_run()` calls `goal_progress_publish(store, project, event, goal_name, detail)` once when it starts (`phase_started`) and for action status transitions it observes between LLM turns (`action_started`, `action_finished`, `action_failed`, `action_skipped`), plus `goal_completed` when the goal finishes. Action transitions are detected by diffing each poll's `action_store_list_by_goal()` result against a fixed-size, stack-allocated snapshot of previously-seen statuses (`ProgressSnapshotEntry[SUPERVISOR_PROGRESS_SNAPSHOT_MAX]`, declared in `supervisor.h` so tests can drive the diff directly) — no heap allocation needed across the loop's many return paths.
+- **Restart-safe**: `supervisor_seed_action_snapshot()` runs once, before the run loop, populating the snapshot with the goal's actions at their CURRENT status without publishing. Without this, every respawn (routine — `orchestrator_respawn_dead` runs on a ~5s timer plus on every supervisor startup) would replay `action_finished`/`action_failed`/`action_started` for every action already terminal from the previous process lifetime.
 - **Format**: `goal_progress_format(json_event)` renders one event into a single display line, e.g. `◆ todo-web-app: ✓ Write tests/conftest.py (3/7)` (✓/✗/●/◦ symbols from `ansi_codes.h`, chosen by the event tag).
 - **Retention**: the `goals:<project>` channel is created non-persistent for hygiene, but growth is actually bounded by `message_cleanup_channel_messages_by_prefix(store, "goals:", max_age_seconds)` (`lib/ipc/message_store.c`), scoped to the `goals:` channel-id prefix. The message store is a single file shared by every project and by generic agent/subagent coordination channels (`lib/tools/messaging_tool.c`), so the plain `message_cleanup_channel_messages()` (unscoped: trims ALL non-persistent channels) must never be used from this path — `goal_progress_cleanup(store, max_age_seconds)` wraps the prefix-scoped variant. `ensure_channel_exists()` also calls `channel_set_persistent(store, channel_name, 0)` to self-heal channels created by an older build that still has `is_persistent=1` (otherwise `channel_create()`'s no-op on an existing id would leave the flag stuck). Both `supervisor_run()` (every loop tick, so headless/no-REPL goals are still bounded) and the REPL's ~5s recovery tick call `goal_progress_cleanup()` with `GOAL_PROGRESS_RETENTION_SECONDS` (1 hour).
 - **Consume**: `repl_run_session()` subscribes to its project's channel at startup (subscriber id `"repl"`) and drains new events once per loop tick and shows each as a `ui_notice()`. In `--json` mode the formatted line goes out as a `goal_progress` JSON system event (`json_output_system`) instead, keeping stdout JSON-only.
@@ -956,7 +945,7 @@ Goals have an optional `plan_document` field (TEXT column in SQLite, `char*` in 
 
 - **Saved via**: `goap_save_plan_document` tool
 - **Read via**: `goap_get_goal` (included in response)
-- **Injected as**: `plan_guidance` in `build_work_context()` during execute phase
+- **Injected as**: the "Plan document" section of `build_supervisor_message()`, so a respawned supervisor sees it again on its first message
 - **Schema migration**: Existing databases auto-migrate to add the `plan_document` column
 
 ## Tool Execution Policy
@@ -1204,7 +1193,7 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`goap`**: Goal/action management for supervisors (operation: get_goal, list_actions, create_goal, create_actions, update_action, dispatch_action, update_world_state, check_complete, get_action_results, save_plan_document)
 
 ### Orchestrator Tool (1 dispatch tool)
-- **`orchestrator`**: Orchestrator lifecycle management (operation: execute_plan, list_goals, goal_status, start_goal, pause_goal, cancel_goal)
+- **`orchestrator`**: Orchestrator lifecycle management (operation: list_goals, goal_status, start_goal, pause_goal, cancel_goal)
 
 ### Mode Tools (1 tool)
 - **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default)
@@ -1226,7 +1215,7 @@ On init, an installed default tool file is replaced with the embedded version wh
 ```
 src/
 ├── scaffold/               # Scaffold CLI (single binary)
-│   └── main.c              # Entry point (REPL, one-shot, --supervisor, --worker, --phase plan|execute, --check-update, --update); piped stdin → single-shot (8 MiB cap; arg+stdin merged with two newlines; empty stdin exits 2)
+│   └── main.c              # Entry point (REPL, one-shot, --supervisor, --worker, --check-update, --update; --phase accepted and ignored for compatibility with older orchestrators); piped stdin → single-shot (8 MiB cap; arg+stdin merged with two newlines; empty stdin exits 2)
 ├── tools/                  # Python tool integration
 │   ├── python_tool.c/h     # Embedded Python interpreter
 │   ├── python_tool_files.c/h # Python file-based tools
@@ -1405,8 +1394,8 @@ lib/
 ├── updater/               # Self-update system
 │   └── updater.c/h        # GitHub releases check, download, and apply
 ├── orchestrator/          # Scaffold orchestration layer
-│   ├── supervisor.c/h     # Supervisor event loop with phase-aware execution (plan/execute), context pressure exit, orphaned action recovery
-│   ├── orchestrator.c/h   # Supervisor spawning (logged, --log info) with auto-detected --phase flag, heartbeat liveness, stale-PID cleanup (dead-only), per-project respawn for PLANNING+ACTIVE goals with no live process
+│   ├── supervisor.c/h     # Single-agent supervisor event loop (no plan/execute split), context pressure exit, orphaned action recovery
+│   ├── orchestrator.c/h   # Supervisor spawning (logged, --log info), heartbeat liveness, stale-PID cleanup (dead-only), per-project respawn for PLANNING+ACTIVE goals with no live process
 │   ├── goap_state.c/h     # Shared GOAP state evaluation (precondition checking, progress tracking)
 │   └── role_prompts.c/h   # Role-based system prompts for workers (file override + built-in defaults)
 └── workflow/               # Task queue

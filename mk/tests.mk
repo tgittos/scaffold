@@ -411,6 +411,7 @@ $(eval $(call def_test_lib,sys_python,tools/test_sys_python,$(SRCDIR)/tools/sys_
 $(eval $(call def_test_lib,image_attachment,network/test_image_attachment,))
 $(eval $(call def_test_lib,goap_tools,tools/test_goap_tools,))
 $(eval $(call def_test_lib,orchestrator_tool,tools/test_orchestrator_tool,))
+$(eval $(call def_test_lib,supervisor_message,orchestrator/test_supervisor_message,))
 $(eval $(call def_test_lib,goap_lifecycle,orchestrator/test_goap_lifecycle,))
 $(eval $(call def_test_lib,goap_state,orchestrator/test_goap_state,))
 $(eval $(call def_test_lib,goal_progress,agent/test_goal_progress,))
@@ -433,7 +434,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering \
     slash_commands task_commands agent_commands goal_commands mode_tool mode_commands status_line \
-    context_mode_injection repo_context image_attachment goap_tools orchestrator_tool goap_lifecycle \
+    context_mode_injection repo_context image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
     goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \

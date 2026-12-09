@@ -34,7 +34,8 @@ through the request-failure path, not the empty-response path.
 in-band `error` events as `STREAM_STATE_ERROR` (a later `[DONE]` no longer
 demotes it to COMPLETE); the `clear_history` seed preserves the most recent
 user message; `streaming_process_message` no longer commits a blank assistant
-for an errored first round.
+for an errored first round. (`execute_plan` and the `clear_history` mechanism
+were removed in a later change; the stream-parser fix above is unaffected.)
 
 ## 6. Ctrl-C prints "Request cancelled" three times
 
