@@ -247,6 +247,7 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 - **`plugins/session-transcript/`** - Session transcript plugin. Records user messages, model responses, and tool calls to per-session markdown files. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`
 
 #### `lib/mcp/` - Model Context Protocol
+- **`mcp_config_discovery.c/h`** - Layered config discovery (user home, `~/.claude.json`, project `scaffold.config.json`, project `.mcp.json`) and the per-git-root project trust store
 - **`mcp_client.c/h`** - MCP client implementation and server management; `mcp_send_request()` adds the `_meta` envelope (protocol version, client info, capabilities) to every request outside the legacy era and sends single-line JSON
 - **`mcp_discover.c/h`** - Protocol era negotiation: `server/discover` probe, then legacy `initialize` / `notifications/initialized`, then (HTTP only) HTTP+SSE
 - **`mcp_transport.c/h`** - Transport abstraction layer using strategy pattern; request parsing and synthesized JSON-RPC error helpers
@@ -396,6 +397,7 @@ The test directory mirrors the source structure:
 
 #### `test/mcp/` - MCP Integration Tests
 - **`test_mcp_client.c`** - MCP config loading tests
+- **`test_mcp_config_discovery.c`** - Source precedence, both `~/.claude.json` shapes, type inference, env expansion, trust persistence
 - **`test_mcp_negotiation.c`** - Era negotiation, headers, SSE replies, HTTP+SSE fallback, 401 handling and stdio framing against `mock_mcp_http_server.c` and a shell-script stdio server
 - **`test_mcp_sse_parser.c`** - SSE parser tests
 
@@ -516,9 +518,9 @@ Model Context Protocol support:
 
 ### 9. Configuration System (lib/util/config.c)
 Centralized configuration:
-- **Priority**: Local `scaffold.config.json` -> User config -> Environment -> Defaults
+- **Priority**: User config -> Environment -> Defaults (a project `scaffold.config.json` contributes only `mcpServers`)
 - **Auto-Generation**: Creates config from environment variables
-- **MCP Config**: Server definitions in `mcpServers` section
+- **MCP Config**: `mcpServers` merged from the four sources in `mcp_config_discovery.c`
 
 ---
 

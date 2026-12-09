@@ -53,6 +53,7 @@ typedef struct AgentSession {
     int first_turn_context_injected;    /**< Flag: repo context already injected */
     struct message_queue* steering_queue; /**< Lines the REPL steers into the running turn; NULL outside the interactive terminal */
     time_t started_at;                  /**< Wall-clock time session_init() ran; used for the per-round status line */
+    int mcp_trust_prompt_enabled;       /**< 1 when session_init() may ask whether to trust a project's MCP servers (interactive terminal only); set before session_init() */
 } AgentSession;
 
 /**

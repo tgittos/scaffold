@@ -7,6 +7,8 @@
 #include "util/ptrarray.h"
 #include "util/darray.h"
 
+#include <cJSON.h>
+
 /* Forward declaration for transport */
 typedef struct MCPTransport MCPTransport;
 
@@ -91,8 +93,16 @@ int mcp_send_request(MCPServerState* server, const char* method, const char* par
 /* Caller must free *tools. */
 int mcp_parse_tools(const char* response, ToolFunction** tools, int* tool_count);
 
-/* Searches for config.json in $SCAFFOLD_HOME (default ~/.local/scaffold/). */
-int mcp_find_config_path(char* config_path, size_t path_size);
+/* Parses a JSON file; NULL when it is missing, empty or malformed. Caller must cJSON_Delete. */
+cJSON* mcp_client_read_json_file(const char* path);
+
+/* Builds a server config from each entry of an mcpServers object and adds it,
+ * replacing any server of the same name entirely. `source` is only logged.
+ * Returns the number of servers added, or -1 on invalid arguments. */
+int mcp_client_add_servers_json(MCPClient* client, const cJSON* servers, const char* source);
+
+/* Adds `config`, taking ownership; an existing server of the same name is replaced. */
+int mcp_client_upsert_server_config(MCPClient* client, MCPServerConfig config);
 
 /* Expands ${VAR} and ${VAR:-default} syntax. Caller must free the result. */
 char* mcp_expand_env_vars(const char* input);

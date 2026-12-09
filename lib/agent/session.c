@@ -30,6 +30,7 @@
 #include "../llm/llm_client.h"
 #include "async_executor.h"
 #include "../util/config.h"
+#include "../mcp/mcp_config_discovery.h"
 #include "../plugin/plugin_manager.h"
 #include "../plugin/hook_dispatcher.h"
 #include "../ui/status_line.h"
@@ -38,6 +39,61 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+/* The text comes from an untrusted project file: control characters (terminal
+ * escapes, newlines that fake extra lines) are shown as '?'. */
+static void print_clean(const char* text) {
+    char clean[1024];
+    size_t n = 0;
+    for (const char* p = text ? text : ""; *p && n + 1 < sizeof(clean); p++) {
+        unsigned char c = (unsigned char)*p;
+        clean[n++] = (c < 0x20 || c == 0x7f) ? '?' : (char)c;
+    }
+    clean[n] = '\0';
+    ui_printf(UI_ERR, "%s", clean);
+}
+
+static void print_key_names(const char* label, const KeyValueArray* items) {
+    if (items->count == 0) {
+        return;
+    }
+    ui_printf(UI_ERR, "    %s:", label);
+    for (size_t i = 0; i < items->count; i++) {
+        ui_printf(UI_ERR, " ");
+        print_clean(items->data[i].key);
+    }
+    ui_printf(UI_ERR, "\n");
+}
+
+/* Asks on the terminal before session_init() has started the UI. Anything but "y" refuses. */
+static int mcp_trust_prompt(const char* project_root, const MCPServerConfigArray* servers, void* ctx) {
+    (void)ctx;
+    ui_printf(UI_ERR, "\nThe project at ");
+    print_clean(project_root);
+    ui_printf(UI_ERR, " configures MCP servers:\n");
+    for (size_t i = 0; i < servers->count; i++) {
+        const MCPServerConfig* s = &servers->data[i];
+        ui_printf(UI_ERR, "  ");
+        print_clean(s->name);
+        ui_printf(UI_ERR, ": ");
+        print_clean(s->command ? s->command : s->url);
+        for (size_t a = 0; a < s->args.count; a++) {
+            ui_printf(UI_ERR, " ");
+            print_clean(s->args.data[a]);
+        }
+        ui_printf(UI_ERR, "\n");
+        print_key_names("env vars", &s->env_vars);
+        print_key_names("headers", &s->headers);
+    }
+    ui_printf(UI_ERR, "Starting them can run these commands and contact these URLs. Trust this project's MCP servers? [y/N] ");
+    ui_print_flush(UI_ERR);
+
+    char answer[16] = "";
+    if (fgets(answer, sizeof(answer), stdin) == NULL) {
+        return 0;
+    }
+    return answer[0] == 'y' || answer[0] == 'Y';
+}
 
 int session_init(AgentSession* session) {
     if (session == NULL) return -1;
@@ -101,14 +157,14 @@ int session_init(AgentSession* session) {
     if (mcp_client_init(&session->mcp_client) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to initialize MCP client\n");
     } else {
-        char config_path[512];
-        if (mcp_find_config_path(config_path, sizeof(config_path)) == 0) {
-            if (mcp_client_load_config(&session->mcp_client, config_path) == 0) {
-                if (mcp_client_connect_servers(&session->mcp_client) == 0) {
-                    if (mcp_client_register_tools(&session->mcp_client, &session->tools) != 0) {
-                        ui_printf(UI_ERR, "Warning: Failed to register MCP tools\n");
-                    }
-                }
+        MCPDiscoveryOptions discovery = {0};
+        if (session->mcp_trust_prompt_enabled) {
+            discovery.trust_prompt = mcp_trust_prompt;
+        }
+        if (mcp_client_discover_config(&session->mcp_client, &discovery) == 0 &&
+            mcp_client_connect_servers(&session->mcp_client) == 0) {
+            if (mcp_client_register_tools(&session->mcp_client, &session->tools) != 0) {
+                ui_printf(UI_ERR, "Warning: Failed to register MCP tools\n");
             }
         }
     }
