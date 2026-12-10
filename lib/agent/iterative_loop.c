@@ -120,7 +120,9 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             return -1;
         }
 
-        int iteration_max_tokens = token_usage.available_response_tokens;
+        int iteration_max_tokens = session->session_data.config.max_tokens != -1
+                                       ? session->session_data.config.max_tokens
+                                       : token_usage.available_response_tokens;
         LOG_DEBUG("Using %d max_tokens for tool loop iteration %d", iteration_max_tokens, loop_count);
 
         LLMRoundTripResult rt;
