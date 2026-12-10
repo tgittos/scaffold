@@ -154,8 +154,8 @@ int recap_generate(AgentSession* session, int max_messages) {
     const char* recap_template =
         "You are resuming a conversation. Here are the most recent messages:\n\n"
         "%s\n"
-        "Please provide a very brief recap (2-3 sentences max) of what was being discussed, "
-        "and ask how you can continue to help. Be warm and conversational.";
+        "In 2-3 sentences, say where the work left off and what the next step is. "
+        "Do not offer options or ask how to help.";
 
     size_t prompt_size = strlen(recap_template) + strlen(recent_messages) + 1;
     char* recap_prompt = malloc(prompt_size);
@@ -210,7 +210,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     /* No tools are sent, so the session prompt, which describes them, would
      * invite tool calls nothing can run. */
     SystemPromptParts sys_parts = {
-        .base_prompt = "You are a helpful assistant. Reply in plain text; no tools are available for this reply.",
+        .base_prompt = "You are a helpful assistant. Reply in plain text.",
         .dynamic_context = NULL
     };
 
