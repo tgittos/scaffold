@@ -123,9 +123,9 @@ It's written in C and compiled with [Cosmopolitan](https://github.com/jart/cosmo
 - **LLM providers**: Anthropic, OpenAI, Codex (ChatGPT subscription via OAuth), and anything API-compatible (LM Studio, Ollama, etc.)
 - **Codex auth**: OAuth2 with PKCE, encrypted token storage and automatic refresh
 - **Extended thinking**: native support for reasoning models (Claude, Qwen, DeepSeek)
-- **Prompt caching**: system prompts are split for Anthropic and OpenAI to get more cache hits
+- **Prompt caching**: the system prompt is split into a base and a dynamic section -- Anthropic gets explicit ephemeral cache markers, while OpenAI relies on automatic prefix caching
 - **Vision**: attach images for multimodal models
-- **Tools**: 54 built-in tools covering file I/O, shell, web fetch, PDF processing and package management
+- **Tools**: 25 built-in tools covering file I/O, shell, web fetch, PDF processing, package management, memory and orchestration
 - **Memory**: semantic long-term memory in an HNSWLIB vector store, persisted across sessions
 - **MCP**: Model Context Protocol client with stdio, HTTP and SSE transports
 - **Plugins**: JSON-RPC 2.0 plugin protocol — drop executables into `~/.local/scaffold/plugins/` to register tools in any language
