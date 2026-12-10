@@ -196,7 +196,9 @@ def apply_patch(patch: str) -> dict:
         *** End Patch
 
     Rules:
-        - @@ finds the first matching line in the file (not a line number)
+        - @@ <line> moves the search past the first line matching <line> (not a line number);
+          the anchor line itself is kept, so + lines after it are inserted below it
+        - To change the anchor line itself, omit the @@ and write it as a - line
         - Space-prefixed lines are context that must match existing content
         - Use - to remove lines, + to add lines
         - Multiple @@ anchors narrow the search scope progressively
