@@ -245,6 +245,22 @@ void test_status_line_never_stored_in_conversation_history(void) {
     free_script(&script);
 }
 
+/* A configured max_tokens caps every round, not just the first: providers
+ * reject output budgets above the model's limit (e.g. 128000), and the
+ * remaining context window is usually far larger. */
+void test_follow_up_round_uses_configured_max_tokens(void) {
+    CallScript script = {0};
+    start_session(&script);
+    g_session.session_data.config.max_tokens = 4321;
+
+    TEST_ASSERT_EQUAL_INT(0, run_tool_workflow());
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(1, script.call_count);
+    TEST_ASSERT_NOT_NULL(script.bodies[0]);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(script.bodies[0], ":4321"), script.bodies[0]);
+
+    free_script(&script);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_format_status_normal);
@@ -257,5 +273,6 @@ int main(void) {
     RUN_TEST(test_append_status_null_status_leaves_payload_unused);
     RUN_TEST(test_status_line_appears_each_round_and_increments);
     RUN_TEST(test_status_line_never_stored_in_conversation_history);
+    RUN_TEST(test_follow_up_round_uses_configured_max_tokens);
     return UNITY_END();
 }
