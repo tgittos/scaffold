@@ -52,6 +52,7 @@ struct Tty {
     std::thread pump_thread;
     std::atomic<bool> stop{false};
     std::function<void(std::string)> choose;  // the open Choice's callback
+    std::function<void()> choose_cancel;      // run when the open Choice is dismissed
     std::string draft;                        // the prompt's text, UI thread only
 
     ~Tty() {
@@ -187,9 +188,12 @@ void close_choice(bool picked, const std::string& value) {
     Tty* tty = ui().tty.get();
     if (!tty || !tty->choose) return;
     std::function<void(std::string)> cb = std::move(tty->choose);
+    std::function<void()> cancel = std::move(tty->choose_cancel);
     tty->choose = nullptr;
+    tty->choose_cancel = nullptr;
     dispatch(ev::CloseChoice{});
     if (picked) cb(value);
+    else if (cancel) cancel();
 }
 
 std::unique_ptr<Tty> open_tty() {
@@ -498,15 +502,21 @@ void ui_table(const char* const* headers, int ncols, const char* const* cells, i
 
 int ui_choose(const char* title, const UiChoice* choices, int count, const char* initial,
               void (*on_choose)(const char*, void*), void* ctx) {
+    return ui_choose_ex(title, choices, count, initial, on_choose, nullptr, ctx);
+}
+
+int ui_choose_ex(const char* title, const UiChoice* choices, int count, const char* initial,
+                 void (*on_choose)(const char*, void*), void (*on_cancel)(void*), void* ctx) {
     if (!choices || count <= 0 || !on_choose) return -1;
     try {
         Ui& u = ui();
         Choice c{str(title), {}, str(initial)};
-        for (int i = 0; i < count; i++) c.items.push_back({str(choices[i].label), str(choices[i].value), ""});
+        for (int i = 0; i < count; i++) c.items.push_back({str(choices[i].label), str(choices[i].value), str(choices[i].hint)});
         {
             std::lock_guard<std::mutex> lock(u.mu);
             if (!u.active || !u.tty) return -1;
             u.tty->choose = [on_choose, ctx](std::string v) { on_choose(v.c_str(), ctx); };
+            u.tty->choose_cancel = on_cancel ? std::function<void()>([on_cancel, ctx] { on_cancel(ctx); }) : nullptr;
         }
         dispatch(ev::OpenChoice{std::move(c)});
         return 0;

@@ -64,7 +64,7 @@ static char *openai_build_auth_url(const char *client_id, const char *redirect_u
     return url;
 }
 
-static OAuth2Error parse_token_response(const char *json_data, long http_status,
+OAuth2Error oauth_parse_token_response(const char *json_data, long http_status,
                                          char *access_token, size_t at_len,
                                          char *refresh_token, size_t rt_len,
                                          int64_t *expires_in) {
@@ -134,7 +134,7 @@ static OAuth2Error openai_exchange_code(const char *client_id, const char *clien
         return OAUTH2_ERROR_NETWORK;
     }
 
-    OAuth2Error err = parse_token_response(response.data, response.http_status,
+    OAuth2Error err = oauth_parse_token_response(response.data, response.http_status,
                                             access_token, at_len,
                                             refresh_token, rt_len, expires_in);
     cleanup_response(&response);
@@ -161,7 +161,7 @@ static OAuth2Error openai_refresh_token(const char *client_id, const char *clien
         return OAUTH2_ERROR_NETWORK;
     }
 
-    OAuth2Error err = parse_token_response(response.data, response.http_status,
+    OAuth2Error err = oauth_parse_token_response(response.data, response.http_status,
                                             access_token, at_len,
                                             new_refresh_token, rt_len, expires_in);
     cleanup_response(&response);

@@ -257,7 +257,7 @@ void test_background_connect_settles_each_status_and_registers_tools_later(void)
         } else if (strcmp(infos[i].name, "untrusted") == 0) {
             TEST_ASSERT_EQUAL_STRING("project not trusted", infos[i].reason);
         } else if (strcmp(infos[i].name, "authme") == 0) {
-            TEST_ASSERT_NOT_NULL(strstr(infos[i].reason, "needs authorization"));
+            TEST_ASSERT_NOT_NULL(strstr(infos[i].reason, "needs sign-in"));
             TEST_ASSERT_EQUAL_STRING("", infos[i].log_path);
         }
     }

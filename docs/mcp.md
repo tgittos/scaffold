@@ -78,6 +78,33 @@ For servers that only implement the 2024-11-05 HTTP+SSE transport (a GET event s
 }
 ```
 
+### OAuth sign-in (HTTP servers)
+
+An HTTP server that answers 401 can be signed in to from the `/mcp` panel (see [Signing in](#signing-in)). Nothing needs configuring for servers that support dynamic client registration. Three optional keys under `oauth` cover the rest:
+
+```json
+{
+  "mcpServers": {
+    "remote-tools": {
+      "url": "https://mcp.example.com/mcp",
+      "oauth": {
+        "clientId": "my-registered-client",
+        "clientSecret": "${REMOTE_TOOLS_SECRET}",
+        "scope": "mcp.read mcp.write"
+      }
+    }
+  }
+}
+```
+
+| Key | Meaning |
+|-----|---------|
+| `oauth.clientId` | A client you registered with the authorization server. Without it Scaffold registers one itself (RFC 7591) |
+| `oauth.clientSecret` | The secret of that client; omit for a public client. `${VAR}` is expanded |
+| `oauth.scope` | Scope to request instead of the one the server advertises |
+
+Servers that run their own OAuth flow, such as `npx mcp-remote`, are stdio servers and are left alone.
+
 ## Environment variables
 
 Environment variables are expanded in `command`, `args`, `url`, and the values of `env` and `headers`, in every source:
@@ -126,19 +153,60 @@ HTTP requests send `Accept: application/json, text/event-stream`, `MCP-Protocol-
 
 HTTP requests are sent once (no retries) and redirects are not followed, so configured headers and the session id never go to another host.
 
-A 401 or 403 from an HTTP server fails the connection (or the tool call) with `MCP server '<name>' needs authorization (HTTP <status>)`. Sign-in is not supported yet.
+## Signing in
+
+### Panel
+
+In an interactive session `/mcp` opens a panel listing every server with its status, the reason and the config file it came from. Enter opens the actions for a server:
+
+| Action | Offered when | Effect |
+|--------|--------------|--------|
+| Sign in | the server needs sign-in | Starts the browser flow below |
+| Sign out | tokens are stored for the server | Deletes them and disconnects, leaving the server needing sign-in |
+| Reconnect | the server is connected, failed or needs sign-in | Disconnects and connects again |
+
+Esc closes the panel. Without the terminal UI `/mcp` prints the plain listing.
+
+### Flow
+
+1. Scaffold sends the server an unauthenticated request and reads the `WWW-Authenticate` challenge. The `resource_metadata` URL it names (else `/.well-known/oauth-protected-resource` for the server's URL, then for its origin) gives the authorization server (RFC 9728). That server's metadata is read from `/.well-known/oauth-authorization-server` or `/.well-known/openid-configuration` (RFC 8414, OIDC). Metadata that names another resource or issuer, lacks the authorization or token endpoint, or lists PKCE methods without `S256` is refused, as are endpoints that are not `https` (loopback `http` is allowed).
+2. The client is `oauth.clientId` if configured, else the client saved for this server and issuer, else a new public native client registered at the server's `registration_endpoint`. Without a registration endpoint the panel asks for `oauth.clientId`.
+3. Scaffold listens on `127.0.0.1` on a random port and opens the authorization URL in the browser (not in SSH, Codespaces or display-less sessions). The URL is also shown in the panel. It carries PKCE (`S256`), `state`, the `redirect_uri` `http://127.0.0.1:<port>/callback`, the scope (`oauth.scope`, else the challenge's `scope`, else the metadata's `scopes_supported`) and `resource=<server URL>` (RFC 8707, lowercase scheme and host, no fragment).
+4. The redirect must carry the same `state`, and the issuer in `iss` when present (required when the server advertises `authorization_response_iss_parameter_supported`). A redirect that fails the check gets the error page and sign-in keeps waiting. An `error` parameter ends the sign-in.
+5. The code is exchanged at the token endpoint (with `code_verifier` and `resource`), the tokens are stored, and the server reconnects. Its tools are registered before the next request, with no restart.
+
+The page the browser shows is `data/oauth/callback.html`, embedded at build time; the status, server name and message are HTML-escaped. Choosing Cancel or pressing Esc in the panel closes the listener; a sign-in nobody completes ends after five minutes.
+
+### Token storage
+
+Tokens, the registered client and its secret live in `$SCAFFOLD_HOME/oauth2.db` (mode 0600, AES-256-GCM, the store OpenAI login uses). Two rows per server:
+
+- provider `mcp-binding`, account `sha256(<canonical server URL>)`: the issuer, token endpoint and client used for that server. A client from dynamic registration is reused while the issuer is unchanged.
+- provider `mcp`, account `sha256(<canonical server URL> "\n" <issuer>)`: the access and refresh tokens.
+
+Subagents, workers and supervisors read the same file, so a sign-in made in the interactive session applies to them. Tokens, client secrets and authorization codes are never logged or printed.
+
+### Using tokens
+
+A stored token is sent as `Authorization: Bearer` on every request to its server (unless the server's `headers` set `Authorization`). A token within 60 seconds of expiry is refreshed first. A 401 to a token that was sent refreshes it once and retries once; if there is no refresh token or the refresh fails, the server needs sign-in. A 403 `insufficient_scope` is never retried: the server becomes "needs additional permissions" and signing in again requests the union of the scopes.
+
+A server that starts refusing during a session (for example a revoked token) returns to needing sign-in and its tool calls fail with `needs authorization ... sign in with /mcp` until you sign in again.
+
+### Non-interactive runs
+
+One-shot, `--json`, subagent, worker and supervisor runs never open a browser or listen for a callback. They use stored tokens, refreshing silently. A server with no usable token is skipped with the status `needs sign-in (run scaffold and use /mcp)`; run `scaffold` interactively and sign in from `/mcp`.
 
 stdio servers are started with `execvp`, so `command` may be a bare name such as `npx`. Requests and responses are single-line JSON; lines that are not the response to the pending request are discarded. A request waits up to 30 seconds.
 
 ## Startup status
 
-Each server is connecting, connected (N tools), needs authorization, failed (with a short reason) or skipped (a project server that is not trusted). Nothing is printed per server. When every server has settled, scaffold prints one line, omitting zero counts and printing nothing when no servers are configured:
+Each server is connecting, connected (N tools), needs sign-in, failed (with a short reason) or skipped (a project server that is not trusted). Nothing is printed per server. When every server has settled, scaffold prints one line, omitting zero counts and printing nothing when no servers are configured:
 
 ```
 MCP: 3 connected, 4 need sign-in, 1 failed — /mcp for details
 ```
 
-Non-interactive runs print the same line without the hint on stderr; with `--json` it is a `{"type":"system","subtype":"mcp",...}` event on stdout. Failure reasons go to the scaffold log. Quitting aborts connects still in flight. In interactive mode `/mcp` lists each server with its status, reason, config source and log path.
+Non-interactive runs print the same line without the hint on stderr; with `--json` it is a `{"type":"system","subtype":"mcp",...}` event on stdout. Failure reasons go to the scaffold log. Quitting aborts connects still in flight. In interactive mode `/mcp` opens the server panel (see [Signing in](#signing-in)).
 
 ### Server stderr
 

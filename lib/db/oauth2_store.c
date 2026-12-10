@@ -25,7 +25,7 @@
 
 #define MAX_PROVIDERS          8
 #define MAX_PENDING_AUTHS      16
-#define PENDING_AUTH_TTL_S     300
+#define PENDING_AUTH_TTL_S     900
 #define TOKEN_REFRESH_MARGIN_S 60
 #define VERIFIER_BYTES         32
 #define STATE_BYTES            16
@@ -525,8 +525,21 @@ OAuth2Error oauth2_store_complete_auth(oauth2_store_t *o, const char *state,
 
     if (err != OAUTH2_OK) { result = err; goto zeroize; }
 
-    int64_t now = (int64_t)time(NULL);
-    int64_t expires_at = now + expires_in;
+    result = oauth2_store_put_token(o, ops->name, account_id, access_token,
+                                    refresh_token, (int64_t)time(NULL) + expires_in);
+
+zeroize:
+    mbedtls_platform_zeroize(access_token, sizeof(access_token));
+    mbedtls_platform_zeroize(refresh_token, sizeof(refresh_token));
+    return result;
+}
+
+OAuth2Error oauth2_store_put_token(oauth2_store_t *o, const char *provider,
+                                    const char *account_id, const char *access_token,
+                                    const char *refresh_token, int64_t expires_at) {
+    if (!o || !provider || !account_id || !access_token)
+        return OAUTH2_ERROR_INVALID;
+    if (!refresh_token) refresh_token = "";
 
     char *enc_at = NULL;
     char *enc_rt = NULL;
@@ -536,13 +549,13 @@ OAuth2Error oauth2_store_complete_auth(oauth2_store_t *o, const char *state,
         if (!enc_at || !enc_rt) {
             free(enc_at);
             free(enc_rt);
-            result = OAUTH2_ERROR_STORAGE;
-            goto zeroize;
+            return OAUTH2_ERROR_STORAGE;
         }
     }
 
+    int64_t now = (int64_t)time(NULL);
     BindOAuth2Upsert params = {
-        .provider     = ops->name,
+        .provider     = provider,
         .account_id   = account_id,
         .access_token = enc_at ? enc_at : access_token,
         .refresh_token = enc_rt ? enc_rt : refresh_token,
@@ -562,13 +575,7 @@ OAuth2Error oauth2_store_complete_auth(oauth2_store_t *o, const char *state,
 
     free(enc_at);
     free(enc_rt);
-
-    result = (rc >= 0) ? OAUTH2_OK : OAUTH2_ERROR_STORAGE;
-
-zeroize:
-    mbedtls_platform_zeroize(access_token, sizeof(access_token));
-    mbedtls_platform_zeroize(refresh_token, sizeof(refresh_token));
-    return result;
+    return (rc >= 0) ? OAUTH2_OK : OAUTH2_ERROR_STORAGE;
 }
 
 /* ========================================================================= */
@@ -678,11 +685,10 @@ static OAuth2Error do_refresh_and_store(oauth2_store_t *o,
     return OAUTH2_OK;
 }
 
-OAuth2Error oauth2_store_get_access_token(oauth2_store_t *o, const char *provider,
-                                           const char *account_id,
-                                           const char *client_id,
-                                           const char *client_secret,
-                                           OAuth2TokenResult *result) {
+static OAuth2Error get_access_token_impl(oauth2_store_t *o, const char *provider,
+                                         const char *account_id, const char *client_id,
+                                         const char *client_secret, bool force,
+                                         OAuth2TokenResult *result) {
     if (!o || !provider || !account_id || !result)
         return OAUTH2_ERROR_INVALID;
 
@@ -706,7 +712,7 @@ OAuth2Error oauth2_store_get_access_token(oauth2_store_t *o, const char *provide
     if (ret != OAUTH2_OK) goto cleanup;
 
     int64_t now = (int64_t)time(NULL);
-    if (expires_at > now + TOKEN_REFRESH_MARGIN_S) {
+    if (!force && expires_at > now + TOKEN_REFRESH_MARGIN_S) {
         snprintf(result->access_token, sizeof(result->access_token), "%s", ctx->plain_at);
         result->expires_at = expires_at;
         goto cleanup;
@@ -724,6 +730,20 @@ cleanup:
     mbedtls_platform_zeroize(ctx, sizeof(*ctx));
     free(ctx);
     return ret;
+}
+
+OAuth2Error oauth2_store_get_access_token(oauth2_store_t *o, const char *provider,
+                                           const char *account_id, const char *client_id,
+                                           const char *client_secret,
+                                           OAuth2TokenResult *result) {
+    return get_access_token_impl(o, provider, account_id, client_id, client_secret, false, result);
+}
+
+OAuth2Error oauth2_store_refresh_access_token(oauth2_store_t *o, const char *provider,
+                                               const char *account_id, const char *client_id,
+                                               const char *client_secret,
+                                               OAuth2TokenResult *result) {
+    return get_access_token_impl(o, provider, account_id, client_id, client_secret, true, result);
 }
 
 /* ========================================================================= */

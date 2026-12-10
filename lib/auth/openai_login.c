@@ -1,6 +1,7 @@
 #include "openai_login.h"
 #include "openai_oauth_provider.h"
 #include "oauth_callback_server.h"
+#include "oauth_local.h"
 #include "jwt_decode.h"
 #include "../util/app_home.h"
 #include "../util/process_spawn.h"
@@ -15,31 +16,8 @@
 #include <pthread.h>
 
 #define CALLBACK_TIMEOUT 300
-#define ENCRYPTION_SALT  "scaffold-oauth2-v1"
-#define ENCRYPTION_KEY_LEN 32
 #define ACCOUNT_ID_KEY   "https://api.openai.com/auth"
 #define ACCOUNT_ID_FIELD "chatgpt_account_id"
-
-/* Derive a per-user encryption key from UID + hostname + salt.
- *
- * Threat model: the key contains no secret material; file permissions
- * (0600, enforced by create_store) are the primary security boundary.
- * The key exists to ensure tokens encrypted on one user/machine cannot be
- * decrypted by another, and to deter casual hex-editor snooping.
- *
- * A proper OS keychain (macOS Keychain, libsecret, Windows DPAPI) would
- * be stronger, but Cosmopolitan's single-binary portability model makes
- * linking platform-specific keychain libraries infeasible.  If keychain
- * integration becomes possible, replace this derivation with a keychain-
- * stored random key and re-encrypt existing tokens on first use. */
-static void derive_encryption_key(unsigned char out[ENCRYPTION_KEY_LEN]) {
-    char material[512];
-    char hostname[256] = {0};
-    gethostname(hostname, sizeof(hostname) - 1);
-    snprintf(material, sizeof(material), "%s:%u:%s", ENCRYPTION_SALT, (unsigned)getuid(), hostname);
-    mbedtls_sha256((const unsigned char *)material, strlen(material), out, 0);
-    mbedtls_platform_zeroize(material, sizeof(material));
-}
 
 /* Wildcard account_id for providers like OpenAI where account is
  * embedded in the JWT rather than known before auth completes. */
@@ -73,48 +51,9 @@ void openai_auth_cleanup(void) {
     pthread_mutex_unlock(&g_store_mutex);
 }
 
-static int is_headless_env(void) {
-    if (getenv("SSH_CLIENT") || getenv("SSH_TTY")) return 1;
-    if (getenv("CODESPACES") || getenv("REMOTE_CONTAINERS")) return 1;
-#ifdef __linux__
-    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return 1;
-#endif
-    return 0;
-}
-
-static void open_browser(const char *url) {
-    pid_t pid;
-#ifdef __APPLE__
-    char *args[] = { "open", (char *)url, NULL };
-#else
-    char *args[] = { "xdg-open", (char *)url, NULL };
-#endif
-    process_spawn_devnull(args, &pid);
-}
-
 static oauth2_store_t *create_store(const char *db_path) {
-    unsigned char key[ENCRYPTION_KEY_LEN];
-    derive_encryption_key(key);
-
-    /* Set restrictive umask before creating the DB file to prevent a window
-     * where the file exists with default permissions (TOCTOU). */
-    mode_t old_mask = umask(0077);
-
-    OAuth2Config cfg = {
-        .db_path = db_path,
-        .redirect_uri = OPENAI_REDIRECT_URI,
-        .encryption_key = key,
-        .encryption_key_len = ENCRYPTION_KEY_LEN,
-    };
-    oauth2_store_t *store = oauth2_store_create(&cfg);
-    umask(old_mask);
-    mbedtls_platform_zeroize(key, sizeof(key));
-    if (!store) return NULL;
-
-    /* Belt-and-suspenders: also chmod in case the file pre-existed */
-    chmod(db_path, 0600);
-
-    if (oauth2_store_register_provider(store, openai_oauth_provider_ops()) != 0) {
+    oauth2_store_t *store = oauth_local_store_open(db_path, OPENAI_REDIRECT_URI);
+    if (store && oauth2_store_register_provider(store, openai_oauth_provider_ops()) != 0) {
         oauth2_store_destroy(store);
         return NULL;
     }
@@ -163,8 +102,8 @@ int openai_login(const char *db_path) {
         return -1;
     }
 
-    if (!is_headless_env()) {
-        open_browser(auth.auth_url);
+    if (!oauth_local_is_headless()) {
+        oauth_local_open_browser(auth.auth_url);
         ui_printf(UI_OUT, "Opening browser for authentication...\n");
     }
 

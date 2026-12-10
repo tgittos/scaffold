@@ -666,6 +666,10 @@ The Codex provider uses OpenAI's Responses API format (different from Chat Compl
 - Auth: `chatgpt-account-id` header alongside Bearer token
 - Assistant messages with embedded `tool_calls` are expanded into structured `function_call` items (with `call_id`, `name`, `arguments`) so the API can correlate them with subsequent `function_call_output` items
 
+### MCP server sign-in
+
+HTTP MCP servers reuse the same store and callback listener (`lib/mcp/mcp_oauth.c`, `mcp_signin.c`, `lib/auth/oauth_local.c`). `/mcp` starts `mcp_signin_start()`, which discovers the authorization server (RFC 9728 then RFC 8414/OIDC), uses the configured client or registers one, listens on a random loopback port (`oauth_callback_listen()`), validates `state` and `iss`, exchanges the code with `resource=<server URL>` and stores two encrypted rows in `oauth2.db` (a per-server binding with issuer, token endpoint and client, and the tokens). The HTTP transport asks `mcp_oauth_access_token()` for a bearer before each request and refreshes once after a 401; the client then reconnects the server (`mcp_client_reconnect_server()`), and its tools register before the next request. Connects never prompt or open a browser; a server without a usable token is reported as needing sign-in.
+
 ## Prompt Caching Architecture
 
 System prompts are split into two parts to maximize cache hits across API requests within a session:

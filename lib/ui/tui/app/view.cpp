@@ -254,7 +254,15 @@ Element App(const AppProps& p, Hooks& h) {
     rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
-        rows.push_back(with_margin(Text({.bold = true}, s.choice->title), input_margin));
+        /* The first line of the title is the heading; further lines are detail. */
+        const std::string& title = s.choice->title;
+        const size_t nl = title.find('\n');
+        rows.push_back(with_margin(Text({.bold = true}, title.substr(0, nl)), input_margin));
+        for (size_t at = nl; at != std::string::npos;) {
+            const size_t next = title.find('\n', at + 1);
+            rows.push_back(Text({.dim = true}, title.substr(at + 1, next == std::string::npos ? next : next - at - 1)));
+            at = next;
+        }
         rows.push_back(SelectList({.items = s.choice->items,
                                    .initial = s.choice->initial,
                                    .focus_id = "choice",

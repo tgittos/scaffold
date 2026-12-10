@@ -69,9 +69,56 @@ void test_lists_status_reason_and_log_per_server(void) {
     free(out);
 }
 
+static MCPServerInfo info_with(MCPServerStatus status) {
+    MCPServerInfo i = {0};
+    snprintf(i.name, sizeof(i.name), "docs");
+    i.status = status;
+    return i;
+}
+
+static void assert_actions(MCPServerStatus status, int signed_in, const char *want) {
+    MCPServerInfo i = info_with(status);
+    const char *values[4];
+    int n = mcp_panel_actions(&i, signed_in, values);
+    char got[64] = "";
+    for (int k = 0; k < n; k++) {
+        strcat(got, k ? "," : "");
+        strcat(got, values[k]);
+    }
+    TEST_ASSERT_EQUAL_STRING(want, got);
+}
+
+void test_panel_offers_actions_by_status(void) {
+    assert_actions(MCP_STATUS_NEEDS_AUTH, 0, "signin,reconnect,back");
+    assert_actions(MCP_STATUS_NEEDS_AUTH, 1, "signin,signout,reconnect,back");
+    assert_actions(MCP_STATUS_CONNECTED, 1, "signout,reconnect,back");
+    assert_actions(MCP_STATUS_CONNECTED, 0, "reconnect,back");
+    assert_actions(MCP_STATUS_FAILED, 0, "reconnect,back");
+    assert_actions(MCP_STATUS_SKIPPED, 0, "back");
+    assert_actions(MCP_STATUS_CONNECTING, 0, "back");
+}
+
+void test_panel_row_shows_status_reason_and_source(void) {
+    MCPServerInfo i = info_with(MCP_STATUS_NEEDS_AUTH);
+    snprintf(i.reason, sizeof(i.reason), "needs sign-in");
+    snprintf(i.source, sizeof(i.source), "/p/.mcp.json");
+    char label[128], hint[256];
+    mcp_panel_row(&i, label, sizeof(label), hint, sizeof(hint));
+    TEST_ASSERT_EQUAL_STRING("docs  needs sign-in", label);
+    TEST_ASSERT_EQUAL_STRING("needs sign-in \xc2\xb7 /p/.mcp.json", hint);
+
+    i = info_with(MCP_STATUS_CONNECTED);
+    i.tool_count = 3;
+    mcp_panel_row(&i, label, sizeof(label), hint, sizeof(hint));
+    TEST_ASSERT_EQUAL_STRING("docs  connected (3 tools)", label);
+    TEST_ASSERT_EQUAL_STRING("", hint);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_no_servers_configured);
     RUN_TEST(test_lists_status_reason_and_log_per_server);
+    RUN_TEST(test_panel_offers_actions_by_status);
+    RUN_TEST(test_panel_row_shows_status_reason_and_source);
     return UNITY_END();
 }

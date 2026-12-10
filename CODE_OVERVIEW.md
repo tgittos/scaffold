@@ -74,7 +74,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`task_store.c/h`** - SQLite-based persistent task storage with hierarchies and dependencies
 - **`goal_store.c/h`** - GOAP goal persistence: goal state, world state, plan_document (TEXT column), per-project scoping (`project` column stamped on insert from `goal_project_key()`, which uses the same `project_scope_index_name` helper as the todo store; `goal_store_list_by_project()`; pre-scoping rows keep a NULL project and are never listed or respawned), supervisor PID and heartbeat tracking (`supervisor_heartbeat_at`, written by `goal_store_heartbeat()`), lock/unlock API for atomic read-modify-write sequences, `goal_store_update_plan_document()`, schema migration for existing DBs
 - **`action_store.c/h`** - GOAP action persistence: hierarchy (compound/primitive), preconditions/effects, readiness queries, work_item_id correlation for dispatch tracking. `action_store_has_actions()` returns true if any actions exist for a goal.
-- **`oauth2_store.c/h`** - OAuth2 token management with PKCE, AES-256-GCM encryption, vtable-based provider pattern (unified `refresh_token` callback with optional rotation, nullable `revoke_token` hook), auto-refresh with 60s margin, heap-allocated refresh context, value-copied provider ops, `oauth2_error_string()` utility
+- **`oauth2_store.c/h`** - OAuth2 token management with PKCE, AES-256-GCM encryption, vtable-based provider pattern (unified `refresh_token` callback with optional rotation, nullable `revoke_token` hook), auto-refresh with 60s margin (`oauth2_store_refresh_access_token()` forces one), `oauth2_store_put_token()` for rows written without an exchange, heap-allocated refresh context, value-copied provider ops, `oauth2_error_string()` utility
 - **`sqlite_dal.c/h`** - SQLite data access layer with recursive mutex protection (supports nested locking for atomic read-modify-write), ref-counted shared connections, schema initialization, and common query patterns
 - **`hnswlib_wrapper.cpp/h`** - C++ wrapper for HNSW vector indexing
 
@@ -204,7 +204,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`slash_commands.c/h`** - Slash command registry and dispatch. Commands registered with `slash_command_register_turn` (`/recap`) run on the executor as unsaved turns through `slash_command_run_turn`, which brackets the dispatch with `ui_turn_start(UI_TURN_UNSAVED)`/`ui_turn_end`; `slash_command_is_turn()` tells the REPL which ones. Returns `SLASH_NOT_FOUND` (-2) for unknown commands (prints error; never forwarded to LLM). Exposes `repl_should_forward_to_llm` helper used by the REPL.
 - **`memory_commands.c/h`** - Interactive `/memory` slash commands for direct memory management; `sessions` lists, deletes and prunes conversation sessions by running the `vector_db` session operations, so it applies their gates; `indices` shows each index's kind, document and vector counts and date range; `list` and `search` show one table row per chunk through `ui_table`: the ID, a Details cell (type and importance, timestamp, source on separate lines) and the content
 - **`task_commands.c/h`** - `/tasks` command for viewing task store entries; `/tasks` (ID, Status, Priority, Content, grouped by status) and `/tasks ready` (ID, Priority, Content) are tables through `ui_table`, coloured by status
-- **`mcp_commands.c/h`** - `/mcp` command: one block per MCP server (status, reason, source, log path) from `mcp_client_snapshot()`
+- **`mcp_commands.c/h`** - `/mcp` command: a `ui_choose_ex()` panel (server list, then per-server Sign in / Sign out / Reconnect, then a pending-sign-in panel showing the URL with Cancel) over `mcp_client_snapshot()`, `mcp_signin_start()`, `mcp_client_reconnect_server()` and `mcp_client_sign_out()`; plain per-server blocks (status, reason, source, log path) without the terminal UI
 - **`agent_commands.c/h`** - `/agents` command for subagent and supervisor status; supervisors (ID, PID, Elapsed, Goal) and subagents (ID, Status, Elapsed, Task, under a running/done/failed summary) are tables through `ui_table`
 - **`goal_commands.c/h`** - `/goals` command for GOAP goal listing (current project only: action/state counts, `stalled` status, supervisor log path) and action tree display
 - **`model_commands.c/h`** - `/model` command: no args opens the configured tiers as a list to pick from (`ui_choose`; usage without the terminal sink), `list` shows tiers, `<name>` switches model
@@ -250,11 +250,13 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 
 #### `lib/mcp/` - Model Context Protocol
 - **`mcp_config_discovery.c/h`** - Layered config discovery (user home, `~/.claude.json`, project `scaffold.config.json`, project `.mcp.json`) and the per-git-root project trust store
-- **`mcp_client.c/h`** - MCP client implementation and server management; `mcp_send_request()` adds the `_meta` envelope (protocol version, client info, capabilities) to every request outside the legacy era and sends single-line JSON
+- **`mcp_client.c/h`** - MCP client implementation and server management (`mcp_client_reconnect_server()`, `mcp_client_sign_out()`, `mcp_client_start_action()` for live reconnects); `mcp_send_request()` adds the `_meta` envelope (protocol version, client info, capabilities) to every request outside the legacy era and sends single-line JSON
 - **`mcp_discover.c/h`** - Protocol era negotiation: `server/discover` probe, then legacy `initialize` / `notifications/initialized`, then (HTTP only) HTTP+SSE
 - **`mcp_transport.c/h`** - Transport abstraction layer using strategy pattern; request parsing and synthesized JSON-RPC error helpers
 - **`mcp_transport_stdio.c`** - STDIO transport for local MCP processes (`execvp`, newline-framed, response matched by request id, notifications dropped; server stderr appended to `logs/mcp-<server>.log`)
-- **`mcp_transport_http.c`** - HTTP transport: Streamable HTTP POST with `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Session-Id` headers, JSON or SSE replies, 401/403 reported as a "needs authorization" JSON-RPC error, and the deprecated HTTP+SSE mode (background GET stream thread)
+- **`mcp_transport_http.c`** - HTTP transport: Streamable HTTP POST with `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Session-Id` and (from `MCPTransport.auth_token`) `Authorization: Bearer` headers, JSON or SSE replies, one refresh-and-retry after a 401 to a sent token, 401/403 reported as a "needs authorization" JSON-RPC error, and the deprecated HTTP+SSE mode (background GET stream thread)
+- **`mcp_oauth.c/h`** - OAuth for HTTP servers: WWW-Authenticate parsing, RFC 9728 / RFC 8414 / OIDC discovery, dynamic client registration, authorization URL (PKCE, state, `resource`), token exchange and refresh through an `oauth2_store` provider (the endpoints travel in a thread-local, since the vtable has no instance state), per-server binding and token rows in `oauth2.db`, `mcp_oauth_access_token()` for the transport, and the callback page renderer
+- **`mcp_signin.c/h`** - One interactive sign-in on its own thread: probe, discover, choose client, loopback listener, browser, redirect validation (state, `iss`), code exchange, binding save; cancellable, 5-minute default timeout
 - **`mcp_sse_parser.c/h`** - Incremental `text/event-stream` parser and response-by-id lookup
 
 #### `lib/services/` - Service Container
@@ -266,7 +268,8 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 #### `lib/auth/` - OAuth2 Authentication
 - **`openai_login.c/h`** - Login orchestrator: `openai_login()` (PKCE flow with auto-detected headless), `openai_logout()`, `openai_get_codex_credentials()` (token + account ID retrieval), `openai_refresh_credential()` (credential provider callback for session-level refresh), `openai_auth_cleanup()` (persistent store teardown). Persistent module-level store reused across calls for the same db_path
 - **`openai_oauth_provider.c/h`** - OpenAI OAuth2 provider ops vtable: auth URL construction (PKCE + `codex_cli_simplified_flow`), code exchange, unified refresh token callback with rotation
-- **`oauth_callback_server.c/h`** - Single-request localhost HTTP server for receiving OAuth redirect on port 1455 with `select()` timeout
+- **`oauth_callback_server.c/h`** - Single-request localhost HTTP server for receiving OAuth redirect on port 1455 with `select()` timeout; also a listener API (`oauth_callback_listen()` on any port, `oauth_callback_next()` skipping non-`/callback` requests and honouring a cancel flag, `oauth_callback_respond()`) for flows that answer after acting on the redirect
+- **`oauth_local.c/h`** - Shared by OpenAI login and MCP sign-in: the per-user encrypted store (`oauth_local_store_open()`), headless detection and browser launch
 - **`jwt_decode.c/h`** - JWT payload decoding: base64url decode via mbedTLS, nested claim extraction (`https://api.openai.com/auth` -> `chatgpt_account_id`)
 
 #### `lib/orchestrator/` - Scaffold Orchestration
@@ -405,6 +408,9 @@ The test directory mirrors the source structure:
 - **`test_mcp_negotiation.c`** - Era negotiation, headers, SSE replies, HTTP+SSE fallback, 401 handling and stdio framing against `mock_mcp_http_server.c` and a shell-script stdio server
 - **`test_mcp_sse_parser.c`** - SSE parser tests
 - **`test_mcp_startup.c`** - Server stderr capture to the log file, summary counts, background connect and late tool registration
+- **`test_mcp_oauth.c`** - Challenge parsing, discovery, dynamic registration, authorization URL, binding storage, callback page escaping
+- **`test_mcp_signin.c`** - Sign-in flow against the mock OAuth server: code exchange with `resource`, client caching, state and issuer checks, error parameter, cancel
+- **`test_mcp_oauth_connect.c`** - Token use at connect, refresh on 401, expired refresh, insufficient scope, non-interactive reasons, live reconnect, sign-out
 
 #### `test/messaging/` - Messaging Tests
 - **`test_message_poller.c`** - Message poller background thread tests
@@ -520,6 +526,7 @@ Model Context Protocol support:
 - **Multi-Transport**: STDIO (local processes), HTTP, and SSE connections
 - **Era negotiation**: modern (`_meta` per request) or legacy (`initialize`, `Mcp-Session-Id`, HTTP+SSE), resolved per server at connect time
 - **Dynamic Discovery**: Tools fetched via JSON-RPC at connection time
+- **OAuth**: HTTP servers sign in through `mcp_signin.c` (started from the `/mcp` panel); tokens live in `oauth2.db` and are attached by the HTTP transport, which refreshes once on a 401. Runs without a user (`MCPClient.sign_in_available` = 0) never prompt; they report "needs sign-in (run scaffold and use /mcp)"
 - **Background connect**: `mcp_client_start_connect()` runs one thread per server in interactive sessions; status, `mcp_client_snapshot()` and `mcp_format_summary()` expose it (used by the startup summary and `/mcp`)
 - **Namespaced Tools**: Registered as `mcp_{servername}_{toolname}`
 

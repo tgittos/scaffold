@@ -298,7 +298,7 @@ static void ignore_choice(const char *value, void *ctx) {
 
 static void test_choose_needs_terminal(void) {
     ui_init(UI_SINK_PLAIN, 0, 0);
-    const UiChoice choices[] = {{"a", "a"}};
+    const UiChoice choices[] = {{"a", "a", NULL}};
     TEST_ASSERT_EQUAL(-1, ui_choose("Pick", choices, 1, "a", ignore_choice, NULL));
 }
 

@@ -200,6 +200,7 @@ int session_init(AgentSession* session) {
     if (mcp_client_init(&session->mcp_client) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to initialize MCP client\n");
     } else {
+        session->mcp_client.sign_in_available = session->mcp_background;
         MCPDiscoveryOptions discovery = {0};
         if (session->mcp_trust_prompt_enabled) {
             discovery.trust_prompt = mcp_trust_prompt;

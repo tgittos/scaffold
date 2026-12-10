@@ -89,6 +89,11 @@ struct MCPTransport {
     int connected;
     char protocol_version[16];      /* Sent as MCP-Protocol-Version when non-empty */
     const int *cancel;              /* Owner-set flag; once non-zero, requests fail at once. NULL: never cancelled */
+    /* Bearer token source for HTTP requests; NULL for none. With `force`, the token is
+     * refreshed even if it has not expired. Returns 0 when a token was written, 1 when no
+     * sign-in is stored for the server (the transport then stops asking), -1 on failure. */
+    int (*auth_token)(const MCPServerConfig *config, int force, char *out, size_t out_size);
+    char auth_scope[256];           /* scope named by the last 401/403 challenge; empty when none */
 };
 
 static inline int mcp_transport_cancelled(const MCPTransport *transport) {
@@ -138,6 +143,7 @@ typedef struct {
     char *session_id;     /* Mcp-Session-Id issued by a legacy Streamable HTTP server */
     char *post_url;       /* HTTP+SSE message endpoint; NULL outside that mode */
     McpSseStream *stream; /* HTTP+SSE event stream; NULL outside that mode */
+    int no_oauth;         /* auth_token reported no stored sign-in; not asked again */
 } HttpTransportData;
 
 /*

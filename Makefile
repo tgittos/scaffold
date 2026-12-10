@@ -35,9 +35,10 @@ COMPILE_DEPS += $(VERSION_HEADER)
 
 GENERATED_DATA := $(BUILDDIR)/generated/prompt_data.h \
                   $(BUILDDIR)/generated/defaults.h \
-                  $(BUILDDIR)/generated/mode_prompts.h
+                  $(BUILDDIR)/generated/mode_prompts.h \
+                  $(BUILDDIR)/generated/oauth_callback_page.h
 
-$(GENERATED_DATA) &: data/prompts/scaffold_system.txt data/defaults.json scripts/gen_data.sh \
+$(GENERATED_DATA) &: data/prompts/scaffold_system.txt data/defaults.json data/oauth/callback.html scripts/gen_data.sh \
                      $(wildcard data/prompts/modes/*.txt)
 	@scripts/gen_data.sh "$(BUILDDIR)/generated"
 

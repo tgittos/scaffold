@@ -286,6 +286,16 @@ static void test_choice_replaces_prompt(void) {
     TEST_ASSERT_NOT_NULL(strstr(l.back().c_str(), "gpt-x"));
 }
 
+static void test_choice_title_lines_and_hints(void) {
+    AppState s;
+    reduce(s, ev::OpenChoice{{"Sign in to docs\nOpen https://as.test/authorize?x=1",
+                              {{"Cancel sign-in", "cancel", "Esc works too"}}}}, 0);
+    const std::vector<std::string> l = lines(view(s, 70, 10));
+    TEST_ASSERT_EQUAL_STRING("Sign in to docs", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("Open https://as.test/authorize?x=1", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "Cancel sign-in  Esc works too"));
+}
+
 static void test_choice_picks_and_cancels(void) {
     test::Replay r(Text({}, ""), {60, 10});
     Store<AppState> store(r.root().scheduler(), with_choice());
@@ -379,6 +389,7 @@ int main(void) {
     RUN_TEST(test_user_message_band_reaches_terminal);
     RUN_TEST(test_thinking_is_dim);
     RUN_TEST(test_choice_replaces_prompt);
+    RUN_TEST(test_choice_title_lines_and_hints);
     RUN_TEST(test_choice_picks_and_cancels);
     RUN_TEST(test_table_item_snapshot);
     RUN_TEST(test_footer_text);

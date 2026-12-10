@@ -16,6 +16,7 @@
 #include "../util/log.h"
 #include "mcp_transport.h"
 #include "mcp_sse_parser.h"
+#include "mcp_oauth.h"
 #include "network/http_client.h"
 #include <cJSON.h>
 #include <curl/curl.h>
@@ -105,6 +106,19 @@ static int user_set_header(const HttpTransportData *data, const char *name) {
     return 0;
 }
 
+/* Loads the stored bearer token unless the configuration sets its own Authorization.
+ * Returns 1 with the token in `out`, else 0. */
+static int stored_bearer(MCPTransport *transport, HttpTransportData *data, char *out, size_t size) {
+    if (!transport->auth_token || data->no_oauth || user_set_header(data, "Authorization")) {
+        return 0;
+    }
+    int rc = transport->auth_token(transport->config, 0, out, size);
+    if (rc > 0) {
+        data->no_oauth = 1;
+    }
+    return rc == 0;
+}
+
 static int is_plain_ascii(const char *s) {
     for (; *s; s++) {
         if ((unsigned char)*s < 0x20 || (unsigned char)*s > 0x7e) {
@@ -125,11 +139,13 @@ typedef struct {
     char method[128];
     char name[300];
     char session[1100];
+    char authorization[OAUTH2_MAX_TOKEN_LEN + 32];
 } GeneratedHeaders;
 
 static const char **build_post_headers(const MCPTransport *transport, const HttpTransportData *data,
-                                       const McpRequestInfo *info, GeneratedHeaders *scratch) {
-    const char **list = calloc(data->header_count + 6, sizeof(char *));
+                                       const McpRequestInfo *info, const char *bearer,
+                                       GeneratedHeaders *scratch) {
+    const char **list = calloc(data->header_count + 7, sizeof(char *));
     if (!list) {
         return NULL;
     }
@@ -159,6 +175,10 @@ static const char **build_post_headers(const MCPTransport *transport, const Http
         !user_set_header(data, "Mcp-Name")) {
         snprintf(scratch->name, sizeof(scratch->name), "Mcp-Name: %s", info->name);
         list[n++] = scratch->name;
+    }
+    if (bearer && !user_set_header(data, "Authorization")) {
+        snprintf(scratch->authorization, sizeof(scratch->authorization), "Authorization: Bearer %s", bearer);
+        list[n++] = scratch->authorization;
     }
     if (data->session_id && !user_set_header(data, "Mcp-Session-Id")) {
         snprintf(scratch->session, sizeof(scratch->session), "Mcp-Session-Id: %s", data->session_id);
@@ -440,6 +460,20 @@ static int http_open_legacy_sse(MCPTransport *transport) {
         }
         stream->headers = next;
     }
+    char token[OAUTH2_MAX_TOKEN_LEN] = "";
+    if (stream->headers && stored_bearer(transport, data, token, sizeof(token))) {
+        char line[OAUTH2_MAX_TOKEN_LEN + 32];
+        snprintf(line, sizeof(line), "Authorization: Bearer %s", token);
+        struct curl_slist *next = curl_slist_append(stream->headers, line);
+        if (next) {
+            stream->headers = next;
+        } else {
+            curl_slist_free_all(stream->headers);
+            stream->headers = NULL;
+        }
+        memset(line, 0, sizeof(line));
+    }
+    memset(token, 0, sizeof(token));
     if (!stream->url || !stream->headers ||
         pthread_create(&stream->thread, NULL, stream_thread, stream) != 0) {
         free(stream->url);
@@ -531,7 +565,7 @@ static int http_disconnect(MCPTransport *transport) {
 }
 
 /* Turns a finished POST into the transport-level result. */
-static int finish_post(const MCPTransport *transport, HttpTransportData *data,
+static int finish_post(MCPTransport *transport, HttpTransportData *data,
                        const McpRequestInfo *info, struct HTTPResponse *http, int post_rc,
                        char **response) {
     long status = http->http_status;
@@ -548,10 +582,16 @@ static int finish_post(const MCPTransport *transport, HttpTransportData *data,
     }
 
     if (status == 401 || status == 403) {
+        MCPAuthChallenge challenge;
+        transport->auth_scope[0] = '\0';
+        int has_challenge = mcp_oauth_parse_challenge(http->raw_headers, &challenge) == 0;
+        if (has_challenge) {
+            snprintf(transport->auth_scope, sizeof(transport->auth_scope), "%s", challenge.scope);
+        }
+        int more_scope = has_challenge && strcmp(challenge.error, "insufficient_scope") == 0;
         char message[256];
-        snprintf(message, sizeof(message),
-                 "MCP server '%s' needs authorization (HTTP %ld); sign-in is not supported yet",
-                 name, status);
+        snprintf(message, sizeof(message), "MCP server '%s' needs authorization (HTTP %ld%s); sign in with /mcp",
+                 name, status, more_scope ? ", insufficient_scope" : "");
         *response = mcp_make_error_response(MCP_RPC_AUTH_REQUIRED, message, status);
         return *response ? 0 : -1;
     }
@@ -620,12 +660,6 @@ static int http_send_request(MCPTransport *transport, const char *request, char 
         return -1;
     }
 
-    GeneratedHeaders scratch;
-    const char **headers = build_post_headers(transport, data, &info, &scratch);
-    if (!headers) {
-        return -1;
-    }
-
     /* Redirects would carry the configured headers and session id to another host,
      * and a retried tools/call could run twice. */
     struct HTTPConfig config = DEFAULT_HTTP_CONFIG;
@@ -635,10 +669,32 @@ static int http_send_request(MCPTransport *transport, const char *request, char 
     config.should_abort = http_cancelled;
     config.abort_ctx = transport;
 
-    struct HTTPResponse http = {0};
+    /* A stored token is sent unless the configuration sets its own Authorization. A 401 to
+     * a token that was sent refreshes it and retries once; further 401s are final. */
+    char token[OAUTH2_MAX_TOKEN_LEN] = "";
+    int bearer = stored_bearer(transport, data, token, sizeof(token));
+
     const char *url = data->post_url ? data->post_url : transport->config->url;
-    int post_rc = http_post_with_config(url, request, headers, &config, &http);
-    free(headers);
+    struct HTTPResponse http = {0};
+    int post_rc = -1;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        GeneratedHeaders scratch;
+        const char **headers = build_post_headers(transport, data, &info, bearer ? token : NULL, &scratch);
+        if (!headers) {
+            memset(token, 0, sizeof(token));
+            return -1;
+        }
+        post_rc = http_post_with_config(url, request, headers, &config, &http);
+        free(headers);
+        memset(scratch.authorization, 0, sizeof(scratch.authorization));
+        if (http.http_status != 401 || !bearer || attempt > 0 ||
+            transport->auth_token(transport->config, 1, token, sizeof(token)) != 0) {
+            break;
+        }
+        cleanup_response(&http);
+        memset(&http, 0, sizeof(http));
+    }
+    memset(token, 0, sizeof(token));
 
     int rc = finish_post(transport, data, &info, &http, post_rc, response);
     if (post_rc != 0 && http.http_status == 0) {
