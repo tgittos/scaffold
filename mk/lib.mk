@@ -120,6 +120,7 @@ LIB_UTIL_SOURCES := \
     $(LIBDIR)/util/document_chunker.c \
     $(LIBDIR)/util/interrupt.c \
     $(LIBDIR)/util/config.c \
+    $(LIBDIR)/util/env_expand.c \
     $(LIBDIR)/util/prompt_loader.c \
     $(LIBDIR)/util/skills.c \
     $(LIBDIR)/util/app_home.c \

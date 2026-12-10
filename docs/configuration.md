@@ -29,8 +29,8 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 |-----|------|---------|-------------|
 | `api_url` | string | `https://api.openai.com/v1/chat/completions` | LLM API endpoint |
 | `model` | string | `gpt-5-mini-2025-08-07` | Default model |
-| `openai_api_key` | string | | OpenAI API key |
-| `anthropic_api_key` | string | | Anthropic API key |
+| `openai_api_key` | string | | OpenAI API key; `${VAR}` and `${VAR:-default}` expand from the environment |
+| `anthropic_api_key` | string | | Anthropic API key; `${VAR}` and `${VAR:-default}` expand from the environment |
 | `openai_api_url` | string | | Custom OpenAI-compatible endpoint |
 | `embedding_api_url` | string | | Embedding service endpoint (defaults to the OpenAI embeddings API) |
 | `embedding_model` | string | | Model for embeddings |
