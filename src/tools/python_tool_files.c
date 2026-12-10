@@ -228,6 +228,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"shell.py", "fc8934df00c2f11f0e0ee1f7b41b0318fe2bc7cd2f2575423751b98d9829140a"},
     {"shell.py", "fda6e00ede5f13cca59804379b03e21b61c8e655fc439e41afc1b1ca91735651"},
     {"shell.py", "9a4ec6305520dfa85a5f4794465e5bdd8b99121b783a0e23c6524940bf44705b"},
+    {"shell.py", "52959b7dfabee1b25af31c4e3bd092492633bcaab546bb978148e72403087ad1"},
     {"show_structure.py", "0d4b4a93d11425cc695540fd7f48ee8cab512d36edf27ff96e03d12317dcaa5e"},
     {"show_structure.py", "80e297d35bc2199241f2f7e6d29b3da2a4ebfcf31af4c58f953dd1f65a9e3e0a"},
     {"show_structure.py", "888d1f1deb44c2d0f1119b5a49666f45f0cfd591df7df194410147451d8f1ade"},

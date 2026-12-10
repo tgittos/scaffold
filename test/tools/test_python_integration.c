@@ -372,6 +372,20 @@ void test_shell_tool_exit_code_propagates(void) {
     free(result_exit42.tool_call_id);
     free(result_exit42.result);
 
+    // Test 4: Output that is not UTF-8 is still returned
+    ToolCall call_binary = {
+        .id = "shell-binary",
+        .name = "shell",
+        .arguments = "{\"command\": \"printf 'a\\\\370b\\\\n'\"}"
+    };
+    ToolResult result_binary = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call_binary, &result_binary));
+    TEST_ASSERT_NOT_NULL(result_binary.result);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result_binary.success, result_binary.result);
+    TEST_ASSERT_NOT_NULL(strstr(result_binary.result, "\"exit_code\": 0"));
+    free(result_binary.tool_call_id);
+    free(result_binary.result);
+
     cleanup_tool_registry(&shell_registry);
     python_cleanup_tool_files();
 }
