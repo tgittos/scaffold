@@ -160,8 +160,8 @@ $(TEST_todo_manager_TARGET): $(TEST_todo_manager_OBJECTS)
 $(TEST_document_chunker_TARGET): $(TEST_document_chunker_OBJECTS)
 	$(CC) -o $@ $(TEST_document_chunker_OBJECTS)
 
-$(TEST_streaming_TARGET): $(TEST_streaming_OBJECTS)
-	$(CC) -o $@ $(TEST_streaming_OBJECTS)
+$(TEST_streaming_TARGET): $(TEST_streaming_OBJECTS) $(CJSON_LIB)
+	$(CC) -o $@ $(TEST_streaming_OBJECTS) $(CJSON_LIB)
 
 $(TEST_darray_TARGET): $(TEST_darray_OBJECTS)
 	$(CC) -o $@ $(TEST_darray_OBJECTS)

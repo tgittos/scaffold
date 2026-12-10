@@ -191,7 +191,7 @@ void test_gpt_format_assistant_tool_message(void) {
 void test_claude_format_assistant_tool_message(void) {
     // Claude formatting preserves the raw JSON
     const char* claude_raw = "{\"content\":[{\"type\":\"text\",\"text\":\"Let me check.\"},{\"type\":\"tool_use\",\"id\":\"toolu_123\",\"name\":\"get_weather\",\"input\":{\"location\":\"New York\"}}]}";
-    char* claude_msg = claude_format_assistant_tool_message(claude_raw, NULL, 0);
+    char* claude_msg = claude_format_assistant_tool_message(claude_raw, NULL, NULL, 0);
     TEST_ASSERT_NOT_NULL(claude_msg);
     TEST_ASSERT_EQUAL_STRING(claude_raw, claude_msg);
     free(claude_msg);

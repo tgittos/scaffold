@@ -44,6 +44,10 @@ typedef struct {
     size_t thinking_len;
     size_t thinking_capacity;
 
+    // Provider-native reasoning blocks (Anthropic thinking with signature,
+    // redacted_thinking), kept verbatim for replay; NULL when none
+    struct cJSON* reasoning_blocks;
+
     StreamingToolUseArray tool_uses;
     ssize_t current_tool_index; // -1 when no tool is active
 

@@ -213,7 +213,7 @@ static void append_tool_turn(AgentSession* session, APIType api_type, const char
     free(session->session_data.config.model);
     session->session_data.config.model = strdup(model);
 
-    TEST_ASSERT_EQUAL(0, conversation_append_assistant(session, "checking the directory", NULL,
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(session, "checking the directory", NULL, NULL,
                                                        &call, 1));
 }
 
@@ -279,7 +279,7 @@ void test_history_openai_wire_keeps_reasoning(void) {
     session.session_data.config.model = strdup("acme/supermodel-9000");
 
     ToolCall call = {.id = (char*)"call_xyz", .name = (char*)"list_dir", .arguments = (char*)"{}"};
-    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "plan: list \"src\" first",
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "plan: list \"src\" first", NULL,
                                                        &call, 1));
 
     const ConversationMessage* last = &session.session_data.conversation.data[
@@ -313,6 +313,54 @@ void test_history_openai_wire_omits_empty_reasoning(void) {
     free(session.session_data.config.model);
 }
 
+/* Every tool_result must answer a tool_use block in the previous assistant
+ * message, and replayed thinking must keep its signature and its place
+ * before the tool_use. */
+void test_history_anthropic_wire_replays_blocks(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+    session.model_registry = get_model_registry();
+    session.session_data.config.api_type = API_TYPE_ANTHROPIC;
+    session.session_data.config.model = strdup("claude-opus-5-5");
+
+    ToolCall call = {.id = (char*)"toolu_1", .name = (char*)"list_dir", .arguments = (char*)"{\"path\":\"src\"}"};
+    const char* blocks =
+        "[{\"type\":\"thinking\",\"thinking\":\"list src first\",\"signature\":\"sig-abc\"},"
+        "{\"type\":\"redacted_thinking\",\"data\":\"enc-xyz\"}]";
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "list src first", blocks,
+                                                       &call, 1));
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    char buf[4096];
+    TEST_ASSERT_GREATER_THAN(0, format_anthropic_message(buf, sizeof(buf), last, 1));
+    cJSON* json = cJSON_Parse(buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, buf);
+    TEST_ASSERT_EQUAL_STRING("assistant", cJSON_GetObjectItem(json, "role")->valuestring);
+    cJSON* content = cJSON_GetObjectItem(json, "content");
+    TEST_ASSERT_EQUAL_MESSAGE(4, cJSON_GetArraySize(content), buf);
+
+    cJSON* thinking = cJSON_GetArrayItem(content, 0);
+    TEST_ASSERT_EQUAL_STRING("thinking", cJSON_GetObjectItem(thinking, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("sig-abc", cJSON_GetObjectItem(thinking, "signature")->valuestring);
+    cJSON* redacted = cJSON_GetArrayItem(content, 1);
+    TEST_ASSERT_EQUAL_STRING("redacted_thinking", cJSON_GetObjectItem(redacted, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("enc-xyz", cJSON_GetObjectItem(redacted, "data")->valuestring);
+    cJSON* text = cJSON_GetArrayItem(content, 2);
+    TEST_ASSERT_EQUAL_STRING("text", cJSON_GetObjectItem(text, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("checking", cJSON_GetObjectItem(text, "text")->valuestring);
+    cJSON* tool = cJSON_GetArrayItem(content, 3);
+    TEST_ASSERT_EQUAL_STRING("tool_use", cJSON_GetObjectItem(tool, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("toolu_1", cJSON_GetObjectItem(tool, "id")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("list_dir", cJSON_GetObjectItem(tool, "name")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("src", cJSON_GetObjectItem(cJSON_GetObjectItem(tool, "input"), "path")->valuestring);
+    cJSON_Delete(json);
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -325,6 +373,7 @@ int main(void) {
     RUN_TEST(test_history_anthropic_wire_claude_model);
     RUN_TEST(test_history_openai_wire_keeps_reasoning);
     RUN_TEST(test_history_openai_wire_omits_empty_reasoning);
+    RUN_TEST(test_history_anthropic_wire_replays_blocks);
 
     return UNITY_END();
 }

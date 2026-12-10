@@ -24,6 +24,7 @@ bool get_json_output_mode(void);
 typedef struct ParsedResponse {
     char *thinking_content;  /* Content inside <think> tags (optional) */
     char *response_content;  /* Actual response content */
+    char *reasoning_blocks;  /* JSON array of the provider's reasoning blocks, replayed verbatim (optional) */
     int prompt_tokens;
     int completion_tokens;
     int total_tokens;

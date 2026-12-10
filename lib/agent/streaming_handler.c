@@ -10,6 +10,7 @@
 #include "../util/interrupt.h"
 #include "tool_executor.h"
 #include "conversation_state.h"
+#include <cJSON.h>
 #include "../network/streaming.h"
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
@@ -342,7 +343,10 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
                 tool_calls[i].arguments = ctx->tool_uses.data[i].arguments_json ? strdup(ctx->tool_uses.data[i].arguments_json) : NULL;
             }
 
-            conversation_append_assistant(session, ctx->text_content, ctx->thinking_content, tool_calls, call_count);
+            char* reasoning_blocks = ctx->reasoning_blocks ? cJSON_PrintUnformatted(ctx->reasoning_blocks) : NULL;
+            conversation_append_assistant(session, ctx->text_content, ctx->thinking_content, reasoning_blocks,
+                                          tool_calls, call_count);
+            free(reasoning_blocks);
 
             if (session->session_data.config.json_output_mode) {
                 if (ctx->text_content != NULL && ctx->text_len > 0) {
@@ -359,7 +363,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
             result = -1;
         }
     } else {
-        conversation_append_assistant(session, ctx->text_content, NULL, NULL, 0);
+        conversation_append_assistant(session, ctx->text_content, NULL, NULL, NULL, 0);
 
         if (ctx->text_content != NULL && ctx->text_len > 0 && session->session_data.config.json_output_mode) {
             json_output_assistant_text(ctx->text_content, input_tokens, output_tokens);
@@ -400,13 +404,16 @@ int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
     result->parsed.response_content = ctx->text_content ? strdup(ctx->text_content) : NULL;
     result->parsed.thinking_content = ctx->thinking_content && ctx->thinking_len > 0
                                         ? strdup(ctx->thinking_content) : NULL;
+    result->parsed.reasoning_blocks = ctx->reasoning_blocks ? cJSON_PrintUnformatted(ctx->reasoning_blocks) : NULL;
 
     if (ctx->tool_uses.count > (size_t)INT_MAX) {
         ui_notice(UI_ERROR, "Error: Too many tool calls (%zu exceeds INT_MAX)", ctx->tool_uses.count);
         free(result->parsed.response_content);
         free(result->parsed.thinking_content);
+        free(result->parsed.reasoning_blocks);
         result->parsed.response_content = NULL;
         result->parsed.thinking_content = NULL;
+        result->parsed.reasoning_blocks = NULL;
         streaming_context_free(ctx);
         return -1;
     }

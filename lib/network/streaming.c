@@ -1,4 +1,5 @@
 #include "streaming.h"
+#include <cJSON.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -147,6 +148,9 @@ void streaming_context_free(StreamingContext* ctx) {
 
     free(ctx->thinking_content);
     ctx->thinking_content = NULL;
+
+    cJSON_Delete(ctx->reasoning_blocks);
+    ctx->reasoning_blocks = NULL;
 
     for (size_t i = 0; i < ctx->tool_uses.count; i++) {
         free_tool_use(&ctx->tool_uses.data[i]);
