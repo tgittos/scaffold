@@ -597,7 +597,7 @@ Plugins must be standalone executables compiled with Cosmopolitan to match scaff
 
 ### Plugin Distribution
 
-Plugins are distributed via GitHub Releases using namespaced git tags (`plugin-<name>-v*`). Each plugin version gets its own release with cross-platform Cosmopolitan binaries. Scaffold releases also bundle plugin binaries as convenience snapshots. Scaffold supports auto-update for plugins: it checks for newer versions at startup via the GitHub Releases API, and users can trigger updates with `--check-plugin-updates` or `--update-plugins`.
+Plugins are distributed via GitHub Releases using namespaced git tags (`plugin-<name>-v*`). Each plugin version gets its own release with cross-platform Cosmopolitan binaries. Scaffold supports auto-update for plugins: it checks for newer versions at startup via the GitHub Releases API, and users can trigger updates with `--check-plugin-updates` or `--update-plugins`.
 
 ### First-Party Plugins
 

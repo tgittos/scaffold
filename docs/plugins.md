@@ -15,7 +15,7 @@ curl -L -o ~/.local/scaffold/plugins/session-transcript \
 chmod +x ~/.local/scaffold/plugins/session-transcript
 ```
 
-Plugins are also bundled as convenience snapshots in scaffold releases. To keep plugins up to date automatically, use `scaffold --update-plugins`.
+To keep installed plugins up to date, use `scaffold --update-plugins`.
 
 Alternatively, drop any executable into `~/.local/scaffold/plugins/`:
 
@@ -34,7 +34,7 @@ Each plugin is versioned independently using namespaced git tags in the format `
 
 ### GitHub Releases
 
-Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases also include plugin binaries as convenience snapshots so users get working plugins out of the box.
+Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases do not include plugins.
 
 ### Update checking
 

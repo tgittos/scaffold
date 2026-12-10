@@ -128,7 +128,7 @@ jobs:
             -w /workspaces/ralph \
             -e PATH="/uv-bin:/opt/cosmos/bin:$PATH" \
             scaffold-dev:latest \
-            bash -c "make -j$(nproc) && make plugins"
+            bash -c "make -j$(nproc)"
 
       - name: Fix permissions
         if: always()
@@ -167,8 +167,6 @@ jobs:
           body: ${{ steps.notes.outputs.body }}
           files: |
             out/scaffold
-            out/plugins/session-transcript
-            out/plugins/herdr-state
             libagent-${{ steps.version.outputs.tag }}.tar.gz
 
       - name: Create Release (auto-generated notes)
@@ -180,6 +178,4 @@ jobs:
           generate_release_notes: true
           files: |
             out/scaffold
-            out/plugins/session-transcript
-            out/plugins/herdr-state
             libagent-${{ steps.version.outputs.tag }}.tar.gz
