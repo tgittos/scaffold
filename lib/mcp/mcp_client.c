@@ -1,5 +1,6 @@
 #define LOG_MODULE     LOG_MOD_MCP
 #define LOG_MODULE_STR "mcp"
+#include "../util/env_expand.h"
 #include "../util/log.h"
 #include "mcp_client.h"
 #include "mcp_discover.h"
@@ -55,7 +56,7 @@ static void parse_json_to_keyvalue_array(cJSON* obj, KeyValueArray* arr) {
     cJSON_ArrayForEach(entry, obj) {
         if (cJSON_IsString(entry)) {
             char* key = strdup(entry->string);
-            char* value = mcp_expand_env_vars(cJSON_GetStringValue(entry));
+            char* value = env_expand_vars(cJSON_GetStringValue(entry));
             keyvalue_array_add(arr, key, value);
         }
     }
@@ -102,97 +103,6 @@ int mcp_client_init(MCPClient* client) {
 
     LOG_INFO("MCP client initialized");
     return 0;
-}
-
-char* mcp_expand_env_vars(const char* input) {
-    if (!input) {
-        return NULL;
-    }
-
-    size_t input_len = strlen(input);
-    size_t output_size = input_len * 2 + 1;
-    char* output = malloc(output_size);
-    if (!output) {
-        return NULL;
-    }
-
-    size_t output_pos = 0;
-    size_t i = 0;
-
-    while (i < input_len) {
-        if (input[i] == '$' && i + 1 < input_len && input[i + 1] == '{') {
-            size_t var_start = i + 2;
-            size_t var_end = var_start;
-            int brace_count = 1;
-
-            while (var_end < input_len && brace_count > 0) {
-                if (input[var_end] == '{') {
-                    brace_count++;
-                } else if (input[var_end] == '}') {
-                    brace_count--;
-                }
-                var_end++;
-            }
-
-            if (brace_count == 0) {
-                size_t var_len = var_end - var_start - 1;
-                char* var_expr = malloc(var_len + 1);
-                if (!var_expr) {
-                    free(output);
-                    return NULL;
-                }
-                strncpy(var_expr, input + var_start, var_len);
-                var_expr[var_len] = '\0';
-
-                char* default_sep = strstr(var_expr, ":-");
-                char* var_name = var_expr;
-                char* default_value = NULL;
-
-                if (default_sep) {
-                    *default_sep = '\0';
-                    default_value = default_sep + 2;
-                }
-
-                const char* env_value = getenv(var_name);
-                const char* replacement = env_value ? env_value : (default_value ? default_value : "");
-
-                size_t replacement_len = strlen(replacement);
-
-                while (output_pos + replacement_len >= output_size) {
-                    output_size *= 2;
-                    char* new_output = realloc(output, output_size);
-                    if (!new_output) {
-                        free(output);
-                        free(var_expr);
-                        return NULL;
-                    }
-                    output = new_output;
-                }
-
-                strcpy(output + output_pos, replacement);
-                output_pos += replacement_len;
-
-                free(var_expr);
-                i = var_end;
-            } else {
-                output[output_pos++] = input[i++];
-            }
-        } else {
-            if (output_pos >= output_size - 1) {
-                output_size *= 2;
-                char* new_output = realloc(output, output_size);
-                if (!new_output) {
-                    free(output);
-                    return NULL;
-                }
-                output = new_output;
-            }
-            output[output_pos++] = input[i++];
-        }
-    }
-
-    output[output_pos] = '\0';
-    return output;
 }
 
 cJSON* mcp_client_read_json_file(const char* path) {
@@ -255,12 +165,12 @@ static int parse_server_config(const cJSON* server_item, MCPServerConfig* config
 
     const cJSON* command_item = cJSON_GetObjectItem(server_item, "command");
     if (cJSON_IsString(command_item)) {
-        config->command = mcp_expand_env_vars(cJSON_GetStringValue(command_item));
+        config->command = env_expand_vars(cJSON_GetStringValue(command_item));
     }
 
     const cJSON* url_item = cJSON_GetObjectItem(server_item, "url");
     if (cJSON_IsString(url_item)) {
-        config->url = mcp_expand_env_vars(cJSON_GetStringValue(url_item));
+        config->url = env_expand_vars(cJSON_GetStringValue(url_item));
     }
 
     const cJSON* type_item = cJSON_GetObjectItem(server_item, "type");
@@ -292,7 +202,7 @@ static int parse_server_config(const cJSON* server_item, MCPServerConfig* config
         const cJSON* arg_item = NULL;
         cJSON_ArrayForEach(arg_item, args_item) {
             if (cJSON_IsString(arg_item)) {
-                char* expanded = mcp_expand_env_vars(cJSON_GetStringValue(arg_item));
+                char* expanded = env_expand_vars(cJSON_GetStringValue(arg_item));
                 if (expanded && StringArray_push(&config->args, expanded) != 0) {
                     free(expanded);
                 }
@@ -308,8 +218,8 @@ static int parse_server_config(const cJSON* server_item, MCPServerConfig* config
         const cJSON* id = cJSON_GetObjectItem(oauth, "clientId");
         const cJSON* secret = cJSON_GetObjectItem(oauth, "clientSecret");
         const cJSON* scope = cJSON_GetObjectItem(oauth, "scope");
-        if (cJSON_IsString(id) && id->valuestring[0]) config->oauth_client_id = mcp_expand_env_vars(id->valuestring);
-        if (cJSON_IsString(secret) && secret->valuestring[0]) config->oauth_client_secret = mcp_expand_env_vars(secret->valuestring);
+        if (cJSON_IsString(id) && id->valuestring[0]) config->oauth_client_id = env_expand_vars(id->valuestring);
+        if (cJSON_IsString(secret) && secret->valuestring[0]) config->oauth_client_secret = env_expand_vars(secret->valuestring);
         if (cJSON_IsString(scope) && scope->valuestring[0]) config->oauth_scope = strdup(scope->valuestring);
     }
 

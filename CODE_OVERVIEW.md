@@ -222,6 +222,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering); lines go to the terminal through `ui_vprintf(UI_ERR, …)`
 - **`debug_output.c/h`** - JSON summarization helpers (legacy; used by log.c)
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
+- **`env_expand.c/h`** - `${VAR}` / `${VAR:-default}` expansion, used by MCP server config and the config API keys
 - **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`; `effort` (`low`/`medium`/`high`/`xhigh`/`max`) is validated on load/set, an invalid value is rejected with a warning and left unset
 - **`prompt_loader.c/h`** - System prompt loading (core + skills + AGENTS.md)
 - **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list

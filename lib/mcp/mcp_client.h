@@ -198,9 +198,6 @@ int mcp_client_add_servers_json(MCPClient* client, const cJSON* servers, const c
 /* Adds `config`, taking ownership; an existing server of the same name is replaced. */
 int mcp_client_upsert_server_config(MCPClient* client, MCPServerConfig config);
 
-/* Expands ${VAR} and ${VAR:-default} syntax. Caller must free the result. */
-char* mcp_expand_env_vars(const char* input);
-
 void mcp_client_cleanup(MCPClient* client);
 void mcp_cleanup_server_config(MCPServerConfig* config);
 void mcp_cleanup_server_state(MCPServerState* server);

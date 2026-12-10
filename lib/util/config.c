@@ -3,6 +3,7 @@
 #include "log.h"
 #include "config.h"
 #include "app_home.h"
+#include "env_expand.h"
 #include "../ui/tui/app/ui.h"
 #include <defaults.h>
 #include <cJSON.h>
@@ -88,19 +89,16 @@ static int config_update_api_key_selection(agent_config_t *config)
     if (!config) return -1;
 
     // Select the appropriate API key based on which provider the URL points to
-    if (config->api_url && strstr(config->api_url, "api.anthropic.com") != NULL) {
-        if (config->anthropic_api_key) {
-            free(config->api_key);
-            config->api_key = strdup(config->anthropic_api_key);
-            if (!config->api_key) return -1;
-        }
-    } else {
-        if (config->openai_api_key) {
-            free(config->api_key);
-            config->api_key = strdup(config->openai_api_key);
-            if (!config->api_key) return -1;
-        }
-    }
+    const char *key = config->api_url && strstr(config->api_url, "api.anthropic.com") != NULL
+                          ? config->anthropic_api_key
+                          : config->openai_api_key;
+    if (!key) return 0;
+
+    // Expanded per use so a saved config keeps the ${VAR} reference.
+    char *expanded = env_expand_vars(key);
+    if (!expanded) return -1;
+    free(config->api_key);
+    config->api_key = expanded;
     return 0;
 }
 
