@@ -147,6 +147,7 @@ void VtScreen::csi(std::string_view params, char final) {
         private_mode(params.substr(1), final);
         return;
     }
+    if (final == 'u' && (params == ">1" || params == "<")) return;  // kitty keyboard push/pop
     const std::vector<int> n = numbers(params);
     pending_wrap_ = false;
     switch (final) {

@@ -1,6 +1,7 @@
 #include "root.hpp"
 
 #include <chrono>
+#include <csignal>
 
 #include "../render/painter.hpp"
 #include "../testing.hpp"
@@ -56,11 +57,32 @@ std::optional<int64_t> Root::next_deadline() const {
     return a ? a : b;
 }
 
+namespace {
+
+/* The signal the terminal driver sends for this key under ISIG, 0 if none.
+ * Such a key reaches the decoder only when the terminal encodes it as CSI u. */
+int signal_for(const InputEvent& e) {
+    const KeyEvent* k = std::get_if<KeyEvent>(&e);
+    if (k == nullptr || k->code != KeyCode::Char || !k->mods.ctrl || k->mods.alt || k->mods.shift) return 0;
+    switch (k->ch) {
+        case U'c': return SIGINT;
+        case U'z': return SIGTSTP;
+        case U'\\': return SIGQUIT;
+        default: return 0;
+    }
+}
+
+}  // namespace
+
 void Root::dispatch_events() {
     /* Re-render between events so each handler sees the state the previous
      * event produced (one read often carries several keys). */
     const std::vector<InputEvent> events = decoder_.take();
     for (size_t i = 0; i < events.size(); i++) {
+        if (const int sig = signal_for(events[i])) {
+            raise(sig);
+            continue;
+        }
         tree_.dispatch(events[i]);
         if (i + 1 < events.size()) {
             sched_.drain();

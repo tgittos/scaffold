@@ -371,6 +371,11 @@ int repl_run_session(AgentSession* session, bool json_mode) {
 
         int ready = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);
 
+        /* Keys first: a Ctrl+C the terminal sent as CSI u becomes SIGINT
+         * while it is decoded, and is handled just below in this pass. */
+        const bool input_ready = ready > 0 && input_fd >= 0 && FD_ISSET(input_fd, &read_fds);
+        if (input_ready && tty_input) ui_pump(1);
+
         /* Checked regardless of select()'s return value/sign: a signal that
          * interrupted select() makes ready < 0 (and the fd_sets undefined),
          * but a signal landing right as select() times out or returns data
@@ -433,11 +438,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
             process_pending_notifications(session);
         }
 
-        const bool input_ready = ready > 0 && input_fd >= 0 && FD_ISSET(input_fd, &read_fds);
         if (input_ready && !tty_input) {
             read_plain_input();
         }
-        ui_pump(input_ready && tty_input);
+        ui_pump(0);
     }
 
     free(progress_channel);
