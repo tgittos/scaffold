@@ -4,7 +4,7 @@ Scaffold's tool system is extensible. You can add custom Python tools and overri
 
 ## Python tools
 
-Scaffold includes 11 built-in Python tools (file I/O, shell, web fetch, package management). You can add your own.
+Scaffold includes 10 built-in Python tools (file I/O, shell, web fetch, git history, code structure, package management). You can add your own.
 
 ### Adding a custom tool
 
@@ -47,24 +47,24 @@ These are extracted to `~/.local/scaffold/tools/` on first run:
 
 | Tool | Description |
 |------|-------------|
-| `read_file` | Read file contents |
-| `write_file` | Write/create files |
-| `append_file` | Append to files |
-| `file_info` | Get file metadata (size, permissions, timestamps) |
-| `list_dir` | List directory contents with filtering |
-| `search_files` | Search files by content or pattern |
+| `read_file` | Read file contents with optional line range |
+| `write_file` | Write content to a file |
+| `list_dir` | List directory contents |
+| `search_files` | Search for patterns in files |
 | `apply_patch` | Apply text patches to files |
-| `shell` | Execute shell commands with timeout |
-| `web_fetch` | Fetch and process web content |
-| `pip_install` | Install pure-Python packages from PyPI |
-| `pip_list` | List installed Python packages |
+| `shell` | Execute shell commands |
+| `web_fetch` | Fetch web page content |
+| `pip` | Install pure-Python packages or list installed packages |
+| `search_history` | Search git history to understand code evolution |
+| `show_structure` | Analyze code structure without reading full files |
 
 ### Python extensions
 
-Custom tools have access to two C extension modules:
+Custom tools have access to three C extension modules:
 
 - **`_ralph_http`** -- HTTP client (get, post, download)
 - **`_ralph_sys`** -- System utilities (get_executable_path, get_app_home, get_config_int)
+- **`tools`** -- Call other scaffold tools (`tools.<name>(**kwargs)`, `tools.call(name, ...)`, `tools.list()`); `_ralph_sys` also exposes `cancelled()` to poll for user interruption
 
 ## Worker role prompts
 
