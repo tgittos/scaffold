@@ -361,6 +361,37 @@ void test_history_anthropic_wire_replays_blocks(void) {
     free(session.session_data.config.model);
 }
 
+/* OpenRouter needs reasoning_details back unchanged; reasoning_content is
+ * then redundant. */
+void test_history_openai_wire_replays_reasoning_details(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+    session.model_registry = get_model_registry();
+    session.session_data.config.api_type = API_TYPE_LOCAL;
+    session.session_data.config.model = strdup("anthropic/claude-opus-5.5");
+
+    ToolCall call = {.id = (char*)"call_1", .name = (char*)"list_dir", .arguments = (char*)"{}"};
+    const char* details = "[{\"type\":\"reasoning.text\",\"text\":\"plan\",\"signature\":\"sig-1\",\"index\":0}]";
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "plan", details, &call, 1));
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    char buf[2048];
+    TEST_ASSERT_GREATER_THAN(0, format_openai_message(buf, sizeof(buf), last, 1));
+    cJSON* json = cJSON_Parse(buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, buf);
+    cJSON* got = cJSON_GetObjectItem(json, "reasoning_details");
+    TEST_ASSERT_EQUAL_MESSAGE(1, cJSON_GetArraySize(got), buf);
+    TEST_ASSERT_EQUAL_STRING("sig-1", cJSON_GetObjectItem(cJSON_GetArrayItem(got, 0), "signature")->valuestring);
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(json, "reasoning_content"), buf);
+    TEST_ASSERT_TRUE(cJSON_IsArray(cJSON_GetObjectItem(json, "tool_calls")));
+    cJSON_Delete(json);
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -374,6 +405,7 @@ int main(void) {
     RUN_TEST(test_history_openai_wire_keeps_reasoning);
     RUN_TEST(test_history_openai_wire_omits_empty_reasoning);
     RUN_TEST(test_history_anthropic_wire_replays_blocks);
+    RUN_TEST(test_history_openai_wire_replays_reasoning_details);
 
     return UNITY_END();
 }

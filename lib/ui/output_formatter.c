@@ -363,6 +363,11 @@ int parse_api_response_with_model(const char *json_response, const char *model_n
         return -1;
     }
 
+    cJSON *reasoning_details = cJSON_GetObjectItem(message, "reasoning_details");
+    if (cJSON_IsArray(reasoning_details) && cJSON_GetArraySize(reasoning_details) > 0) {
+        result->reasoning_blocks = cJSON_PrintUnformatted(reasoning_details);
+    }
+
     cJSON *content = cJSON_GetObjectItem(message, "content");
     if (!content) {
         /* Tool-call-only responses have no content field */

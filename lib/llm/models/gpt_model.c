@@ -12,14 +12,19 @@
 
 char* gpt_format_assistant_tool_message(const char* response_content,
                                         const char* reasoning,
+                                        const char* reasoning_blocks,
                                         const ToolCall* tool_calls,
                                         int tool_call_count) {
     if (tool_call_count > 0 && tool_calls != NULL) {
         size_t base_size = GPT_TOOL_MSG_BASE_SIZE;
         size_t content_size = response_content ?
             strlen(response_content) * JSON_ESCAPE_MULTIPLIER + GPT_CONTENT_PADDING : GPT_CONTENT_PADDING;
-        const int has_reasoning = reasoning != NULL && reasoning[0] != '\0';
+        /* reasoning_details (OpenRouter) carries the reasoning in the form the
+         * provider must see again, so reasoning_content would repeat it. */
+        const int has_details = reasoning_blocks != NULL && reasoning_blocks[0] == '[';
+        const int has_reasoning = !has_details && reasoning != NULL && reasoning[0] != '\0';
         if (has_reasoning) content_size += strlen(reasoning) * JSON_ESCAPE_MULTIPLIER + GPT_CONTENT_PADDING;
+        if (has_details) content_size += strlen(reasoning_blocks) + GPT_CONTENT_PADDING;
 
         for (int i = 0; i < tool_call_count; i++) {
             base_size += GPT_TOOL_CALL_OVERHEAD;
@@ -63,6 +68,16 @@ char* gpt_format_assistant_tool_message(const char* response_content,
             remaining -= written;
         } else {
             written = snprintf(current, remaining, "\"content\": null, ");
+            if (written < 0 || written >= (int)remaining) {
+                free(message);
+                return NULL;
+            }
+            current += written;
+            remaining -= written;
+        }
+
+        if (has_details) {
+            written = snprintf(current, remaining, "\"reasoning_details\": %s, ", reasoning_blocks);
             if (written < 0 || written >= (int)remaining) {
                 free(message);
                 return NULL;

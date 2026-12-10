@@ -18,9 +18,10 @@
  *                  as reasoning_content on the OpenAI wire so the next round
  *                  sees it.
  * @param reasoning_blocks JSON array of the provider's own reasoning blocks
- *                  (may be NULL); the Anthropic wire replays its thinking and
- *                  redacted_thinking blocks unchanged ahead of the tool_use
- *                  blocks.
+ *                  (may be NULL), replayed unchanged: on the Anthropic wire
+ *                  as thinking and redacted_thinking blocks ahead of the
+ *                  tool_use blocks, on the OpenAI wire as reasoning_details
+ *                  in place of reasoning_content.
  * @param calls    Tool calls array (may be NULL when count == 0)
  * @param count    Number of tool calls
  * @return 0 on success, -1 on failure
