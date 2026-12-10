@@ -180,6 +180,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"apply_patch.py", "80d31248a6c07df5c68117a78d678ce21a8dc2efae28bb9e609554ddb5896184"},
     {"apply_patch.py", "a92065ad2b1fe94b72f560c06a32ae501ca24fe3b92789aebaf58ac34df27831"},
     {"apply_patch.py", "ad4ee7de4c0c1a32942c029ff312bbf88d357f2755a3db58a30e528692a5aadd"},
+    {"apply_patch.py", "e11f0a6c73cb75ff67effc897d2abdcbb4d8b664611b0fb8fc9831bf57bcb928"},
     {"list_dir.py", "0dfef30d68527ce50073ecd98ed2e69a06ead427ee7fee6efbd797fb7cf5d7ae"},
     {"list_dir.py", "100b497307e8ba2830c6a3775565c274387b47c157c3963d316cdece5817222c"},
     {"list_dir.py", "3f41ba961b0e9e66a5eba35a10e79836d3169f73efd5453945209e63573fc399"},
