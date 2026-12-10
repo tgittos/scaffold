@@ -323,7 +323,7 @@ static void test_steering_runs_next_when_turn_ends_first(void) {
 
 /* The follow-up round is already in flight when the line is typed, so
  * Ctrl+C finds it undelivered and puts it back in the prompt. */
-static void test_cancel_returns_steering_to_prompt(void) {
+static void test_ctrl_c_returns_steering_then_cancels(void) {
     Tty& t = open_tty(2000, true);
     TEST_ASSERT_TRUE(t.wait_for(">"));
     t.type("go\r");
@@ -332,9 +332,12 @@ static void test_cancel_returns_steering_to_prompt(void) {
     t.type("fix it\r");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> fix it  · steering"), t.screen().c_str());
     t.type("\x03");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
-    t.pump(300);
+    for (int i = 0; i < 40 && t.prompt_row() != "> fix it"; i++) t.pump(50);
     TEST_ASSERT_EQUAL_STRING_MESSAGE("> fix it", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("· steering"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Cancelled"), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
     TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
 }
 
@@ -433,7 +436,7 @@ int main(void) {
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
-    RUN_TEST(test_cancel_returns_steering_to_prompt);
+    RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_hangup_ends_repl);
     RUN_TEST(test_multiline_paste_is_one_message);

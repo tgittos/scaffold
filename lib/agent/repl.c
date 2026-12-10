@@ -44,6 +44,7 @@ static char* g_input_buf = NULL;
 static size_t g_input_len = 0;
 
 static void repl_line_callback(char* line);
+static void restore_queued_input(void);
 static void repl_handle_executor_event(int event);
 
 /* Live = this project's goals that still have a supervisor beating a
@@ -373,13 +374,18 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         /* Checked regardless of select()'s return value/sign: a signal that
          * interrupted select() makes ready < 0 (and the fd_sets undefined),
          * but a signal landing right as select() times out or returns data
-         * is still possible. Press-sensitive: a turn in flight means Ctrl+C
-         * aborts the turn (the executor thread's own cooperative checks do
-         * the actual abort+acknowledge; this only requests it and must not
-         * call interrupt_acknowledge() itself). An idle prompt means Ctrl+C
-         * clears the input, like a shell. */
+         * is still possible. Press-sensitive: with lines queued for the
+         * running turn, Ctrl+C only puts them back into the prompt; otherwise
+         * a turn in flight means Ctrl+C aborts it (the executor thread's own
+         * cooperative checks do the actual abort+acknowledge; this only
+         * requests it and must not call interrupt_acknowledge() itself). An
+         * idle prompt means Ctrl+C clears the input, like a shell. */
         if (interrupt_pending()) {
-            if (g_executor != NULL && async_executor_is_running(g_executor)) {
+            const bool running = g_executor != NULL && async_executor_is_running(g_executor);
+            if (running && (message_queue_count(g_steer_queue) > 0 || message_queue_count(g_pending_queue) > 0)) {
+                interrupt_clear();
+                restore_queued_input();
+            } else if (running) {
                 async_executor_cancel(g_executor);
             } else {
                 interrupt_clear();
