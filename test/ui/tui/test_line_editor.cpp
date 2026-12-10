@@ -164,7 +164,7 @@ static void test_bindings_registered(void) {
     register_text_input_bindings(k);
     TEST_ASSERT_EQUAL_STRING("input.kill_word_back", k.lookup("input", *Keymap::parse_chord("ctrl+w"))->c_str());
     TEST_ASSERT_EQUAL_STRING("input.kill_word_back.word", k.lookup("input", *Keymap::parse_chord("alt+backspace"))->c_str());
-    TEST_ASSERT_EQUAL_STRING("input.follow_up", k.lookup("input", *Keymap::parse_chord("alt+enter"))->c_str());
+    TEST_ASSERT_EQUAL_STRING("input.newline", k.lookup("input", *Keymap::parse_chord("alt+enter"))->c_str());
     TEST_ASSERT_EQUAL_STRING("input.newline", k.lookup("input", *Keymap::parse_chord("ctrl+j"))->c_str());
     TEST_ASSERT_EQUAL_STRING("input.newline", k.lookup("input", *Keymap::parse_chord("shift+enter"))->c_str());
     TEST_ASSERT_EQUAL_STRING("input.undo", k.lookup("input", *Keymap::parse_chord("ctrl+_"))->c_str());
