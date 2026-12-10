@@ -11,12 +11,6 @@ boundary. This is by design for an agent development tool.
 """
 
 
-def _is_traversal_path(path: str) -> bool:
-    """Check if path contains directory traversal attempts."""
-    parts = path.replace('\\', '/').split('/')
-    return '..' in parts
-
-
 def shell(command: str, working_dir: str = None, timeout: int = 30,
           capture_stderr: bool = True) -> dict:
     """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
@@ -68,17 +62,6 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
 
     # Validate working directory if specified
     if working_dir:
-        # Security check - prevent directory traversal
-        if _is_traversal_path(working_dir):
-            return {
-                "stdout": "",
-                "stderr": "Error: Invalid working directory path (directory traversal not allowed)",
-                "exit_code": -1,
-                "execution_time": 0.0,
-                "timed_out": False,
-                "cancelled": False
-            }
-
         wd = Path(working_dir).resolve()
         if not wd.exists():
             return {

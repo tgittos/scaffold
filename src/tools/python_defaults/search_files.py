@@ -10,12 +10,6 @@ MAX_LINE_DISPLAY = 500  # Max characters to display per line
 MAX_CONTEXT_LINES = 10  # Maximum surrounding context lines
 
 
-def _is_traversal_path(path: str) -> bool:
-    """Check if path contains directory traversal attempts."""
-    parts = path.replace('\\', '/').split('/')
-    return '..' in parts
-
-
 def search_files(path: str, pattern: str, glob_filter: str = None,
                  recursive: bool = True, case_sensitive: bool = True,
                  max_results: int = 100, context_lines: int = 0) -> dict:
@@ -37,10 +31,6 @@ def search_files(path: str, pattern: str, glob_filter: str = None,
     from pathlib import Path
     import re
     import os
-
-    # Security check - prevent directory traversal
-    if _is_traversal_path(path):
-        raise ValueError("Invalid path: directory traversal not allowed")
 
     p = Path(path).resolve()
 
