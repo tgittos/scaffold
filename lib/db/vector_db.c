@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -18,6 +19,7 @@ typedef struct index_entry {
     void* index;  
     index_config_t config;
     pthread_rwlock_t lock;
+    atomic_bool dirty;  // changed since the last save; the flush thread writes only these
     struct index_entry* next;
 } index_entry_t;
 
@@ -197,6 +199,7 @@ vector_db_error_t vector_db_create_index(vector_db_t* db, const char* index_name
         return VECTOR_DB_ERROR_MEMORY;
     }
     
+    atomic_store(&entry->dirty, true);
     entry->next = db->indices;
     db->indices = entry;
     
@@ -330,6 +333,7 @@ vector_db_error_t vector_db_add_vector(vector_db_t* db, const char* index_name,
     pthread_mutex_unlock(&db->mutex);
     
     int result = hnswlib_add_vector(index_name, vector->data, label);
+    if (result == 0) atomic_store(&entry->dirty, true);
     
     pthread_rwlock_unlock(&entry->lock);
     return (result == 0) ? VECTOR_DB_OK : VECTOR_DB_ERROR_MEMORY;
@@ -357,6 +361,7 @@ vector_db_error_t vector_db_update_vector(vector_db_t* db, const char* index_nam
     pthread_mutex_unlock(&db->mutex);
     
     int result = hnswlib_update_vector(index_name, vector->data, label);
+    if (result == 0) atomic_store(&entry->dirty, true);
     
     pthread_rwlock_unlock(&entry->lock);
     return (result == 0) ? VECTOR_DB_OK : VECTOR_DB_ERROR_ELEMENT_NOT_FOUND;
@@ -378,6 +383,7 @@ vector_db_error_t vector_db_delete_vector(vector_db_t* db, const char* index_nam
     pthread_mutex_unlock(&db->mutex);
     
     int result = hnswlib_delete_vector(index_name, label);
+    if (result == 0) atomic_store(&entry->dirty, true);
     
     pthread_rwlock_unlock(&entry->lock);
     return (result == 0) ? VECTOR_DB_OK : VECTOR_DB_ERROR_ELEMENT_NOT_FOUND;
@@ -598,7 +604,7 @@ vector_db_error_t vector_db_load_index(vector_db_t* db, const char* index_name,
     return VECTOR_DB_OK;
 }
 
-vector_db_error_t vector_db_save_all(const vector_db_t* db, const char* directory) {
+static vector_db_error_t save_indexes(const vector_db_t* db, const char* directory, bool only_dirty) {
     if (!db || !directory) {
         return VECTOR_DB_ERROR_INVALID_PARAM;
     }
@@ -619,8 +625,17 @@ vector_db_error_t vector_db_save_all(const vector_db_t* db, const char* director
         
         pthread_rwlock_rdlock(&entry->lock);
         pthread_mutex_unlock((pthread_mutex_t*)&db->mutex);
-        
+
+        /* Writers hold the write lock, so nothing can dirty the entry while it saves. */
+        if (only_dirty && !atomic_exchange(&entry->dirty, false)) {
+            pthread_rwlock_unlock(&entry->lock);
+            pthread_mutex_lock((pthread_mutex_t*)&db->mutex);
+            entry = entry->next;
+            continue;
+        }
+
         int result = hnswlib_save_index(entry->name, file_path);
+        if (result != 0 && only_dirty) atomic_store(&entry->dirty, true);
         
         if (result == 0) {
             char meta_path[8192] = {0};
@@ -648,6 +663,10 @@ vector_db_error_t vector_db_save_all(const vector_db_t* db, const char* director
     
     pthread_mutex_unlock((pthread_mutex_t*)&db->mutex);
     return VECTOR_DB_OK;
+}
+
+vector_db_error_t vector_db_save_all(const vector_db_t* db, const char* directory) {
+    return save_indexes(db, directory, false);
 }
 
 vector_db_error_t vector_db_load_all(vector_db_t* db, const char* directory) {
@@ -762,7 +781,7 @@ static void* flush_thread_func(void* arg) {
             pthread_mutex_unlock(&db->flush_mutex);
             
             if (directory) {
-                vector_db_error_t err = vector_db_save_all(db, directory);
+                vector_db_error_t err = save_indexes(db, directory, true);
                 if (err == VECTOR_DB_OK && callback) {
                     callback(db, user_data);
                 }
@@ -854,7 +873,7 @@ vector_db_error_t vector_db_flush_now(vector_db_t* db) {
     void* user_data = db->flush_user_data;
     pthread_mutex_unlock(&db->flush_mutex);
 
-    vector_db_error_t err = vector_db_save_all(db, directory);
+    vector_db_error_t err = save_indexes(db, directory, true);
     free(directory);
     
     if (err == VECTOR_DB_OK && callback) {
