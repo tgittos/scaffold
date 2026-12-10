@@ -171,7 +171,8 @@ static int spawn_plugin(PluginProcess *plugin) {
          * Prevents leaking API keys and credentials to plugin subprocesses. */
         static const char *safe_vars[] = {
             "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
-            "TMPDIR", "TZ", NULL
+            "TMPDIR", "TZ", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID",
+            NULL
         };
         char *safe_env[16] = {0};
         int env_idx = 0;
