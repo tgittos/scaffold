@@ -374,6 +374,27 @@ static void test_multiline_paste_is_one_message(void) {
     TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
 }
 
+static void test_shift_enter_inserts_newline(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>1u") != std::string::npos, "kitty keyboard protocol not requested");
+    t.type("one\x1b[13;2utwo");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("  two"), t.screen().c_str());
+    TEST_ASSERT_EQUAL(0, g_script->calls.load());
+}
+
+/* A terminal speaking the kitty protocol sends Ctrl+C as CSI 99;5u, which
+ * the terminal driver does not turn into SIGINT. */
+static void test_csi_u_ctrl_c_clears_input(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("abc");
+    TEST_ASSERT_TRUE(t.wait_for("> abc"));
+    t.type("\x1b[99;5u");
+    t.pump(300);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(">", t.prompt_row().c_str(), t.screen().c_str());
+}
+
 static void test_idle_ctrl_c_clears_input(void) {
     Tty& t = open_tty();
     TEST_ASSERT_TRUE(t.wait_for(">"));
@@ -440,6 +461,8 @@ int main(void) {
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_hangup_ends_repl);
     RUN_TEST(test_multiline_paste_is_one_message);
+    RUN_TEST(test_shift_enter_inserts_newline);
+    RUN_TEST(test_csi_u_ctrl_c_clears_input);
     RUN_TEST(test_idle_ctrl_c_clears_input);
     RUN_TEST(test_resize_mid_stream);
     return UNITY_END();
