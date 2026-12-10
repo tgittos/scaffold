@@ -131,6 +131,7 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
             env=clean_env,
             start_new_session=(os.name == "posix"),
         )
