@@ -117,13 +117,12 @@ Element text_input_render(const TextInputProps& p, Hooks& h) {
         }
         if (a == "input.newline" && !p.multiline) return false;
         if (!ed.apply(a)) {
-            const bool follow_up = a == "input.follow_up" && p.on_follow_up;
-            if (a != "input.submit" && a != "input.follow_up") return false;
+            if (a != "input.submit") return false;
             std::string value = ed.text();
             if (p.use_history && !value.empty()) History::instance().add(value);
             ed.set("");
             changed(before);
-            (follow_up ? p.on_follow_up : p.on_submit)(std::move(value));
+            p.on_submit(std::move(value));
             return true;
         }
         changed(before);

@@ -244,7 +244,7 @@ void register_text_input_bindings(Keymap& k) {
         {"up", "input.history_prev"},       {"ctrl+p", "input.history_prev"},
         {"down", "input.history_next"},     {"ctrl+n", "input.history_next"},
         {"ctrl+r", "input.search_back"},    {"ctrl+g", "input.search_cancel"},
-        {"enter", "input.submit"},          {"alt+enter", "input.follow_up"},
+        {"enter", "input.submit"},          {"alt+enter", "input.newline"},
         {"ctrl+j", "input.newline"},        {"shift+enter", "input.newline"},
     };
     for (const auto& [chord, action] : kBindings) k.bind("input", chord, action);

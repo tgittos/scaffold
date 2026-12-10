@@ -321,15 +321,6 @@ static void test_steering_runs_next_when_turn_ends_first(void) {
     TEST_ASSERT_EQUAL_MESSAGE(0, t.count("· steering"), t.screen().c_str());
 }
 
-static void test_alt_enter_queues_follow_up(void) {
-    Tty& t = open_tty(800);
-    TEST_ASSERT_TRUE(t.wait_for(">"));
-    t.type("hi\r");
-    t.pump(200);
-    t.type("later\x1b\r");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> later  · queued"), t.screen().c_str());
-}
-
 /* The follow-up round is already in flight when the line is typed, so
  * Ctrl+C finds it undelivered and puts it back in the prompt. */
 static void test_cancel_returns_steering_to_prompt(void) {
@@ -442,7 +433,6 @@ int main(void) {
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
-    RUN_TEST(test_alt_enter_queues_follow_up);
     RUN_TEST(test_cancel_returns_steering_to_prompt);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_hangup_ends_repl);

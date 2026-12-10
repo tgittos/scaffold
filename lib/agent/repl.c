@@ -43,7 +43,7 @@ static bool g_repl_owns_turn = false;
 static char* g_input_buf = NULL;
 static size_t g_input_len = 0;
 
-static void repl_line_callback(char* line, int follow_up);
+static void repl_line_callback(char* line);
 static void repl_handle_executor_event(int event);
 
 /* Live = this project's goals that still have a supervisor beating a
@@ -132,9 +132,9 @@ static void repl_quit(void) {
     g_repl_running = 0;
 }
 
-static void repl_on_eof(void) { repl_line_callback(NULL, 0); }
+static void repl_on_eof(void) { repl_line_callback(NULL); }
 
-static void repl_line_callback(char* line, int follow_up) {
+static void repl_line_callback(char* line) {
     if (line == NULL) {
         repl_quit();
         return;
@@ -167,11 +167,10 @@ static void repl_line_callback(char* line, int follow_up) {
         return;
     }
 
-    /* A turn is already running in the background: a steering line enters
-     * it before its next model request, a follow-up waits for it to end. */
+    /* A turn is already running in the background: the line enters it before
+     * its next model request, or waits for it to end without a steering queue. */
     if (g_executor != NULL && async_executor_is_running(g_executor)) {
-        const bool steer = !follow_up && g_steer_queue != NULL;
-        message_queue_push(steer ? g_steer_queue : g_pending_queue, line);
+        message_queue_push(g_steer_queue != NULL ? g_steer_queue : g_pending_queue, line);
         free(line);
         return;
     }
@@ -222,10 +221,10 @@ static void read_plain_input(void) {
     if (n <= 0) {
         if (g_input_len > 0) {
             g_input_buf[g_input_len] = '\0';
-            repl_line_callback(strdup(g_input_buf), 0);
+            repl_line_callback(strdup(g_input_buf));
             g_input_len = 0;
         }
-        repl_line_callback(NULL, 0);
+        repl_line_callback(NULL);
         return;
     }
     char* grown = realloc(g_input_buf, g_input_len + (size_t)n + 1);
@@ -237,7 +236,7 @@ static void read_plain_input(void) {
     for (size_t i = 0; i < g_input_len && g_repl_running; i++) {
         if (g_input_buf[i] != '\n') continue;
         g_input_buf[i] = '\0';
-        repl_line_callback(strdup(g_input_buf + start), 0);
+        repl_line_callback(strdup(g_input_buf + start));
         start = i + 1;
     }
     memmove(g_input_buf, g_input_buf + start, g_input_len - start);
