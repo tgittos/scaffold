@@ -71,11 +71,13 @@ int message_processor_handle_response(AgentSession* session,
                                                       result->parsed.completion_tokens);
         }
 
-        conversation_append_assistant(session, message_content, tool_calls, call_count);
+        conversation_append_assistant(session, message_content,
+                                      result->parsed.response_content ? result->parsed.thinking_content : NULL,
+                                      tool_calls, call_count);
         rc = session_execute_tool_workflow(session, tool_calls, call_count, user_message, max_tokens);
         cleanup_tool_calls(tool_calls, call_count);
     } else {
-        conversation_append_assistant(session, message_content, NULL, 0);
+        conversation_append_assistant(session, message_content, NULL, NULL, 0);
 
         if (message_content != NULL && session->session_data.config.json_output_mode) {
             json_output_assistant_text(message_content,

@@ -342,7 +342,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
                 tool_calls[i].arguments = ctx->tool_uses.data[i].arguments_json ? strdup(ctx->tool_uses.data[i].arguments_json) : NULL;
             }
 
-            conversation_append_assistant(session, ctx->text_content, tool_calls, call_count);
+            conversation_append_assistant(session, ctx->text_content, ctx->thinking_content, tool_calls, call_count);
 
             if (session->session_data.config.json_output_mode) {
                 if (ctx->text_content != NULL && ctx->text_len > 0) {
@@ -359,7 +359,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
             result = -1;
         }
     } else {
-        conversation_append_assistant(session, ctx->text_content, NULL, 0);
+        conversation_append_assistant(session, ctx->text_content, NULL, NULL, 0);
 
         if (ctx->text_content != NULL && ctx->text_len > 0 && session->session_data.config.json_output_mode) {
             json_output_assistant_text(ctx->text_content, input_tokens, output_tokens);

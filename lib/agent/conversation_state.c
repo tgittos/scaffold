@@ -8,6 +8,7 @@
 
 int conversation_append_assistant(AgentSession* session,
                                   const char* content,
+                                  const char* reasoning,
                                   const ToolCall* calls,
                                   int count) {
     if (session == NULL) {
@@ -18,7 +19,7 @@ int conversation_append_assistant(AgentSession* session,
         char* formatted =
             session->session_data.config.api_type == API_TYPE_ANTHROPIC
                 ? claude_format_assistant_tool_message(content, calls, count)
-                : gpt_format_assistant_tool_message(content, calls, count);
+                : gpt_format_assistant_tool_message(content, reasoning, calls, count);
 
         if (formatted) {
             int rc = append_conversation_message(
