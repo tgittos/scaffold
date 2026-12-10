@@ -698,27 +698,6 @@ vector_db_error_t vector_db_load_all(vector_db_t* db, const char* directory) {
     return VECTOR_DB_OK;
 }
 
-vector_db_error_t vector_db_set_ef_search(vector_db_t* db, const char* index_name, size_t ef) {
-    if (!db || !index_name || ef == 0) {
-        return VECTOR_DB_ERROR_INVALID_PARAM;
-    }
-    
-    pthread_mutex_lock(&db->mutex);
-    index_entry_t* entry = find_index(db, index_name);
-    if (!entry) {
-        pthread_mutex_unlock(&db->mutex);
-        return VECTOR_DB_ERROR_INDEX_NOT_FOUND;
-    }
-    
-    pthread_rwlock_wrlock(&entry->lock);
-    pthread_mutex_unlock(&db->mutex);
-    
-    int result = hnswlib_set_ef(index_name, ef);
-    
-    pthread_rwlock_unlock(&entry->lock);
-    return (result == 0) ? VECTOR_DB_OK : VECTOR_DB_ERROR_INVALID_PARAM;
-}
-
 size_t vector_db_get_index_size(const vector_db_t* db, const char* index_name) {
     if (!db || !index_name) return 0;
     

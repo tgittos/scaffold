@@ -273,20 +273,6 @@ int hnswlib_load_index(const char* name, const char* path, const hnswlib_index_c
     }
 }
 
-int hnswlib_set_ef(const char* name, size_t ef) {
-    try {
-        auto it = indexes.find(std::string(name));
-        if (it == indexes.end() || !it->second) {
-            return -1;
-        }
-        
-        it->second->setEf(ef);
-        return 0;
-    } catch (...) {
-        return -1;
-    }
-}
-
 size_t hnswlib_get_current_count(const char* name) {
     auto it = indexes.find(std::string(name));
     if (it == indexes.end() || !it->second) {

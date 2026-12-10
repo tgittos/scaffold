@@ -62,7 +62,6 @@ typedef struct OutputConfig OutputConfig;
  *   agent_init()            - Initialize agent
  *   agent_load_config()     - Load configuration
  *   agent_run()             - Run based on mode
- *   agent_process_message() - Process single message
  *   agent_cleanup()         - Free resources
  * ============================================================================= */
 

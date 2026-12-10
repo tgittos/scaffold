@@ -420,20 +420,6 @@ int agent_run(Agent* agent) {
     }
 }
 
-int agent_process_message(Agent* agent, const char* message) {
-    if (agent == NULL || !agent->initialized || message == NULL) {
-        return -1;
-    }
-
-    if (!agent->config_loaded) {
-        if (agent_load_config(agent) != 0) {
-            return -1;
-        }
-    }
-
-    return session_process_message(&agent->session, message);
-}
-
 void agent_cleanup(Agent* agent) {
     if (agent == NULL) {
         return;

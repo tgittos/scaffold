@@ -127,14 +127,6 @@ int work_queue_complete(WorkQueue* queue, const char* item_id, const char* resul
 int work_queue_fail(WorkQueue* queue, const char* item_id, const char* error);
 
 /**
- * Get the number of pending items in a queue.
- *
- * @param queue Queue to check
- * @return Number of pending items, or -1 on error
- */
-int work_queue_pending_count(WorkQueue* queue);
-
-/**
  * Remove a work item from the queue.
  *
  * @param queue Queue containing the item

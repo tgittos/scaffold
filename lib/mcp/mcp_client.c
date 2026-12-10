@@ -347,26 +347,6 @@ int mcp_connect_server(MCPServerState* server) {
     return 0;
 }
 
-int mcp_disconnect_server(MCPServerState* server) {
-    if (!server || !server->initialized) {
-        return 0;
-    }
-
-    LOG_INFO("Disconnecting MCP server: %s",
-                 server->config ? server->config->name : "unknown");
-
-    if (server->transport) {
-        server->transport->ops->disconnect(server->transport);
-    }
-
-    /* Note: initialized stays true so cleanup can destroy the mutex.
-     * Full teardown (initialized = 0, mutex destroy) is mcp_cleanup_server_state's job. */
-
-    LOG_INFO("Disconnected MCP server: %s",
-                 server->config ? server->config->name : "unknown");
-    return 0;
-}
-
 /* The per-request envelope of the modern protocol era: version, client identity and
  * capabilities. No client feature is implemented yet, so no capability is declared. */
 static cJSON* mcp_meta_build(const MCPServerState* server) {

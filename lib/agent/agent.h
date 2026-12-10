@@ -186,16 +186,6 @@ int agent_load_config(Agent* agent);
 int agent_run(Agent* agent);
 
 /**
- * Process a single message with an agent.
- * For programmatic use or SINGLE_SHOT mode.
- *
- * @param agent The agent
- * @param message User message to process
- * @return 0 on success, non-zero on error
- */
-int agent_process_message(Agent* agent, const char* message);
-
-/**
  * Cleanup an agent and free all resources.
  *
  * @param agent Agent to cleanup
