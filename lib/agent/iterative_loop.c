@@ -229,12 +229,14 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
                                                           rt.parsed.completion_tokens);
             }
 
-            /* Without response text the reasoning is already the content. */
-            conversation_append_assistant(session, assistant_content,
+            /* Without response text the reasoning is already the content,
+             * unless it travels as replayable blocks. */
+            conversation_append_assistant(session,
+                                          rt.parsed.reasoning_blocks ? rt.parsed.response_content : assistant_content,
                                           rt.parsed.response_content ? rt.parsed.thinking_content : NULL,
-                                          tool_calls, call_count);
+                                          rt.parsed.reasoning_blocks, tool_calls, call_count);
         } else {
-            conversation_append_assistant(session, assistant_content, NULL, NULL, 0);
+            conversation_append_assistant(session, assistant_content, NULL, NULL, NULL, 0);
 
             if (assistant_content != NULL && session->session_data.config.json_output_mode) {
                 json_output_assistant_text(assistant_content,

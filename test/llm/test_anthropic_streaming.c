@@ -2,6 +2,7 @@
 #include "session/conversation_tracker.h"
 #include "lib/llm/llm_provider.h"
 #include "network/streaming.h"
+#include <cJSON.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -157,6 +158,35 @@ void test_parse_thinking_delta(void) {
     int result = anthropic_provider->parse_stream_event(anthropic_provider, test_ctx, json, strlen(json));
     TEST_ASSERT_EQUAL_INT(0, result);
     TEST_ASSERT_EQUAL_STRING("Let me think...", test_ctx->thinking_content);
+}
+
+static void feed(const char* json) {
+    anthropic_provider->parse_stream_event(anthropic_provider, test_ctx, json, strlen(json));
+}
+
+void test_thinking_blocks_kept_with_signature(void) {
+    feed("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}");
+    feed("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan \"}}");
+    feed("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"it\"}}");
+    feed("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-1\"}}");
+    feed("{\"type\":\"content_block_stop\",\"index\":0}");
+    feed("{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"enc-1\"}}");
+    feed("{\"type\":\"content_block_stop\",\"index\":1}");
+    feed("{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}");
+    feed("{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"again\"}}");
+    feed("{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-2\"}}");
+    feed("{\"type\":\"content_block_stop\",\"index\":2}");
+
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(test_ctx->reasoning_blocks));
+    cJSON* first = cJSON_GetArrayItem(test_ctx->reasoning_blocks, 0);
+    TEST_ASSERT_EQUAL_STRING("plan it", cJSON_GetObjectItem(first, "thinking")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("sig-1", cJSON_GetObjectItem(first, "signature")->valuestring);
+    cJSON* redacted = cJSON_GetArrayItem(test_ctx->reasoning_blocks, 1);
+    TEST_ASSERT_EQUAL_STRING("redacted_thinking", cJSON_GetObjectItem(redacted, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("enc-1", cJSON_GetObjectItem(redacted, "data")->valuestring);
+    cJSON* third = cJSON_GetArrayItem(test_ctx->reasoning_blocks, 2);
+    TEST_ASSERT_EQUAL_STRING("again", cJSON_GetObjectItem(third, "thinking")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("sig-2", cJSON_GetObjectItem(third, "signature")->valuestring);
 }
 
 void test_parse_tool_input_json_delta(void) {
@@ -406,6 +436,7 @@ int main(void) {
     RUN_TEST(test_parse_text_delta);
     RUN_TEST(test_parse_multiple_text_deltas);
     RUN_TEST(test_parse_thinking_delta);
+    RUN_TEST(test_thinking_blocks_kept_with_signature);
     RUN_TEST(test_parse_tool_input_json_delta);
 
     // Message delta parsing tests

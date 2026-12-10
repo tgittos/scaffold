@@ -202,6 +202,7 @@ int parse_anthropic_response(const char *json_response, ParsedResponse *result) 
 
     result->thinking_content = NULL;
     result->response_content = NULL;
+    result->reasoning_blocks = NULL;
     result->prompt_tokens = -1;
     result->completion_tokens = -1;
     result->total_tokens = -1;
@@ -220,6 +221,7 @@ int parse_anthropic_response(const char *json_response, ParsedResponse *result) 
     /* Anthropic responses may contain multiple thinking/text content blocks */
     char *accumulated_thinking = NULL;
     char *accumulated_text = NULL;
+    cJSON *reasoning_blocks = NULL;
 
     cJSON *block = NULL;
     cJSON_ArrayForEach(block, content_array) {
@@ -229,6 +231,11 @@ int parse_anthropic_response(const char *json_response, ParsedResponse *result) 
         }
 
         const char *type_str = type->valuestring;
+
+        if (strcmp(type_str, "thinking") == 0 || strcmp(type_str, "redacted_thinking") == 0) {
+            if (reasoning_blocks == NULL) reasoning_blocks = cJSON_CreateArray();
+            if (reasoning_blocks) cJSON_AddItemToArray(reasoning_blocks, cJSON_Duplicate(block, 1));
+        }
 
         if (strcmp(type_str, "thinking") == 0) {
             cJSON *thinking = cJSON_GetObjectItem(block, "thinking");
@@ -266,6 +273,10 @@ int parse_anthropic_response(const char *json_response, ParsedResponse *result) 
     }
 
     result->thinking_content = accumulated_thinking;
+    if (reasoning_blocks) {
+        result->reasoning_blocks = cJSON_PrintUnformatted(reasoning_blocks);
+        cJSON_Delete(reasoning_blocks);
+    }
 
     /* Some models embed <think> tags in text instead of using dedicated thinking blocks */
     if (accumulated_text) {
@@ -324,6 +335,7 @@ int parse_api_response_with_model(const char *json_response, const char *model_n
 
     result->thinking_content = NULL;
     result->response_content = NULL;
+    result->reasoning_blocks = NULL;
     result->prompt_tokens = -1;
     result->completion_tokens = -1;
     result->total_tokens = -1;
@@ -428,6 +440,8 @@ void cleanup_parsed_response(ParsedResponse *response) {
             free(response->response_content);
             response->response_content = NULL;
         }
+        free(response->reasoning_blocks);
+        response->reasoning_blocks = NULL;
     }
 }
 
