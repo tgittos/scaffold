@@ -97,10 +97,10 @@ int ui_input_fd(void);
 int ui_wake_fd(void);
 int ui_timeout_ms(void);
 void ui_pump(int stdin_ready);
-/* Submitted prompt lines (malloc'd, the handler frees them; follow_up is set
- * for the input.follow_up key) and end of input. Installing a handler puts a
- * terminal stdin in raw mode; NULL restores it. */
-void ui_set_line_handler(void (*on_line)(char *line, int follow_up), void (*on_eof)(void));
+/* Submitted prompt lines (malloc'd, the handler frees them) and end of
+ * input. Installing a handler puts a terminal stdin in raw mode; NULL
+ * restores it. */
+void ui_set_line_handler(void (*on_line)(char *line), void (*on_eof)(void));
 void ui_input_clear(void);
 /* Puts text back in the prompt, ahead of whatever is being typed. */
 void ui_input_restore(const char *text);

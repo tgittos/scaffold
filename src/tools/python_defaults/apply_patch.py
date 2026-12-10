@@ -5,12 +5,6 @@ Match: patch
 """
 
 
-def _is_traversal_path(path: str) -> bool:
-    """Check if path contains directory traversal attempts."""
-    parts = path.replace('\\', '/').split('/')
-    return '..' in parts
-
-
 def _seek_sequence(lines, pattern, start=0):
     """Find the first contiguous occurrence of pattern lines within lines.
 
@@ -196,7 +190,9 @@ def apply_patch(patch: str) -> dict:
         *** End Patch
 
     Rules:
-        - @@ finds the first matching line in the file (not a line number)
+        - @@ <line> moves the search past the first line matching <line> (not a line number);
+          the anchor line itself is kept, so + lines after it are inserted below it
+        - To change the anchor line itself, omit the @@ and write it as a - line
         - Space-prefixed lines are context that must match existing content
         - Use - to remove lines, + to add lines
         - Multiple @@ anchors narrow the search scope progressively
@@ -265,10 +261,6 @@ def apply_patch(patch: str) -> dict:
 
     for section in sections:
         file_path = section['path']
-
-        # Security: prevent directory traversal
-        if _is_traversal_path(file_path):
-            raise ValueError(f"Invalid path: directory traversal not allowed: {file_path}")
 
         p = Path(file_path).resolve()
 

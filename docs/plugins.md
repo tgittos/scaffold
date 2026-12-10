@@ -34,7 +34,7 @@ Each plugin is versioned independently using namespaced git tags in the format `
 
 ### GitHub Releases
 
-Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases do not include plugins.
+Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases do not include plugins. Plugin releases are never marked as the repository's latest release, which `scaffold --update` reads.
 
 ### Update checking
 

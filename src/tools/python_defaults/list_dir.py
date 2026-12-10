@@ -5,12 +5,6 @@ Match: path
 """
 
 
-def _is_traversal_path(path: str) -> bool:
-    """Check if path contains directory traversal attempts."""
-    parts = path.replace('\\', '/').split('/')
-    return '..' in parts
-
-
 def list_dir(path: str, glob_filter: str = None, recursive: bool = False, include_hidden: bool = False) -> list:
     """List directory contents with optional glob filtering. Use to explore project structure or find files by name/extension. For finding files by content, use search_files instead. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
@@ -26,10 +20,6 @@ def list_dir(path: str, glob_filter: str = None, recursive: bool = False, includ
     from pathlib import Path
     from datetime import datetime, timezone
     import os
-
-    # Security check - prevent directory traversal
-    if _is_traversal_path(path):
-        raise ValueError("Invalid path: directory traversal not allowed")
 
     p = Path(path).resolve()
 

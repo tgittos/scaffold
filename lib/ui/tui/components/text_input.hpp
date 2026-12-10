@@ -17,7 +17,6 @@ struct TextInputProps {
     FocusId focus_id = "input";
     bool use_history = true;
     Callback<void(std::string)> on_submit;
-    Callback<void(std::string)> on_follow_up;  // input.follow_up; unset, it submits
     Callback<void(const std::string&)> on_change;
     Callback<void()> on_eof;
     bool operator==(const TextInputProps&) const = default;

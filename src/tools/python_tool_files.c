@@ -180,6 +180,8 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"apply_patch.py", "80d31248a6c07df5c68117a78d678ce21a8dc2efae28bb9e609554ddb5896184"},
     {"apply_patch.py", "a92065ad2b1fe94b72f560c06a32ae501ca24fe3b92789aebaf58ac34df27831"},
     {"apply_patch.py", "ad4ee7de4c0c1a32942c029ff312bbf88d357f2755a3db58a30e528692a5aadd"},
+    {"apply_patch.py", "e11f0a6c73cb75ff67effc897d2abdcbb4d8b664611b0fb8fc9831bf57bcb928"},
+    {"apply_patch.py", "c7f4a249ba06eac9099bb7af16f273306c0c1bcd11db7c90ccd0f6fd88415256"},
     {"list_dir.py", "0dfef30d68527ce50073ecd98ed2e69a06ead427ee7fee6efbd797fb7cf5d7ae"},
     {"list_dir.py", "100b497307e8ba2830c6a3775565c274387b47c157c3963d316cdece5817222c"},
     {"list_dir.py", "3f41ba961b0e9e66a5eba35a10e79836d3169f73efd5453945209e63573fc399"},
@@ -187,6 +189,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"list_dir.py", "d4010ccd2be0ea4eb5cc20fb5a0df55578afbe7b9ec34790c493c60946690cd7"},
     {"list_dir.py", "e1181ec2d79b1ce78b1efd79957e432b5fd80203cbf76385d8848a57f319f2d9"},
     {"list_dir.py", "e35fa145e7f4c5e71a6140c76bdd3a46e2688d270dac8e5f4d9666583f16f58f"},
+    {"list_dir.py", "fab0ba392741a863a44dfdef206fdbb2eff1c3a9465e0307ca75e82b7394989f"},
     {"pip.py", "8fbd0ec1195ed293d22d35905a2606206f8b85634d9f37a67e3b36d9509033e6"},
     {"read_file.py", "105051de670deea01b310285d33955f23df2e16bd2264af2376038df217d25c7"},
     {"read_file.py", "1a18ac174a630b80496f165ea2e61ef505565dc6edb6d07ea128f76ce1e80d97"},
@@ -198,6 +201,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"read_file.py", "c5117b13e9fb523b157b3963c3ec05054c9b4850bf0505484d7c259fe367a63a"},
     {"read_file.py", "e45e3ef707ae55f72a661e40ca1400f1345f492871019678e5c08863a077148a"},
     {"read_file.py", "e4ba6a170bf69900951a575e9d417283e0af5198bcce5a781a93e0a6b653e77f"},
+    {"read_file.py", "3fd67360db51df2453b3a9752cca233f30c20ea658e7a473cfab0b40d5c4aa45"},
     {"search_files.py", "16d6472b1b28478432976ef79b444264ee7442ef993402b1eff37baa0a4698e5"},
     {"search_files.py", "9b103a9605a4329686481bb7ef0746bd7a03852ecf8de944ab946f9a0fb4fc81"},
     {"search_files.py", "2319dbd276e6e47f9779a1b89ddc0040ada6e68dcb365d111cb3cb89bf34c5b6"},
@@ -207,6 +211,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"search_files.py", "6ba76084bd5bd5d8dd518c0ad04eda52ab960041bf4aa47d100ceb4d2557ae1f"},
     {"search_files.py", "9d97397b29a03f8141d25fd7bbda5688531067fa917ee66f9a90fa7a0d1b4e90"},
     {"search_files.py", "be736b972bb3d87c160775faf6a381c24e977a3a9d028b6450e81ab112255165"},
+    {"search_files.py", "ea6b2e879579962ed68ba5a0b0870fbcdc4bead6ee13f0e05027bf7c103d8e83"},
     {"search_history.py", "92b337b06fe7d223a508c0b0319324d8167ac352f53e0df32a344b7174c545f5"},
     {"search_history.py", "b8800cce02b67701748479873270e52cf86245ac6ec0f505a420072bc94f1d2e"},
     {"search_history.py", "f7b947e55d8368a5da31511aea7db38050ed59d8efaa825c98d6894bd6494a84"},
@@ -222,6 +227,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"shell.py", "ec0d4ec5a1e55113ca8b78c28e66967198593485c8bae868f38f9612f87c8f3c"},
     {"shell.py", "fc8934df00c2f11f0e0ee1f7b41b0318fe2bc7cd2f2575423751b98d9829140a"},
     {"shell.py", "fda6e00ede5f13cca59804379b03e21b61c8e655fc439e41afc1b1ca91735651"},
+    {"shell.py", "9a4ec6305520dfa85a5f4794465e5bdd8b99121b783a0e23c6524940bf44705b"},
     {"show_structure.py", "0d4b4a93d11425cc695540fd7f48ee8cab512d36edf27ff96e03d12317dcaa5e"},
     {"show_structure.py", "80e297d35bc2199241f2f7e6d29b3da2a4ebfcf31af4c58f953dd1f65a9e3e0a"},
     {"show_structure.py", "888d1f1deb44c2d0f1119b5a49666f45f0cfd591df7df194410147451d8f1ade"},
@@ -244,6 +250,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"write_file.py", "af74827a4f4e00c5217f5a81decca81f809e675b07cad98b02a63261cafdce35"},
     {"write_file.py", "eda9e8de6f1f57d446cb9afe170d13a4dcb1069c13084c8e6033618de54ba43d"},
     {"write_file.py", "f5867e039a77b329c138bcbdf252d799a012c5c24197aeb2f81c48f5998c1924"},
+    {"write_file.py", "83bc4f50c1b4ad38fe7977dbd46c090e2b33529f806f10426554656c2de3c0b1"},
 };
 
 static bool is_shipped_default(const char *filename, const char *hex) {

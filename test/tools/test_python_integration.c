@@ -766,6 +766,11 @@ void test_read_file_returns_dict(void) {
         "assert r3['range'] == '0-0', f'expected 0-0, got {r3[\"range\"]}'\n"
         "os.unlink(ef.name)\n"
         "\n"
+        "# Path through a sibling directory with ..\n"
+        "d, base = os.path.split(tf.name)\n"
+        "r4 = _read_file(os.path.join(d, '..', os.path.basename(d), base))\n"
+        "assert r4['total_lines'] == 4, f'expected 4 lines via .., got {r4}'\n"
+        "\n"
         "os.unlink(tf.name)\n"
         "print('passed')\n"
     );
