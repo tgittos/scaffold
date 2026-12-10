@@ -146,3 +146,24 @@ HEOF
 } > "$TMP"
 
 swap_if_changed "$TMP" "$OUTDIR/mode_prompts.h"
+
+# =============================================================================
+# 4. oauth_callback_page.h
+# =============================================================================
+
+TMP="$OUTDIR/oauth_callback_page.h.tmp"
+
+{
+    cat << 'HEOF'
+#ifndef OAUTH_CALLBACK_PAGE_H
+#define OAUTH_CALLBACK_PAGE_H
+
+HEOF
+    printf 'static const char OAUTH_CALLBACK_PAGE[] = "%s";\n' "$(c_escape < "$DATADIR/oauth/callback.html")"
+    cat << 'HEOF'
+
+#endif
+HEOF
+} > "$TMP"
+
+swap_if_changed "$TMP" "$OUTDIR/oauth_callback_page.h"

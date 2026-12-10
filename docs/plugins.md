@@ -11,7 +11,7 @@ The primary way to install plugins is by downloading pre-built binaries from Git
 ```bash
 # Download a plugin from its GitHub Release
 curl -L -o ~/.local/scaffold/plugins/session-transcript \
-  https://github.com/<owner>/ralph/releases/download/plugin-session-transcript-v1.0.0/session-transcript
+  https://github.com/tgittos/scaffold/releases/download/plugin-session-transcript-v1.0.0/session-transcript
 chmod +x ~/.local/scaffold/plugins/session-transcript
 ```
 
@@ -61,8 +61,21 @@ All messages are JSON-RPC 2.0, newline-terminated, over stdin/stdout. One JSON o
 Scaffold sends:
 
 ```json
-{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":1},"id":1}
+{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":1,"mode":"repl","session_id":"3f2c..."},"id":1}
 ```
+
+`mode` is the kind of session the plugin runs in; `session_id` is the session's UUID. Both are omitted when unknown (for example, when scaffold starts plugins only to check for updates).
+
+| `mode` | Session |
+|--------|---------|
+| `repl` | Interactive terminal REPL |
+| `oneshot` | Single message from the command line, then exit |
+| `json` | Interactive or one-shot run with `--json` |
+| `subagent` | Subagent process |
+| `worker` | Work-queue worker process |
+| `supervisor` | GOAP goal supervisor process |
+
+A plugin that only makes sense in an interactive session should do nothing unless `mode` is `repl`.
 
 Plugin responds with its manifest:
 
@@ -217,6 +230,16 @@ Response fields: `{"action":"...","result":"modified result"}`
 
 Use cases: result transformation, logging, side effects.
 
+### turn_end
+
+Fires once when a REPL turn has fully settled, however it ended: normal completion, Ctrl+C, or an error (including a full context window). Compaction retries and steering lines folded into the running turn belong to the same turn; a queued follow-up that starts afterwards is a new turn with its own `turn_end`. The hook runs before the next turn can start.
+
+Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`
+
+Response fields: `{"action":"continue"}`. The response is ignored; stop/skip have no effect.
+
+Use cases: reporting that the agent is idle, desktop notifications, per-turn summaries.
+
 ## Priority
 
 When multiple plugins subscribe to the same hook, they execute in priority order. Lower numbers run first. Default is 500.
@@ -276,6 +299,21 @@ cp out/plugins/session-transcript ~/.local/scaffold/plugins/
 ```
 
 Transcripts are written to `~/.local/scaffold/transcripts/` (one markdown file per session).
+
+### herdr state
+
+Reports the agent's state to [herdr](https://herdr.dev), the terminal workspace manager, so the pane running scaffold shows whether the agent is working or idle. Source is in `plugins/herdr-state/`.
+
+Subscribes to `pre_llm_send` (reports `working` before each model request; repeats are not resent) and `turn_end` (reports `idle`). It reports an initial `idle` and the session id when it starts. It does nothing unless the `initialize` mode is `repl` and `HERDR_ENV=1`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` are set, which herdr does for processes in its panes.
+
+Hook replies never wait on herdr. Reports are sent from a background thread, one JSON-RPC request per Unix-socket connection (`pane.report_agent_session`, `pane.report_agent` with `source` `herdr:scaffold` and `agent` `scaffold`). A report counts as delivered once herdr sends any reply bytes; a failed send is retried once (500 ms, then 1500 ms timeouts) and then dropped. Only the newest unsent state is kept.
+
+Build and install (version is compiled in from git tags via `plugin-herdr-state-v*`):
+
+```bash
+make plugins
+cp out/plugins/herdr-state ~/.local/scaffold/plugins/
+```
 
 ### Plugin template
 

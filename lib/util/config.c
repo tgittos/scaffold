@@ -3,6 +3,7 @@
 #include "log.h"
 #include "config.h"
 #include "app_home.h"
+#include "env_expand.h"
 #include "../ui/tui/app/ui.h"
 #include <defaults.h>
 #include <cJSON.h>
@@ -15,6 +16,17 @@
 #include <errno.h>
 
 static agent_config_t *g_config = NULL;
+
+/* Valid "effort" values accepted by providers that support a reasoning-effort
+ * knob. Anything else is rejected with a warning and treated as unset. */
+static int effort_is_valid(const char *value) {
+    if (value == NULL) return 0;
+    static const char *valid[] = { "low", "medium", "high", "xhigh", "max" };
+    for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+        if (strcmp(value, valid[i]) == 0) return 1;
+    }
+    return 0;
+}
 
 static int config_set_defaults(agent_config_t *config)
 {
@@ -29,6 +41,7 @@ static int config_set_defaults(agent_config_t *config)
     config->embedding_api_url = NULL;
     config->embedding_model = NULL;
     config->system_prompt = NULL;
+    config->effort = NULL;
     config->config_file_path = NULL;
     config->config_loaded = false;
     config->model_simple = NULL;
@@ -76,19 +89,16 @@ static int config_update_api_key_selection(agent_config_t *config)
     if (!config) return -1;
 
     // Select the appropriate API key based on which provider the URL points to
-    if (config->api_url && strstr(config->api_url, "api.anthropic.com") != NULL) {
-        if (config->anthropic_api_key) {
-            free(config->api_key);
-            config->api_key = strdup(config->anthropic_api_key);
-            if (!config->api_key) return -1;
-        }
-    } else {
-        if (config->openai_api_key) {
-            free(config->api_key);
-            config->api_key = strdup(config->openai_api_key);
-            if (!config->api_key) return -1;
-        }
-    }
+    const char *key = config->api_url && strstr(config->api_url, "api.anthropic.com") != NULL
+                          ? config->anthropic_api_key
+                          : config->openai_api_key;
+    if (!key) return 0;
+
+    // Expanded per use so a saved config keeps the ${VAR} reference.
+    char *expanded = env_expand_vars(key);
+    if (!expanded) return -1;
+    free(config->api_key);
+    config->api_key = expanded;
     return 0;
 }
 
@@ -249,6 +259,20 @@ int config_load_from_file(const char *filepath)
         }
     }
 
+    item = cJSON_GetObjectItem(json, "effort");
+    if (cJSON_IsString(item)) {
+        if (effort_is_valid(item->valuestring)) {
+            new_val = strdup(item->valuestring);
+            if (new_val) {
+                free(g_config->effort);
+                g_config->effort = new_val;
+            }
+        } else {
+            LOG_WARN("Ignoring invalid \"effort\" value %s; expected one of low, medium, high, xhigh, max",
+                     item->valuestring);
+        }
+    }
+
     item = cJSON_GetObjectItem(json, "context_window");
     if (cJSON_IsNumber(item) && item->valueint > 0) {
         g_config->context_window = item->valueint;
@@ -367,6 +391,8 @@ int config_save_to_file(const char *filepath)
         cJSON_AddStringToObject(json, "embedding_model", g_config->embedding_model);
     if (g_config->system_prompt)
         cJSON_AddStringToObject(json, "system_prompt", g_config->system_prompt);
+    if (g_config->effort)
+        cJSON_AddStringToObject(json, "effort", g_config->effort);
     if (g_config->theme)
         cJSON_AddStringToObject(json, "theme", g_config->theme);
     if (g_config->color)
@@ -496,6 +522,7 @@ void config_cleanup(void)
     free(g_config->embedding_api_url);
     free(g_config->embedding_model);
     free(g_config->system_prompt);
+    free(g_config->effort);
     free(g_config->config_file_path);
     free(g_config->model_simple);
     free(g_config->model_standard);
@@ -547,6 +574,15 @@ int config_set(const char *key, const char *value)
     } else if (strcmp(key, "system_prompt") == 0) {
         free(g_config->system_prompt);
         g_config->system_prompt = new_val;
+    } else if (strcmp(key, "effort") == 0) {
+        if (new_val == NULL || effort_is_valid(new_val)) {
+            free(g_config->effort);
+            g_config->effort = new_val;
+        } else {
+            LOG_WARN("Ignoring invalid \"effort\" value %s; expected one of low, medium, high, xhigh, max",
+                     new_val);
+            free(new_val);
+        }
     } else if (strcmp(key, "model_simple") == 0) {
         free(g_config->model_simple);
         g_config->model_simple = new_val;
@@ -620,6 +656,8 @@ const char* config_get_string(const char *key)
         return g_config->embedding_model;
     } else if (strcmp(key, "system_prompt") == 0) {
         return g_config->system_prompt;
+    } else if (strcmp(key, "effort") == 0) {
+        return g_config->effort;
     } else if (strcmp(key, "model_simple") == 0) {
         return g_config->model_simple;
     } else if (strcmp(key, "model_standard") == 0) {

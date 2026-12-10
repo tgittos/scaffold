@@ -40,7 +40,7 @@ void test_builtin_implementation(void) {
     const char *p = role_prompt_builtin("implementation");
     TEST_ASSERT_NOT_NULL(p);
     TEST_ASSERT_TRUE(strstr(p, "implementation") != NULL);
-    TEST_ASSERT_TRUE(strstr(p, "build") != NULL || strstr(p, "create") != NULL);
+    TEST_ASSERT_TRUE(strstr(p, "built") != NULL || strstr(p, "create") != NULL);
 }
 
 void test_builtin_code_review(void) {

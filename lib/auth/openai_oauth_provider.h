@@ -13,6 +13,13 @@
 #define OPENAI_SCOPE         "openid profile email offline_access"
 #define OPENAI_PROVIDER_NAME "openai"
 
+/* Parses an OAuth token endpoint reply (access_token, refresh_token, expires_in; 3600 when absent).
+ * OAUTH2_ERROR_PROVIDER for an error reply or one without an access token. */
+OAuth2Error oauth_parse_token_response(const char *json_data, long http_status,
+                                       char *access_token, size_t at_len,
+                                       char *refresh_token, size_t rt_len,
+                                       int64_t *expires_in);
+
 const OAuth2ProviderOps *openai_oauth_provider_ops(void);
 
 #endif /* OPENAI_OAUTH_PROVIDER_H */

@@ -17,12 +17,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <signal.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct {
     int call_index;
     int slot;
-    int is_mcp;
-    int is_plugin;
     int approved;
     int thread_safe;
 } PreScreenEntry;
@@ -31,7 +36,6 @@ typedef struct {
     ToolBatchContext* ctx;
     ToolCall* call;
     ToolResult* result;
-    PreScreenEntry* entry;
     int cap;
     int json_mode;
 } WorkerArg;
@@ -49,6 +53,71 @@ static int is_utf8_continuation(char c) {
     return ((unsigned char)c & 0xC0) == 0x80;
 }
 
+/* Keyed by pid so a process only ever writes and deletes its own files. */
+static int spill_dir_path(char* buf, size_t n) {
+    const char* tmp = getenv("TMPDIR");
+    if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
+    int tmp_len = (int)strlen(tmp);
+    while (tmp_len > 1 && tmp[tmp_len - 1] == '/') tmp_len--;
+    int w = snprintf(buf, n, "%.*s/scaffold-tool-output/%d", tmp_len, tmp, (int)getpid());
+    return (w > 0 && (size_t)w < n) ? 0 : -1;
+}
+
+static int ensure_private_dir(const char* path) {
+    if (mkdir(path, 0700) == 0) return 0;
+    if (errno != EEXIST) return -1;
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid()) return -1;
+    return 0;
+}
+
+static int write_all(int fd, const char* s, size_t len) {
+    while (len > 0) {
+        ssize_t w = write(fd, s, len);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        s += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
+
+/* Returns the written file's path (caller frees), or NULL. */
+static char* spill_full_output(const char* call_id, const char* text, size_t len) {
+    char dir[PATH_MAX];
+    if (spill_dir_path(dir, sizeof(dir)) != 0) return NULL;
+    char* slash = strrchr(dir, '/');
+    *slash = '\0';
+    int root_ok = ensure_private_dir(dir);
+    *slash = '/';
+    if (root_ok != 0 || ensure_private_dir(dir) != 0) return NULL;
+
+    char name[129];
+    size_t n = 0;
+    for (const char* c = call_id ? call_id : ""; *c != '\0' && n < sizeof(name) - 1; c++) {
+        int safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                   (*c >= '0' && *c <= '9') || *c == '-' || *c == '_';
+        name[n++] = safe ? *c : '_';
+    }
+    name[n] = '\0';
+
+    char path[PATH_MAX];
+    int w = snprintf(path, sizeof(path), "%s/%s.txt", dir, n > 0 ? name : "result");
+    if (w <= 0 || (size_t)w >= sizeof(path)) return NULL;
+
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    int rc = write_all(fd, text, len);
+    if (close(fd) != 0) rc = -1;
+    if (rc != 0) {
+        unlink(path);
+        return NULL;
+    }
+    return strdup(path);
+}
+
 void tool_result_apply_cap(ToolResult* result, size_t max_bytes) {
     if (result == NULL || result->result == NULL || max_bytes == 0) return;
 
@@ -61,9 +130,19 @@ void tool_result_apply_cap(ToolResult* result, size_t max_bytes) {
     size_t tail_start = len - (max_bytes - max_bytes / 2);
     while (tail_start < len && is_utf8_continuation(s[tail_start])) tail_start++;
 
-    char marker[64];
-    int marker_len = snprintf(marker, sizeof(marker), "\n[... %zu bytes omitted ...]\n",
-                              tail_start - head);
+    const char* id = result->tool_call_id ? result->tool_call_id : "?";
+    char* spill_path = spill_full_output(result->tool_call_id, s, len);
+    if (spill_path == NULL) {
+        LOG_WARN("Could not save full tool result for %s", id);
+    }
+
+    char marker[PATH_MAX + 96];
+    int marker_len = spill_path
+        ? snprintf(marker, sizeof(marker), "\n[... %zu bytes omitted; full output: %s ...]\n",
+                   tail_start - head, spill_path)
+        : snprintf(marker, sizeof(marker), "\n[... %zu bytes omitted ...]\n",
+                   tail_start - head);
+    free(spill_path);
     size_t tail_len = len - tail_start;
     char* capped = malloc(head + (size_t)marker_len + tail_len + 1);
     if (capped == NULL) return;
@@ -72,11 +151,53 @@ void tool_result_apply_cap(ToolResult* result, size_t max_bytes) {
     memcpy(capped + head, marker, (size_t)marker_len);
     memcpy(capped + head + marker_len, s + tail_start, tail_len + 1);
 
-    LOG_INFO("Capped tool result for %s: %zu -> %zu bytes",
-             result->tool_call_id ? result->tool_call_id : "?", len,
+    LOG_INFO("Capped tool result for %s: %zu -> %zu bytes", id, len,
              head + (size_t)marker_len + tail_len);
     free(result->result);
     result->result = capped;
+}
+
+static void remove_dir_files(const char* dir) {
+    DIR* d = opendir(dir);
+    if (d == NULL) return;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        char path[PATH_MAX];
+        int w = snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (w > 0 && (size_t)w < sizeof(path)) unlink(path);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+void tool_result_spill_cleanup(void) {
+    char dir[PATH_MAX];
+    if (spill_dir_path(dir, sizeof(dir)) != 0) return;
+    remove_dir_files(dir);
+}
+
+void tool_result_spill_sweep_stale(void) {
+    char root[PATH_MAX];
+    if (spill_dir_path(root, sizeof(root)) != 0) return;
+    *strrchr(root, '/') = '\0';
+    DIR* d = opendir(root);
+    if (d == NULL) return;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        char* end = NULL;
+        long pid = strtol(e->d_name, &end, 10);
+        if (end == e->d_name || *end != '\0' || pid <= 0 || pid == (long)getpid()) continue;
+        /* EPERM means the pid is alive under another user. */
+        if (kill((pid_t)pid, 0) == 0 || errno != ESRCH) continue;
+        char path[PATH_MAX];
+        int w = snprintf(path, sizeof(path), "%s/%s", root, e->d_name);
+        if (w <= 0 || (size_t)w >= sizeof(path)) continue;
+        struct stat st;
+        if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid()) continue;
+        remove_dir_files(path);
+    }
+    closedir(d);
 }
 
 static const char INTERRUPTED_RESULT[] =
@@ -102,30 +223,40 @@ static void fill_remaining_interrupted(ToolBatchContext* ctx,
     }
 }
 
-static void execute_single_tool(ToolBatchContext* ctx, ToolCall* call,
-                                 ToolResult* result, PreScreenEntry* entry) {
-    if (hook_dispatch_pre_tool_execute(&ctx->session->plugin_manager,
-                                        ctx->session, call, result) == HOOK_STOP) {
+static _Thread_local AgentSession* tl_dispatch_session = NULL;
+
+AgentSession* tool_batch_current_session(void) {
+    return tl_dispatch_session;
+}
+
+void tool_batch_dispatch(AgentSession* session, ToolCall* call, ToolResult* result) {
+    AgentSession* outer = tl_dispatch_session;
+    tl_dispatch_session = session;
+
+    if (hook_dispatch_pre_tool_execute(&session->plugin_manager,
+                                        session, call, result) == HOOK_STOP) {
+        tl_dispatch_session = outer;
         return;
     }
 
-    if (entry->is_mcp) {
-        if (mcp_client_execute_tool(&ctx->session->mcp_client, call, result) == 0) {
+    if (strncmp(call->name, "mcp_", 4) == 0) {
+        if (mcp_client_execute_tool(&session->mcp_client, call, result) == 0) {
             LOG_INFO("Executed tool: %s (id=%s)", call->name, call->id);
         }
-    } else if (entry->is_plugin) {
-        if (plugin_manager_execute_tool(&ctx->session->plugin_manager, call, result) == 0) {
+    } else if (strncmp(call->name, PLUGIN_TOOL_PREFIX, PLUGIN_TOOL_PREFIX_LEN) == 0) {
+        if (plugin_manager_execute_tool(&session->plugin_manager, call, result) == 0) {
             LOG_INFO("Executed tool: %s (id=%s)", call->name, call->id);
         }
-    } else if (execute_tool_call(&ctx->session->tools, call, result) != 0) {
+    } else if (execute_tool_call(&session->tools, call, result) != 0) {
         LOG_ERROR("Failed to execute tool call %s", call->name);
         fill_error_result(result, call->id, "Tool execution failed");
     } else {
         LOG_INFO("Executed tool: %s (id=%s)", call->name, call->id);
     }
 
-    hook_dispatch_post_tool_execute(&ctx->session->plugin_manager,
-                                    ctx->session, call, result);
+    hook_dispatch_post_tool_execute(&session->plugin_manager,
+                                    session, call, result);
+    tl_dispatch_session = outer;
 }
 
 static void show_result(const ToolCall* call, const ToolResult* result) {
@@ -148,7 +279,7 @@ static void show_result(const ToolCall* call, const ToolResult* result) {
  * batch does not hold back the results of the others. */
 static void run_tool(WorkerArg* w) {
     spinner_start(w->call->id, w->call->name, w->call->arguments);
-    execute_single_tool(w->ctx, w->call, w->result, w->entry);
+    tool_batch_dispatch(w->ctx->session, w->call, w->result);
     spinner_stop(w->call->id);
 
     if (w->cap > 0) {
@@ -238,8 +369,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
         PreScreenEntry* e = &approved[approved_count++];
         e->call_index = i;
         e->slot = slot;
-        e->is_mcp = (strncmp(calls[i].name, "mcp_", 4) == 0);
-        e->is_plugin = (strncmp(calls[i].name, PLUGIN_TOOL_PREFIX, PLUGIN_TOOL_PREFIX_LEN) == 0);
         e->approved = 1;
         e->thread_safe = 0;
         for (size_t t = 0; t < ctx->session->tools.functions.count; t++) {
@@ -278,7 +407,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
             .ctx = ctx,
             .call = &calls[e->call_index],
             .result = &results[e->slot],
-            .entry = e,
             .cap = cap,
             .json_mode = json_mode
         };

@@ -38,7 +38,7 @@ void test_plan_mode_injects_text(void) {
     TEST_ASSERT_EQUAL_INT(0, rc);
     TEST_ASSERT_NOT_NULL(parts.dynamic_context);
     TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "Active Mode Instructions"));
-    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "PLAN mode"));
+    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "You are in plan mode"));
     free_enhanced_prompt_parts(&parts);
 }
 
@@ -48,7 +48,7 @@ void test_debug_mode_injects_text(void) {
     int rc = build_enhanced_prompt_parts(&g_session, NULL, &parts);
     TEST_ASSERT_EQUAL_INT(0, rc);
     TEST_ASSERT_NOT_NULL(parts.dynamic_context);
-    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "DEBUG mode"));
+    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "You are in debug mode"));
     free_enhanced_prompt_parts(&parts);
 }
 
@@ -58,7 +58,7 @@ void test_explore_mode_injects_text(void) {
     int rc = build_enhanced_prompt_parts(&g_session, NULL, &parts);
     TEST_ASSERT_EQUAL_INT(0, rc);
     TEST_ASSERT_NOT_NULL(parts.dynamic_context);
-    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "EXPLORE mode"));
+    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "You are in explore mode"));
     free_enhanced_prompt_parts(&parts);
 }
 
@@ -68,7 +68,7 @@ void test_review_mode_injects_text(void) {
     int rc = build_enhanced_prompt_parts(&g_session, NULL, &parts);
     TEST_ASSERT_EQUAL_INT(0, rc);
     TEST_ASSERT_NOT_NULL(parts.dynamic_context);
-    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "REVIEW mode"));
+    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "You are in review mode"));
     free_enhanced_prompt_parts(&parts);
 }
 
@@ -81,7 +81,7 @@ void test_mode_text_in_dynamic_context(void) {
     /* Base prompt should be the session system prompt */
     TEST_ASSERT_NOT_NULL(strstr(parts.base_prompt, "Base prompt."));
     /* Mode text should be in dynamic context, not base */
-    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "PLAN mode"));
+    TEST_ASSERT_NOT_NULL(strstr(parts.dynamic_context, "You are in plan mode"));
     free_enhanced_prompt_parts(&parts);
 }
 
@@ -89,13 +89,13 @@ void test_switching_modes_changes_prompt(void) {
     g_session.current_mode = PROMPT_MODE_PLAN;
     EnhancedPromptParts parts1;
     build_enhanced_prompt_parts(&g_session, NULL, &parts1);
-    TEST_ASSERT_NOT_NULL(strstr(parts1.dynamic_context, "PLAN mode"));
+    TEST_ASSERT_NOT_NULL(strstr(parts1.dynamic_context, "You are in plan mode"));
 
     g_session.current_mode = PROMPT_MODE_DEBUG;
     EnhancedPromptParts parts2;
     build_enhanced_prompt_parts(&g_session, NULL, &parts2);
-    TEST_ASSERT_NOT_NULL(strstr(parts2.dynamic_context, "DEBUG mode"));
-    TEST_ASSERT_NULL(strstr(parts2.dynamic_context, "PLAN mode"));
+    TEST_ASSERT_NOT_NULL(strstr(parts2.dynamic_context, "You are in debug mode"));
+    TEST_ASSERT_NULL(strstr(parts2.dynamic_context, "You are in plan mode"));
 
     free_enhanced_prompt_parts(&parts1);
     free_enhanced_prompt_parts(&parts2);

@@ -43,7 +43,9 @@ typedef struct {
 
 /* --- Message builders (return heap-allocated JSON strings, caller frees) --- */
 
-char *plugin_protocol_build_initialize(int protocol_version);
+/* mode and session_id are omitted from the params when NULL. */
+char *plugin_protocol_build_initialize(int protocol_version, const char *mode,
+                                       const char *session_id);
 char *plugin_protocol_build_hook_event(const char *hook_name, cJSON *params);
 char *plugin_protocol_build_tool_execute(const char *name, const char *arguments);
 char *plugin_protocol_build_shutdown(void);

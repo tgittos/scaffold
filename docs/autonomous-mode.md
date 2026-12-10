@@ -194,3 +194,7 @@ While scaffold is building, use slash commands to watch progress:
 - **Supervisor crash**: Recovers from SQLite-persisted state and resumes
 - **Orphaned actions**: On startup, supervisors detect and recover actions that were running when a previous instance crashed
 - **Stale PIDs**: The orchestrator detects dead supervisor processes and cleans up
+
+## Problem reports
+
+Any agent, including supervisors and workers running unattended, can call `report_problem` when something in its task or environment is broken: a missing file, a credential that doesn't work, a tool that fails without an error, or contradictory instructions. Each report is appended as one JSON line to `~/.local/scaffold/problems.jsonl` (under `--home` if set) with `timestamp`, `session_id`, `cwd`, `problem` and `details`, and shows as a warning notice in the session that made it. Read the file after an autonomous run to find problems with your setup that the agents worked around.

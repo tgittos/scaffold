@@ -4,15 +4,19 @@
 #include <stddef.h>
 
 /**
- * message_queue - simple FIFO of strings.
+ * message_queue - FIFO of strings, safe to share between threads.
  *
- * Used by the REPL to stage user messages typed while a turn is already
- * running in the async executor. Single-threaded: both push (from the
- * readline callback) and pop (from the select() loop) happen on the main
- * thread, so no internal locking is needed.
+ * The REPL stages lines typed while a turn runs: follow-ups wait for the
+ * turn to end, steering messages are drained by the turn's worker thread
+ * between tool rounds.
  */
 
 typedef struct message_queue message_queue_t;
+
+/* Called with the queued messages, oldest first, after every change. It
+ * runs with the queue locked: it must not call back into the queue, and the
+ * pointers are valid only during the call. */
+typedef void (*message_queue_observer)(const char* const* messages, size_t count, void* ctx);
 
 /**
  * Create an empty queue.
@@ -47,15 +51,22 @@ int message_queue_push(message_queue_t* queue, const char* message);
 char* message_queue_pop(message_queue_t* queue);
 
 /**
+ * Remove every queued message and return them joined by sep, oldest first.
+ *
+ * @return Newly allocated string owned by the caller, or NULL if the queue
+ *         is empty or invalid (the queue is then left unchanged).
+ */
+char* message_queue_take_all(message_queue_t* queue, const char* sep);
+
+/**
  * Number of messages currently queued.
  *
  * @param queue Queue to inspect, may be NULL (returns 0).
  * @return Count of queued messages.
  */
-size_t message_queue_count(const message_queue_t* queue);
+size_t message_queue_count(message_queue_t* queue);
 
-/* Points out[0..n) at the queued messages, oldest first, n <= max; the
- * pointers are valid until the queue next changes. Returns n. */
-size_t message_queue_peek_all(const message_queue_t* queue, const char** out, size_t max);
+/* Installs (or, with NULL, removes) the observer. */
+void message_queue_observe(message_queue_t* queue, message_queue_observer observer, void* ctx);
 
 #endif /* LIB_AGENT_MESSAGE_QUEUE_H */

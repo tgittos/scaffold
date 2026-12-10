@@ -3,7 +3,7 @@
 Scaffold uses a layered configuration system. Settings are resolved in priority order:
 
 1. CLI flags (highest priority)
-2. Local config file (`scaffold.config.json` in the current directory)
+2. Local config file (`scaffold.config.json` in the project; only its `mcpServers` key is read, see [MCP Servers](mcp.md))
 3. User config file (`~/.local/scaffold/config.json`)
 4. Environment variables
 5. Built-in defaults (lowest priority)
@@ -29,18 +29,20 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 |-----|------|---------|-------------|
 | `api_url` | string | `https://api.openai.com/v1/chat/completions` | LLM API endpoint |
 | `model` | string | `gpt-5-mini-2025-08-07` | Default model |
-| `openai_api_key` | string | | OpenAI API key |
-| `anthropic_api_key` | string | | Anthropic API key |
+| `openai_api_key` | string | | OpenAI API key; `${VAR}` and `${VAR:-default}` expand from the environment |
+| `anthropic_api_key` | string | | Anthropic API key; `${VAR}` and `${VAR:-default}` expand from the environment |
 | `openai_api_url` | string | | Custom OpenAI-compatible endpoint |
 | `embedding_api_url` | string | | Embedding service endpoint (defaults to the OpenAI embeddings API) |
 | `embedding_model` | string | | Model for embeddings |
 | `system_prompt` | string | | Custom system prompt override |
 | `context_window` | number | `8192` | Context window size in tokens |
-| `tool_result_max_bytes` | number | `32768` | Cap on each tool result sent to the model; longer results keep head and tail around an omission marker |
+| `tool_result_max_bytes` | number | `32768` | Cap on each tool result sent to the model; longer results keep head and tail around an omission marker naming a file with the full output (`$TMPDIR/scaffold-tool-output/<pid>/<tool_call_id>.txt`, deleted when the session ends, or at the next start if the process died) |
 | `max_tokens` | number | `-1` | Max output tokens (`-1` = unlimited) |
+| `effort` | string | unset | Reasoning effort sent to the provider: `low`, `medium`, `high`, `xhigh`, or `max`. Unset sends nothing; an invalid value is rejected with a warning and behaves as unset. See [Reasoning effort](#reasoning-effort) |
 | `enable_streaming` | boolean | `true` | Enable real-time response streaming |
 | `check_updates` | boolean | `true` | Check for updates on startup |
 | `shell_max_timeout` | number | `300` | Upper bound in seconds on the `shell` tool's `timeout` |
+| `mcpServers` | object | none | MCP servers to connect. Read from `~/.local/scaffold/config.json` and from the project's `scaffold.config.json`, and also from the project's `.mcp.json` and `~/.claude.json`; later sources replace same-named servers, and project sources need a one-time trust answer. Each HTTP server may carry an `oauth` object (`clientId`, `clientSecret`, `scope`) for sign-in. See [MCP Servers](mcp.md) |
 
 #### API retry settings
 
@@ -64,9 +66,9 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 |-----|------|---------|-------------|
 | `theme` | string | `default` | `default`, `mono`, or the name of `themes/<name>.json` in the scaffold home |
 | `color` | string | `auto` | Colour depth: `auto`, `never`, `16`, `256` or `truecolor` |
-| `keybindings` | object | | `{"<context>": {"<chord>": "<action>" \| null}}`; `null` unbinds a default. Contexts: `input`, `select`, `scroll`, `global` |
+| `keybindings` | object | | `{"<context>": {"<chord>": "<action>" \| null}}`; `null` unbinds a default. Contexts: `input`, `select`, `scroll`, `global`. In `input`, `enter` is `input.submit` (steers a running turn), `alt+enter` is `input.follow_up`, and `ctrl+j`/`shift+enter` are `input.newline` |
 
-A theme file is `{"extends": "<theme>", "tokens": {"<token>": <style>}}`, where a style is a colour (`"#rrggbb"`, a name such as `"bright_cyan"`, or a 0-255 palette index) or an object with `fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `inverse` and `strikethrough`. Tokens include `accent`, `thinking`, `error`, `warning`, `success`, `prompt`, `heading`, `link`, `code.border` and `syntax.*`. An unusable theme file, or a binding to an action no context binds, prints a warning and keeps the default.
+A theme file is `{"extends": "<theme>", "tokens": {"<token>": <style>}}`, where a style is a colour (`"#rrggbb"`, a name such as `"bright_cyan"`, or a 0-255 palette index) or an object with `fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `inverse` and `strikethrough`. Tokens include `accent`, `thinking`, `error`, `warning`, `success`, `prompt`, `user_message_bg`, `heading`, `link`, `code.border` and `syntax.*`. `user_message_bg` is the full-width band behind your own messages in the transcript; the default `#373737` suits a dark terminal, so on a light one set it to a light grey such as `{"bg": "#f0f0f0"}`. At 16 colours a background given as `#rrggbb` or a palette index of 16 or above is not drawn. An unusable theme file, or a binding to an action no context binds, prints a warning and keeps the default.
 
 #### Model tiers
 
@@ -133,9 +135,41 @@ This works with LM Studio, Ollama (with OpenAI compatibility), and any server im
 }
 ```
 
+## Reasoning effort
+
+Set `effort` to pass a reasoning-effort hint to the provider: `low`, `medium`, `high`, `xhigh`, or `max`. It maps to each provider's own field:
+
+| Provider | Field |
+|----------|-------|
+| Anthropic | `output_config.effort` |
+| OpenAI (chat) | `reasoning_effort` |
+| Codex (Responses API) | `reasoning.effort` |
+
+Leaving it unset sends nothing; the request body is unchanged either way. An unrecognized value is ignored with a warning instead of being sent. There is no per-model override — the `models` section only maps tier names to model IDs.
+
+## Per-round status line
+
+Each round of a tool-calling turn appends a line like `[status] iteration 3/200 · context 41200/200000 tokens · elapsed 4m12s` to the newest message of that round's outgoing request. It tells the model where it stands against the per-turn iteration cap, the context window, and how long the session has been running, so it can pace itself. The context segment is left out when the context window is unknown. The line is attached to the request only — it is never written to conversation history, memory, or the system prompt, and there is no config key for it.
+
 ## Tool execution
 
 Scaffold runs every tool call as the LLM issues it. There is no approval prompt, allowlist or category configuration: file writes, shell commands, network requests and MCP, Python and plugin tools all execute directly. An `approval_gates` section left in an older config file is ignored.
+
+## Skills
+
+Scaffold supports [Agent Skills](https://agentskills.io): directories holding a `SKILL.md` with `name` and `description` frontmatter. At startup it lists each skill's name, description and `SKILL.md` path in the system prompt; the model reads the full `SKILL.md` only when a task calls for it.
+
+Skills are found one level deep in these directories. When two skills share a name, the first one listed wins:
+
+1. `<project>/.scaffold/skills/`
+2. `<project>/.claude/skills/`
+3. `<project>/.agents/skills/`
+4. `<scaffold home>/skills/` (default `~/.local/scaffold/skills/`)
+5. `~/.claude/skills/`
+6. `~/.agents/skills/`
+7. `/etc/codex/skills/`
+
+`<project>` is the git root of the current directory, or the directory itself outside a repository. Symlinked skill directories are followed. A `SKILL.md` missing `name` or `description` is skipped with a warning. `-p`/`--prompt` drops the skill list along with the default prompt and `AGENTS.md`.
 
 ## Project-specific prompts (AGENTS.md)
 

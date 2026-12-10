@@ -25,6 +25,7 @@ Theme make_default() {
                 {"code.border", dim},
                 {"table.border", dim},
                 {"prompt", cyan},
+                {"user_message_bg", {.bg = Color::rgb(0x37, 0x37, 0x37)}},
                 {"selection", {.inverse = true}},
                 {"spinner", cyan},
                 {"status.left", dim},

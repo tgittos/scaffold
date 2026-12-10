@@ -4,6 +4,7 @@
 #include "network/streaming.h"
 #include <stdlib.h>
 #include <string.h>
+#include <cJSON.h>
 
 // Test globals
 static StreamingContext* test_ctx = NULL;
@@ -315,6 +316,43 @@ void test_build_streaming_request_null_model(void) {
 }
 
 // =============================================================================
+// reasoning_details (OpenRouter)
+// =============================================================================
+
+/* Chunks of one detail share an index; their text concatenates and later
+ * fields (signature) land on the same detail. The plaintext delta.reasoning
+ * mirrors the text and is what gets displayed, once. */
+void test_local_ai_merges_reasoning_details_by_index(void) {
+    LLMProvider* p = get_local_ai_provider();
+    const char* chunks[] = {
+        "{\"choices\":[{\"delta\":{\"reasoning\":\"plan \",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"plan \",\"index\":0,\"format\":\"anthropic-claude-v1\"}]}}]}",
+        "{\"choices\":[{\"delta\":{\"reasoning\":\"it\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"it\",\"index\":0}]}}]}",
+        "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"signature\":\"sig-1\",\"index\":0}]}}]}",
+        "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"enc-1\",\"index\":1}]}}]}",
+    };
+    for (size_t i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++)
+        TEST_ASSERT_EQUAL_INT(0, p->parse_stream_event(p, test_ctx, chunks[i], strlen(chunks[i])));
+
+    TEST_ASSERT_EQUAL_STRING("plan it", test_ctx->thinking_content);
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(test_ctx->reasoning_blocks));
+    cJSON* text = cJSON_GetArrayItem(test_ctx->reasoning_blocks, 0);
+    TEST_ASSERT_EQUAL_STRING("plan it", cJSON_GetObjectItem(text, "text")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("sig-1", cJSON_GetObjectItem(text, "signature")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("anthropic-claude-v1", cJSON_GetObjectItem(text, "format")->valuestring);
+    cJSON* enc = cJSON_GetArrayItem(test_ctx->reasoning_blocks, 1);
+    TEST_ASSERT_EQUAL_STRING("reasoning.encrypted", cJSON_GetObjectItem(enc, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("enc-1", cJSON_GetObjectItem(enc, "data")->valuestring);
+}
+
+/* Without delta.reasoning, the details' text and summary are displayed. */
+void test_local_ai_displays_reasoning_details_without_plaintext(void) {
+    LLMProvider* p = get_local_ai_provider();
+    const char* json = "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.summary\",\"summary\":\"Checked src.\",\"index\":0}]}}]}";
+    TEST_ASSERT_EQUAL_INT(0, p->parse_stream_event(p, test_ctx, json, strlen(json)));
+    TEST_ASSERT_EQUAL_STRING("Checked src.", test_ctx->thinking_content);
+}
+
+// =============================================================================
 // Reasoning Content (Thinking) Parsing Tests
 // =============================================================================
 
@@ -434,6 +472,8 @@ int main(void) {
     RUN_TEST(test_parse_null_content_delta);
 
     // Tool call parsing tests
+    RUN_TEST(test_local_ai_merges_reasoning_details_by_index);
+    RUN_TEST(test_local_ai_displays_reasoning_details_without_plaintext);
     RUN_TEST(test_parse_tool_call_start);
     RUN_TEST(test_parse_tool_call_arguments_delta);
     RUN_TEST(test_parse_multiple_tool_calls);

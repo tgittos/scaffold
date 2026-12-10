@@ -110,9 +110,6 @@ typedef struct AgentConfig {
     /** Goal ID for SUPERVISOR mode */
     const char* supervisor_goal_id;
 
-    /** Supervisor phase override (-1 = auto-detect from goal status) */
-    int supervisor_phase;
-
     /** Model override (tier name or raw model ID) from --model flag */
     const char* model_override;
 
@@ -154,7 +151,6 @@ static inline AgentConfig agent_config_default(void) {
     config.no_stream = false;
     config.no_auto_messages = false;
     config.message_poll_interval_ms = 0;  /* Use default */
-    config.supervisor_phase = -1;         /* Auto-detect from goal status */
     config.services = NULL;               /* Use default singletons */
     return config;
 }
@@ -188,16 +184,6 @@ int agent_load_config(Agent* agent);
  * @return 0 on success, non-zero on error
  */
 int agent_run(Agent* agent);
-
-/**
- * Process a single message with an agent.
- * For programmatic use or SINGLE_SHOT mode.
- *
- * @param agent The agent
- * @param message User message to process
- * @return 0 on success, non-zero on error
- */
-int agent_process_message(Agent* agent, const char* message);
 
 /**
  * Cleanup an agent and free all resources.

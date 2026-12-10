@@ -25,25 +25,23 @@ void orchestrator_tool_set_services(Services *services) {
  * ======================================================================== */
 
 static const char *ORCHESTRATOR_OPERATIONS[] = {
-    "execute_plan", "list_goals", "goal_status",
+    "list_goals", "goal_status",
     "start_goal", "pause_goal", "cancel_goal", NULL
 };
 
 static const ParamDef ORCHESTRATOR_DISPATCH_PARAMS[] = {
-    {"operation", "string", "Operation to perform: execute_plan, list_goals, goal_status, start_goal, pause_goal, cancel_goal", ORCHESTRATOR_OPERATIONS, 1},
-    {"plan_text", "string", "The complete plan text to decompose (execute_plan)", NULL, 0},
+    {"operation", "string", "Operation to perform: list_goals, goal_status, start_goal, pause_goal, cancel_goal", ORCHESTRATOR_OPERATIONS, 1},
     {"goal_id", "string", "ID of the goal (goal_status, start_goal, pause_goal, cancel_goal)", NULL, 0},
 };
 
 static const ToolDef ORCHESTRATOR_TOOLS[] = {
-    {"orchestrator", "Orchestration operations: execute plans, list/start/pause/cancel goals, get goal status. Use 'operation' to select the action.",
+    {"orchestrator", "Orchestration operations: list/start/pause/cancel goals, get goal status. Use 'operation' to select the action.",
      ORCHESTRATOR_DISPATCH_PARAMS, sizeof(ORCHESTRATOR_DISPATCH_PARAMS) / sizeof(ORCHESTRATOR_DISPATCH_PARAMS[0]), execute_orchestrator_dispatch},
 };
 
 #define ORCHESTRATOR_TOOL_COUNT (sizeof(ORCHESTRATOR_TOOLS) / sizeof(ORCHESTRATOR_TOOLS[0]))
 
 static const OperationDispatchEntry ORCHESTRATOR_DISPATCH[] = {
-    {"execute_plan", execute_execute_plan},
     {"list_goals",   execute_list_goals},
     {"goal_status",  execute_goal_status},
     {"start_goal",   execute_start_goal},
@@ -61,63 +59,6 @@ int register_orchestrator_tools(ToolRegistry *registry) {
     int registered = register_tools_from_defs(registry, ORCHESTRATOR_TOOLS,
                                               ORCHESTRATOR_TOOL_COUNT);
     return (registered == (int)ORCHESTRATOR_TOOL_COUNT) ? 0 : -1;
-}
-
-/* ========================================================================
- * execute_plan
- * ======================================================================== */
-
-static const char DECOMPOSITION_INSTRUCTION[] =
-    "You are now in DECOMPOSITION MODE. Your task is to break down the plan below "
-    "into GOAP goals and actions.\n\n"
-    "For each major objective in the plan:\n"
-    "1. Create a goal using goap(operation=\"create_goal\") with:\n"
-    "   - A short descriptive name\n"
-    "   - A description of what the goal achieves\n"
-    "   - goal_state: JSON object with boolean assertion keys that define completion\n"
-    "2. Create initial compound actions for each goal using goap(operation=\"create_actions\"):\n"
-    "   - 3-5 high-level phases as compound actions (is_compound: true)\n"
-    "   - Each with preconditions (what must be true first) and effects (what becomes true)\n"
-    "   - Include verification phases (code_review, testing) alongside implementation\n"
-    "   - Preconditions create ordering: an action waits until its preconditions are in world_state\n"
-    "3. After creating each goal and its initial actions, call orchestrator(operation=\"start_goal\") to begin execution.\n\n"
-    "PLAN TO DECOMPOSE:\n";
-
-int execute_execute_plan(const ToolCall *tc, ToolResult *result) {
-    if (!tc || !result) return -1;
-    result->tool_call_id = safe_strdup(tc->id);
-
-    char *plan_text = extract_string_param(tc->arguments, "plan_text");
-    if (!plan_text) {
-        tool_result_set_error(result, "Missing required parameter: plan_text");
-        return 0;
-    }
-
-    size_t inst_len = strlen(DECOMPOSITION_INSTRUCTION);
-    size_t plan_len = strlen(plan_text);
-    char *response = malloc(inst_len + plan_len + 1);
-    if (!response) {
-        tool_result_set_error(result, "Memory allocation failed");
-        free(plan_text);
-        return 0;
-    }
-
-    memcpy(response, DECOMPOSITION_INSTRUCTION, inst_len);
-    memcpy(response + inst_len, plan_text, plan_len);
-    response[inst_len + plan_len] = '\0';
-
-    cJSON *json = cJSON_CreateObject();
-    cJSON_AddBoolToObject(json, "success", cJSON_True);
-    cJSON_AddStringToObject(json, "instruction", response);
-
-    result->result = cJSON_PrintUnformatted(json);
-    result->success = 1;
-    result->clear_history = 1;
-
-    cJSON_Delete(json);
-    free(response);
-    free(plan_text);
-    return 0;
 }
 
 /* ========================================================================
@@ -324,7 +265,6 @@ int execute_start_goal(const ToolCall *tc, ToolResult *result) {
     }
 
     goal_store_t *gs = services_get_goal_store(g_services);
-    action_store_t *as = services_get_action_store(g_services);
     if (!gs) {
         tool_result_set_error(result, "Goal store not available");
         free(goal_id);
@@ -359,31 +299,19 @@ int execute_start_goal(const ToolCall *tc, ToolResult *result) {
     goal_free(goal);
     goal = NULL;
 
-    /* Determine if actions already exist for this goal.  When a PLANNING goal
-     * has actions (e.g. the plan was done in a prior session), skip the plan
-     * phase entirely: set it ACTIVE now so orchestrator_spawn_supervisor will
-     * pass --phase execute and avoid a redundant second decomposition.
-     * Uses action_store_has_actions — the same check supervisor_run uses. */
-    bool has_actions = (original_status == GOAL_STATUS_PLANNING &&
-                        action_store_has_actions(as, goal_id));
-
-    /* PAUSED goals or PLANNING goals that already have actions resume as ACTIVE.
-     * Fresh PLANNING goals (no actions yet) stay PLANNING so the supervisor
-     * starts in plan phase and builds the action list. */
-    if (original_status == GOAL_STATUS_PAUSED || has_actions) {
-        int rc = goal_store_update_status(gs, goal_id, GOAL_STATUS_ACTIVE);
-        if (rc != 0) {
-            tool_result_set_error(result, "Failed to activate goal");
-            free(goal_id);
-            return 0;
-        }
+    /* The supervisor runs as a single agent with no separate plan phase, so
+     * start_goal always activates the goal before spawning. */
+    int activate_rc = goal_store_update_status(gs, goal_id, GOAL_STATUS_ACTIVE);
+    if (activate_rc != 0) {
+        tool_result_set_error(result, "Failed to activate goal");
+        free(goal_id);
+        return 0;
     }
 
     int rc = orchestrator_spawn_supervisor(gs, goal_id);
     if (rc != 0) {
         tool_result_set_error(result, "Failed to spawn supervisor");
-        if (original_status == GOAL_STATUS_PAUSED || has_actions)
-            goal_store_update_status(gs, goal_id, original_status);
+        goal_store_update_status(gs, goal_id, original_status);
         free(goal_id);
         return 0;
     }

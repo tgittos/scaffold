@@ -423,6 +423,38 @@ void test_vector_db_default_serialization(void) {
     free(default_dir);
 }
 
+void test_vector_db_flush_writes_only_changed_indexes(void) {
+    vector_db_t* db = vector_db_create();
+    TEST_ASSERT_NOT_NULL(db);
+    char* default_dir = vector_db_get_default_directory();
+    TEST_ASSERT_NOT_NULL(default_dir);
+
+    index_config_t config = { .dimension = 8, .max_elements = 10, .metric = "l2" };
+    TEST_ASSERT_EQUAL(VECTOR_DB_OK, vector_db_create_index(db, "dirty_test_idx", &config));
+    vector_t* vec = vector_create(8);
+    fill_random_vector(vec);
+
+    char index_path[1024];
+    snprintf(index_path, sizeof(index_path), "%s/dirty_test_idx.index", default_dir);
+    struct stat st;
+
+    TEST_ASSERT_EQUAL(VECTOR_DB_OK, vector_db_flush_now(db));
+    TEST_ASSERT_EQUAL(0, stat(index_path, &st));
+
+    unlink(index_path);
+    TEST_ASSERT_EQUAL(VECTOR_DB_OK, vector_db_flush_now(db));
+    TEST_ASSERT_NOT_EQUAL(0, stat(index_path, &st));
+
+    TEST_ASSERT_EQUAL(VECTOR_DB_OK, vector_db_add_vector(db, "dirty_test_idx", vec, 1));
+    TEST_ASSERT_EQUAL(VECTOR_DB_OK, vector_db_flush_now(db));
+    TEST_ASSERT_EQUAL(0, stat(index_path, &st));
+
+    TEST_ASSERT_EQUAL(VECTOR_DB_OK, vector_db_delete_index(db, "dirty_test_idx"));
+    vector_destroy(vec);
+    vector_db_destroy(db);
+    free(default_dir);
+}
+
 void test_vector_utilities(void) {
     vector_t* vec = vector_create(128);
     TEST_ASSERT_NOT_NULL(vec);
@@ -491,6 +523,7 @@ int main(void) {
     RUN_TEST(test_vector_db_save_load);
     RUN_TEST(test_vector_db_auto_flush);
     RUN_TEST(test_vector_db_default_serialization);
+    RUN_TEST(test_vector_db_flush_writes_only_changed_indexes);
     RUN_TEST(test_vector_utilities);
     RUN_TEST(test_vector_db_error_handling);
     

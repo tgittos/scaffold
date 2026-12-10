@@ -15,10 +15,22 @@ typedef struct {
     char* summary_text;
     int estimated_tokens;
     int messages_summarized;
+    char* files_read;       // newline-separated, deduplicated; NULL when empty
+    char* files_modified;   // newline-separated, deduplicated; NULL when empty
 } RollingSummary;
 
 void rolling_summary_init(RollingSummary* summary);
 void rolling_summary_cleanup(RollingSummary* summary);
+
+/* Add the paths that tool calls in messages read (read_file, search_files) or
+ * modified (write_file, apply_patch) to the summary's cumulative lists. */
+void rolling_summary_track_files(RollingSummary* summary,
+                                 const ConversationMessage* messages,
+                                 int message_count);
+
+/* Summary text followed by "Files read:"/"Files modified:" lines, or NULL
+ * when there is nothing to show. Caller frees. */
+char* rolling_summary_render(const RollingSummary* summary);
 
 /**
  * Generate or update a rolling summary of messages about to be trimmed.

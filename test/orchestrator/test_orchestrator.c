@@ -45,31 +45,19 @@ static pid_t fork_sleeper(void) {
 }
 
 /*
- * Fork a sleeper that holds the write end of a pipe. Reading that pipe to EOF
- * proves the child has exited without reaping it, so the caller can observe it
- * as a zombie instead of racing asynchronous signal delivery.
+ * SIGKILL the child and return once it is a zombie, without reaping it. The
+ * kernel queues SIGCHLD and marks the child a zombie under one lock, so a
+ * received SIGCHLD means a later waitpid sees the zombie.
  */
-static pid_t fork_sleeper_watched(int *out_read_fd) {
-    int pipefd[2];
-    if (pipe(pipefd) != 0) return -1;
-
-    pid_t pid = fork();
-    if (pid == 0) {
-        close(pipefd[0]);
-        pause();
-        _exit(0);
-    }
-
-    close(pipefd[1]);
-    *out_read_fd = pipefd[0];
-    return pid;
-}
-
-/* Block until the watched child's fds close, i.e. until it has exited. */
-static void await_exit(int read_fd) {
-    char byte;
-    while (read(read_fd, &byte, 1) > 0) { }
-    close(read_fd);
+static void kill_to_zombie(pid_t pid) {
+    sigset_t chld, old;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &chld, &old);
+    kill(pid, SIGKILL);
+    int sig = 0;
+    sigwait(&chld, &sig);
+    sigprocmask(SIG_SETMASK, &old, NULL);
 }
 
 static int64_t now_millis(void) {
@@ -133,14 +121,12 @@ void test_alive_requires_fresh_heartbeat(void) {
 }
 
 void test_zombie_not_alive(void) {
-    int read_fd = -1;
-    pid_t pid = fork_sleeper_watched(&read_fd);
+    pid_t pid = fork_sleeper();
     TEST_ASSERT_TRUE(pid > 0);
 
     /* Kill without reaping: the child becomes a zombie, which still answers
      * kill(pid, 0). */
-    kill(pid, SIGKILL);
-    await_exit(read_fd);
+    kill_to_zombie(pid);
 
     time_t now = time(NULL);
     Goal g = make_goal(pid, now);
@@ -352,14 +338,12 @@ void test_killed_supervisor_respawned(void) {
     create_test_goal("killed supervisor", goal_id);
     goal_store_update_status(g_store, goal_id, GOAL_STATUS_ACTIVE);
 
-    int read_fd = -1;
-    pid_t pid = fork_sleeper_watched(&read_fd);
+    pid_t pid = fork_sleeper();
     TEST_ASSERT_TRUE(pid > 0);
     goal_store_update_supervisor(g_store, goal_id, pid, now_millis());
 
     /* Kill -9 without reaping: the pid lingers as a zombie in the store. */
-    kill(pid, SIGKILL);
-    await_exit(read_fd);
+    kill_to_zombie(pid);
 
     int count = orchestrator_respawn_dead(g_store, goal_project_key());
     TEST_ASSERT_EQUAL(1, count);
@@ -400,12 +384,10 @@ void test_respawn_dead_skips_other_project(void) {
     create_test_goal("other project goal", goal_id);
     goal_store_update_status(g_store, goal_id, GOAL_STATUS_ACTIVE);
 
-    int read_fd = -1;
-    pid_t pid = fork_sleeper_watched(&read_fd);
+    pid_t pid = fork_sleeper();
     TEST_ASSERT_TRUE(pid > 0);
     goal_store_update_supervisor(g_store, goal_id, pid, now_millis());
-    kill(pid, SIGKILL);
-    await_exit(read_fd);
+    kill_to_zombie(pid);
 
     /* The goal belongs to this project; another project must not touch it. */
     TEST_ASSERT_EQUAL(0, orchestrator_respawn_dead(g_store, "goals_elsewhere_dead"));

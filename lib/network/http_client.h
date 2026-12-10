@@ -8,6 +8,7 @@ struct HTTPResponse {
     size_t size;
     long http_status;
     char *content_type;
+    char *raw_headers;   /* Response header lines; set only when HTTPConfig.capture_response_headers is 1 */
 };
 
 struct HTTPConfig {
@@ -15,6 +16,10 @@ struct HTTPConfig {
     long connect_timeout_seconds;
     int follow_redirects;
     int max_redirects;
+    int capture_response_headers;  /* Store the final response headers in HTTPResponse.raw_headers (post only) */
+    int no_retries;                /* Post once: skip api_max_retries and backoff */
+    int (*should_abort)(void *ctx); /* Polled while a post is in flight (post only); non-zero aborts it */
+    void *abort_ctx;
 };
 
 extern const struct HTTPConfig DEFAULT_HTTP_CONFIG;

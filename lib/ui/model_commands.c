@@ -104,7 +104,7 @@ static int open_model_choice(AgentSession *session) {
         if (!model) continue;
         snprintf(labels[n], sizeof(labels[n]), "%-8s  %s%s", tiers[i], model,
                  current && strcmp(current, model) == 0 ? " (active)" : "");
-        choices[n] = (UiChoice){labels[n], tiers[i]};
+        choices[n] = (UiChoice){labels[n], tiers[i], NULL};
         n++;
     }
     return ui_choose("Model", choices, n, find_tier_for_model(current ? current : ""), choose_model, session);

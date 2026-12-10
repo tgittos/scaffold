@@ -11,8 +11,10 @@ SQLITE_VERSION := 3450000
 
 # Paths
 RALPH_ROOT := $(shell pwd)/..
-DEPS_DIR := $(RALPH_ROOT)/deps
-BUILD_OUTPUT := $(RALPH_ROOT)/build
+DEPDIR ?= $(RALPH_ROOT)/deps
+PYTHON_DIR ?= $(RALPH_ROOT)/build
+DEPS_DIR := $(DEPDIR)
+BUILD_OUTPUT := $(PYTHON_DIR)
 
 # Shared dependencies
 ZLIB_LIB := $(DEPS_DIR)/zlib-$(ZLIB_VERSION)/libz.a
@@ -27,16 +29,15 @@ python.com: build.py Setup.local $(ZLIB_LIB) $(SQLITE_LIB)
 # Build SQLite if not already built by main Makefile
 $(SQLITE_LIB):
 	@echo "Building SQLite dependency from main project..."
-	$(MAKE) -C $(RALPH_ROOT) $(SQLITE_LIB)
+	$(MAKE) -C $(RALPH_ROOT) DEPDIR="$(DEPDIR)" $(SQLITE_LIB)
 
 # Build zlib if not already built by main Makefile
 $(ZLIB_LIB):
 	@echo "Building zlib dependency from main project..."
-	$(MAKE) -C $(RALPH_ROOT) $(ZLIB_LIB)
+	$(MAKE) -C $(RALPH_ROOT) DEPDIR="$(DEPDIR)" $(ZLIB_LIB)
 
 clean:
-	-$(MAKE) -C build/cpython-$(PYTHON_VERSION) clean 2>/dev/null || true
-	rm -rf build/build build/install build/results
+	rm -rf $(PYTHON_DIR)/cpython-build
 	rm -f python.com python.com.x86_64 python.com.aarch64
 	rm -f $(BUILD_OUTPUT)/libpython*.a
 	rm -rf $(BUILD_OUTPUT)/python-include

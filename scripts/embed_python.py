@@ -39,7 +39,7 @@ RALPH_ROOT = SCRIPT_DIR.parent
 BUILD_DIR = RALPH_ROOT / "build"
 TEMP_ZIP = BUILD_DIR / "python-embed.zip"
 
-PYTHON_STDLIB_DIR = RALPH_ROOT / "python" / "build" / "results" / "py-tmp"
+PYTHON_STDLIB_DIR = RALPH_ROOT / os.environ.get("PYTHON_DIR", "build") / "cpython-build" / "results" / "py-tmp"
 PYTHON_DEFAULTS_DIR = RALPH_ROOT / "src" / "tools" / "python_defaults"
 
 

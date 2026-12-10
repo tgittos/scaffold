@@ -245,6 +245,23 @@ void test_config_anthropic_api_key_selection(void) {
     TEST_ASSERT_EQUAL_STRING("anthropic-key", config->api_key);
 }
 
+void test_config_api_key_expands_env_reference(void) {
+    setenv("SCAFFOLD_TEST_KEY", "expanded-key", 1);
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_set("api_url", "https://api.anthropic.com/v1/messages"));
+    TEST_ASSERT_EQUAL(0, config_set("anthropic_api_key", "${SCAFFOLD_TEST_KEY}"));
+
+    TEST_ASSERT_EQUAL_STRING("expanded-key", config_get()->api_key);
+
+    TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL_STRING("${SCAFFOLD_TEST_KEY}", config_get()->anthropic_api_key);
+    TEST_ASSERT_EQUAL_STRING("expanded-key", config_get()->api_key);
+    unsetenv("SCAFFOLD_TEST_KEY");
+}
+
 void test_config_openai_api_key_selection(void) {
     TEST_ASSERT_EQUAL(0, config_init());
     
@@ -477,6 +494,7 @@ int main(void) {
     RUN_TEST(test_config_set_api_max_retries);
     RUN_TEST(test_config_anthropic_api_key_selection);
     RUN_TEST(test_config_openai_api_key_selection);
+    RUN_TEST(test_config_api_key_expands_env_reference);
     RUN_TEST(test_config_load_nonexistent_file);
     RUN_TEST(test_config_save_invalid_path);
     RUN_TEST(test_config_enable_streaming_default);

@@ -11,6 +11,17 @@ The easiest way to build is with the included devcontainer, which has the Cosmop
 docker build -t scaffold-dev .devcontainer/
 
 # Build scaffold
+scripts/docker-build.sh
+
+# Build and test
+scripts/docker-build.sh sh -c "./scripts/build.sh && ./scripts/run_tests.sh -q"
+```
+
+`scripts/docker-build.sh` runs its arguments (default `./scripts/build.sh`) in `scaffold-dev` with the checkout at `/workspaces/ralph`. The container is named `scaffold-build-<checkout dir>`, so builds in several worktrees run side by side and each can be stopped with `docker stop scaffold-build-<checkout dir>`.
+
+Without the wrapper:
+
+```bash
 docker run --rm --privileged \
     -v /your/checkout/path:/workspaces/ralph \
     -w /workspaces/ralph \
@@ -19,6 +30,14 @@ docker run --rm --privileged \
 ```
 
 The `--privileged` flag registers the APE binary loader for Cosmopolitan executables.
+
+### Shared dependency cache
+
+The wrapper mounts the named volume `scaffold-deps` (override with `SCAFFOLD_DEPS_VOLUME`) at `/cache`. When `/cache` exists (override with `SCAFFOLD_DEPS_CACHE`), `./scripts/build.sh` sets `DEPDIR=/cache/<hash>/deps` and `PYTHON_DIR=/cache/<hash>/python`, where `<hash>` is `scripts/deps-hash.sh`: a hash of the `*_VERSION` pins in `mk/config.mk`, `mk/deps.mk`, `python/Makefile`, `python/Setup.local`, `python/build.py`, and the cosmocc release in `.devcontainer/Dockerfile`. Branches with different dependency versions use different directories.
+
+The first build for a hash takes `/cache/<hash>.lock`, runs `make dependencies` into `/cache/<hash>`, logs to `/cache/<hash>.fill.log`, and writes `/cache/<hash>/.complete`. Concurrent builds wait on the lock and then reuse the result. A directory without `.complete` is deleted and rebuilt. Builds only read a completed directory (`DEPS_FROZEN=1`). Plain `make` in the container uses a completed directory the same way, but only `./scripts/build.sh` fills one. `clean`, `distclean` and `clean-python` ignore the cache; to drop it, `docker volume rm scaffold-deps`.
+
+Without `/cache`, dependencies build in-tree: `deps/` for libraries and `build/` for Python (`build/cpython-build/` holds the CPython build tree). Setting `DEPDIR` or `PYTHON_DIR` yourself also bypasses the cache.
 
 If you're using VS Code or a compatible editor, open the project in the devcontainer directly for an integrated development experience.
 

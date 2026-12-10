@@ -925,32 +925,6 @@ const char* python_get_tools_dir(void) {
     return python_tool_registry.tools_dir;
 }
 
-char* python_get_loaded_tools_description(void) {
-    if (python_tool_registry.count == 0) {
-        return strdup("No Python tools loaded.");
-    }
-
-    size_t size = 256;
-    for (int i = 0; i < python_tool_registry.count; i++) {
-        if (python_tool_registry.tools[i].name != NULL) {
-            size += strlen(python_tool_registry.tools[i].name) + 4;
-        }
-    }
-
-    char *desc = malloc(size);
-    if (desc == NULL) return NULL;
-
-    strcpy(desc, "Loaded Python tools: ");
-    for (int i = 0; i < python_tool_registry.count; i++) {
-        if (python_tool_registry.tools[i].name != NULL) {
-            if (i > 0) strcat(desc, ", ");
-            strcat(desc, python_tool_registry.tools[i].name);
-        }
-    }
-
-    return desc;
-}
-
 const char* python_tool_get_match_arg(const char *name) {
     if (name == NULL) return NULL;
 

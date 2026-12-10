@@ -62,7 +62,6 @@ void test_switch_does_not_request_history_clear(void) {
 
     ToolResult r = execute_switch("plan");
     TEST_ASSERT_TRUE(r.success);
-    TEST_ASSERT_EQUAL_INT(0, r.clear_history);
     free_result(&r);
 }
 

@@ -4,6 +4,7 @@
 #include "../session/conversation_tracker.h"
 #include "../tools/tools_system.h"
 #include "../tools/tool_format.h"
+#include "../util/config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -161,6 +162,66 @@ void streaming_add_params(cJSON *root, int flags) {
     if (flags & STREAM_NO_STORE) {
         cJSON_AddBoolToObject(root, "store", 0);
     }
+}
+
+char* api_common_append_status(const char* payload_json, const char* status_line) {
+    if (payload_json == NULL || status_line == NULL || status_line[0] == '\0') {
+        return NULL;
+    }
+
+    cJSON* root = cJSON_Parse(payload_json);
+    if (root == NULL) return NULL;
+
+    cJSON* messages = cJSON_GetObjectItem(root, "messages");
+    if (!cJSON_IsArray(messages)) messages = cJSON_GetObjectItem(root, "input");
+    if (!cJSON_IsArray(messages)) { cJSON_Delete(root); return NULL; }
+
+    int count = cJSON_GetArraySize(messages);
+    if (count == 0) { cJSON_Delete(root); return NULL; }
+    cJSON* last = cJSON_GetArrayItem(messages, count - 1);
+    if (last == NULL) { cJSON_Delete(root); return NULL; }
+
+    cJSON* content = cJSON_GetObjectItem(last, "content");
+    int attached = 0;
+
+    if (cJSON_IsString(content)) {
+        size_t len = strlen(content->valuestring) + strlen(status_line) + 4;
+        char* buf = malloc(len);
+        if (buf != NULL) {
+            snprintf(buf, len, "%s\n\n%s", content->valuestring, status_line);
+            cJSON_ReplaceItemInObject(last, "content", cJSON_CreateString(buf));
+            free(buf);
+            attached = 1;
+        }
+    } else if (cJSON_IsArray(content)) {
+        cJSON* block = cJSON_CreateObject();
+        if (block != NULL) {
+            cJSON_AddStringToObject(block, "type", "text");
+            cJSON_AddStringToObject(block, "text", status_line);
+            cJSON_AddItemToArray(content, block);
+            attached = 1;
+        }
+    } else {
+        /* Codex function_call_output items carry the tool result in "output",
+         * not "content". */
+        cJSON* output = cJSON_GetObjectItem(last, "output");
+        if (cJSON_IsString(output)) {
+            size_t len = strlen(output->valuestring) + strlen(status_line) + 4;
+            char* buf = malloc(len);
+            if (buf != NULL) {
+                snprintf(buf, len, "%s\n\n%s", output->valuestring, status_line);
+                cJSON_ReplaceItemInObject(last, "output", cJSON_CreateString(buf));
+                free(buf);
+                attached = 1;
+            }
+        }
+    }
+
+    if (!attached) { cJSON_Delete(root); return NULL; }
+
+    char* result = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return result;
 }
 
 static int has_serialized_tool_calls(const char* content) {
@@ -482,6 +543,20 @@ char* build_json_payload_common(const char* model, const SystemPromptParts* syst
 
     if (max_tokens > 0 && max_tokens_param != NULL) {
         cJSON_AddNumberToObject(root, max_tokens_param, max_tokens);
+    }
+
+    /* effort is unset (NULL) unless config validated it; nothing is sent then. */
+    agent_config_t* cfg = config_get();
+    if (cfg != NULL && cfg->effort != NULL) {
+        if (system_at_top_level) {
+            cJSON* output_config = cJSON_CreateObject();
+            if (output_config != NULL) {
+                cJSON_AddStringToObject(output_config, "effort", cfg->effort);
+                cJSON_AddItemToObject(root, "output_config", output_config);
+            }
+        } else {
+            cJSON_AddStringToObject(root, "reasoning_effort", cfg->effort);
+        }
     }
 
     if (tools != NULL && tools->functions.count > 0) {

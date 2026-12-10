@@ -98,13 +98,6 @@ const char* python_tool_get_match_arg(const char *name);
 const char* python_get_tools_dir(void);
 
 /**
- * Get a description of all loaded Python tools for the system prompt.
- *
- * @return Dynamically allocated string listing tools, caller must free
- */
-char* python_get_loaded_tools_description(void);
-
-/**
  * Shutdown and cleanup Python tool files system.
  */
 void python_cleanup_tool_files(void);

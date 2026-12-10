@@ -29,6 +29,7 @@ LIB_UI_SOURCES := \
     $(LIBDIR)/ui/recap_command.c \
     $(LIBDIR)/ui/task_commands.c \
     $(LIBDIR)/ui/agent_commands.c \
+    $(LIBDIR)/ui/mcp_commands.c \
     $(LIBDIR)/ui/goal_commands.c \
     $(LIBDIR)/ui/status_line.c
 
@@ -43,6 +44,7 @@ LIB_TOOLS_SOURCES := \
     $(LIBDIR)/tools/builtin_tools.c \
     $(LIBDIR)/tools/memory_tool.c \
     $(LIBDIR)/tools/mode_tool.c \
+    $(LIBDIR)/tools/problem_tool.c \
     $(LIBDIR)/tools/messaging_tool.c \
     $(LIBDIR)/tools/pdf_tool.c \
     $(LIBDIR)/tools/todo_manager.c \
@@ -118,7 +120,9 @@ LIB_UTIL_SOURCES := \
     $(LIBDIR)/util/document_chunker.c \
     $(LIBDIR)/util/interrupt.c \
     $(LIBDIR)/util/config.c \
+    $(LIBDIR)/util/env_expand.c \
     $(LIBDIR)/util/prompt_loader.c \
+    $(LIBDIR)/util/skills.c \
     $(LIBDIR)/util/app_home.c \
     $(LIBDIR)/util/project_scope.c \
     $(LIBDIR)/util/context_retriever.c \
@@ -160,6 +164,11 @@ LIB_NETWORK_SOURCES := \
 # MCP module (Model Context Protocol)
 LIB_MCP_SOURCES := \
     $(LIBDIR)/mcp/mcp_client.c \
+    $(LIBDIR)/mcp/mcp_config_discovery.c \
+    $(LIBDIR)/mcp/mcp_discover.c \
+    $(LIBDIR)/mcp/mcp_oauth.c \
+    $(LIBDIR)/mcp/mcp_signin.c \
+    $(LIBDIR)/mcp/mcp_sse_parser.c \
     $(LIBDIR)/mcp/mcp_transport.c \
     $(LIBDIR)/mcp/mcp_transport_stdio.c \
     $(LIBDIR)/mcp/mcp_transport_http.c
@@ -186,6 +195,7 @@ LIB_AUTH_SOURCES := \
     $(LIBDIR)/auth/jwt_decode.c \
     $(LIBDIR)/auth/openai_oauth_provider.c \
     $(LIBDIR)/auth/oauth_callback_server.c \
+    $(LIBDIR)/auth/oauth_local.c \
     $(LIBDIR)/auth/openai_login.c
 
 # Combined library sources
@@ -228,7 +238,8 @@ LIB_INCLUDES := -I$(LIBDIR)
 NO_STDIO := -include $(LIBDIR)/ui/no_stdio.h
 $(LIBDIR)/ui/json_output.o \
 $(SRCDIR)/tools/python_tool.o $(SRCDIR)/tools/python_tool_files.o \
-$(SRCDIR)/tools/http_python.o $(SRCDIR)/tools/sys_python.o: NO_STDIO :=
+$(SRCDIR)/tools/http_python.o $(SRCDIR)/tools/sys_python.o \
+$(SRCDIR)/tools/tools_python.o: NO_STDIO :=
 
 # Compile library C files
 $(LIBDIR)/%.o: $(LIBDIR)/%.c | $(COMPILE_DEPS)

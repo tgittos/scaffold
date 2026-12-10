@@ -4,6 +4,7 @@
 #include "../util/interrupt.h"
 
 #include "iterative_loop.h"
+#include "message_queue.h"
 #include "api_round_trip.h"
 #include "streaming_handler.h"
 #include "message_dispatcher.h"
@@ -21,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <time.h>
 #include <unistd.h>
 
 #define STREAM_RETRY_MAX 3
@@ -36,6 +38,51 @@ static bool is_blank(const char* s) {
         }
     }
     return true;
+}
+
+char* iterative_loop_format_status(int iteration, int max_iterations,
+                                   int context_used, int context_window,
+                                   long elapsed_sec) {
+    if (elapsed_sec < 0) elapsed_sec = 0;
+
+    char elapsed_buf[32];
+    if (elapsed_sec >= 3600) {
+        long hours = elapsed_sec / 3600;
+        long minutes = (elapsed_sec % 3600) / 60;
+        snprintf(elapsed_buf, sizeof(elapsed_buf), "%ldh%02ldm", hours, minutes);
+    } else {
+        long minutes = elapsed_sec / 60;
+        long seconds = elapsed_sec % 60;
+        snprintf(elapsed_buf, sizeof(elapsed_buf), "%ldm%02lds", minutes, seconds);
+    }
+
+    char context_buf[64] = "";
+    if (context_window > 0) {
+        snprintf(context_buf, sizeof(context_buf), " \xc2\xb7 context %d/%d tokens",
+                 context_used, context_window);
+    }
+
+    size_t len = 128 + strlen(context_buf);
+    char* result = malloc(len);
+    if (result == NULL) return NULL;
+    snprintf(result, len, "[status] iteration %d/%d%s \xc2\xb7 elapsed %s",
+             iteration, max_iterations, context_buf, elapsed_buf);
+    return result;
+}
+
+/* Runs only at the top of a round: the conversation then ends with the
+ * previous batch's tool results, so the user message never separates a tool
+ * call from its result. */
+static void inject_steering(AgentSession* session) {
+    if (interrupt_pending()) return;
+    char* text = message_queue_take_all(session->steering_queue, "\n\n");
+    if (text == NULL) return;
+    if (append_conversation_message(&session->session_data.conversation, "user", text) == 0) {
+        ui_steered(text);
+    } else {
+        ui_notice(UI_WARN, "Warning: Failed to add steering message to conversation history");
+    }
+    free(text);
 }
 
 int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
@@ -58,6 +105,7 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         }
         tool_orchestration_reset_batch(ctx);
         LOG_DEBUG("Tool calling loop iteration %d", loop_count);
+        inject_steering(session);
 
         TokenConfig token_config;
         token_config_init(&token_config, session->session_data.config.context_window);
@@ -72,11 +120,20 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
             return -1;
         }
 
-        int iteration_max_tokens = token_usage.available_response_tokens;
+        int iteration_max_tokens = session->session_data.config.max_tokens != -1
+                                       ? session->session_data.config.max_tokens
+                                       : token_usage.available_response_tokens;
         LOG_DEBUG("Using %d max_tokens for tool loop iteration %d", iteration_max_tokens, loop_count);
 
         LLMRoundTripResult rt;
         LOG_DEBUG("Making API request for tool loop iteration %d", loop_count);
+
+        long elapsed_sec = (long)difftime(time(NULL), session->started_at);
+        char* status_line = iterative_loop_format_status(
+            loop_count, ITERATIVE_LOOP_MAX_ITERATIONS,
+            token_usage.total_prompt_tokens,
+            session->session_data.config.context_window,
+            elapsed_sec);
 
         DispatchDecision dispatch = message_dispatcher_select_mode(session);
         /* Streaming callbacks display text/thinking live; only the buffered
@@ -85,10 +142,11 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         int rt_rc;
         if (streamed) {
             rt_rc = streaming_round_trip_execute(session, dispatch.provider,
-                                                  "", iteration_max_tokens, &rt);
+                                                  "", iteration_max_tokens, status_line, &rt);
         } else {
-            rt_rc = api_round_trip_execute(session, "", iteration_max_tokens, &rt);
+            rt_rc = api_round_trip_execute(session, "", iteration_max_tokens, status_line, &rt);
         }
+        free(status_line);
         if (rt_rc != 0) {
             if (interrupt_pending()) {
                 LOG_INFO("iterative_loop: round cancelled, not retrying");
@@ -173,9 +231,14 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
                                                           rt.parsed.completion_tokens);
             }
 
-            conversation_append_assistant(session, assistant_content, tool_calls, call_count);
+            /* Without response text the reasoning is already the content,
+             * unless it travels as replayable blocks. */
+            conversation_append_assistant(session,
+                                          rt.parsed.reasoning_blocks ? rt.parsed.response_content : assistant_content,
+                                          rt.parsed.response_content ? rt.parsed.thinking_content : NULL,
+                                          rt.parsed.reasoning_blocks, tool_calls, call_count);
         } else {
-            conversation_append_assistant(session, assistant_content, NULL, 0);
+            conversation_append_assistant(session, assistant_content, NULL, NULL, NULL, 0);
 
             if (assistant_content != NULL && session->session_data.config.json_output_mode) {
                 json_output_assistant_text(assistant_content,

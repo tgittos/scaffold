@@ -102,9 +102,10 @@ $(eval $(call def_test,message_queue,ralph/test_message_queue,$(LIBDIR)/agent/me
 $(eval $(call def_test,pipe_notifier,utils/test_pipe_notifier,$(LIBDIR)/ipc/pipe_notifier.c))
 $(eval $(call def_test,stdin_reader,utils/test_stdin_reader,$(LIBDIR)/util/stdin_reader.c))
 $(eval $(call def_test,agent_identity,ralph/test_agent_identity,$(LIBDIR)/ipc/agent_identity.c))
-$(eval $(call def_test,prompt,utils/test_prompt_loader,$(LIBDIR)/util/prompt_loader.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/config.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
+$(eval $(call def_test,prompt,utils/test_prompt_loader,$(LIBDIR)/util/prompt_loader.c $(LIBDIR)/util/skills.c $(LIBDIR)/util/project_scope.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/config.c $(LIBDIR)/util/env_expand.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,app_home,utils/test_app_home,$(LIBDIR)/util/app_home.c))
 $(eval $(call def_test,project_scope,utils/test_project_scope,$(LIBDIR)/util/project_scope.c))
+$(eval $(call def_test,skills,utils/test_skills,$(LIBDIR)/util/skills.c $(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,executable_path,utils/test_executable_path,$(LIBDIR)/util/executable_path.c))
 $(eval $(call def_test,todo_manager,tools/test_todo_manager,$(LIBDIR)/tools/todo_manager.c))
 $(eval $(call def_test,document_chunker,test_document_chunker,$(LIBDIR)/util/document_chunker.c $(LIBDIR)/util/common_utils.c))
@@ -124,7 +125,7 @@ $(TEST_interrupt_TARGET): $(TEST_interrupt_OBJECTS)
 	$(CC) -o $@ $(TEST_interrupt_OBJECTS)
 
 $(TEST_message_queue_TARGET): $(TEST_message_queue_OBJECTS)
-	$(CC) -o $@ $(TEST_message_queue_OBJECTS)
+	$(CC) -o $@ $(TEST_message_queue_OBJECTS) -lpthread
 
 $(TEST_async_executor_TARGET): $(TEST_async_executor_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_async_executor_OBJECTS) $(CJSON_LIB) -lpthread
@@ -147,6 +148,9 @@ $(TEST_app_home_TARGET): $(TEST_app_home_OBJECTS)
 $(TEST_project_scope_TARGET): $(TEST_project_scope_OBJECTS)
 	$(CC) -o $@ $(TEST_project_scope_OBJECTS)
 
+$(TEST_skills_TARGET): $(TEST_skills_OBJECTS) $(CJSON_LIB)
+	$(CC) -o $@ $(TEST_skills_OBJECTS) $(CJSON_LIB) -lpthread
+
 $(TEST_executable_path_TARGET): $(TEST_executable_path_OBJECTS)
 	$(CC) -o $@ $(TEST_executable_path_OBJECTS)
 
@@ -156,8 +160,8 @@ $(TEST_todo_manager_TARGET): $(TEST_todo_manager_OBJECTS)
 $(TEST_document_chunker_TARGET): $(TEST_document_chunker_OBJECTS)
 	$(CC) -o $@ $(TEST_document_chunker_OBJECTS)
 
-$(TEST_streaming_TARGET): $(TEST_streaming_OBJECTS)
-	$(CC) -o $@ $(TEST_streaming_OBJECTS)
+$(TEST_streaming_TARGET): $(TEST_streaming_OBJECTS) $(CJSON_LIB)
+	$(CC) -o $@ $(TEST_streaming_OBJECTS) $(CJSON_LIB)
 
 $(TEST_darray_TARGET): $(TEST_darray_OBJECTS)
 	$(CC) -o $@ $(TEST_darray_OBJECTS)
@@ -199,7 +203,7 @@ $(TEST_plugin_updater_TARGET): $(TEST_plugin_updater_OBJECTS) $(CJSON_LIB)
 # CJSON TESTS
 # =============================================================================
 
-$(eval $(call def_test,config,utils/test_config,$(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
+$(eval $(call def_test,config,utils/test_config,$(LIBDIR)/util/config.c $(LIBDIR)/util/env_expand.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,debug_output,utils/test_debug_output,$(LIBDIR)/util/debug_output.c))
 $(eval $(call def_test,log,utils/test_log,$(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,terminal,utils/test_terminal,$(LIBDIR)/ui/terminal.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
@@ -231,7 +235,7 @@ $(TEST_pdf_extractor_TARGET): $(TEST_pdf_extractor_OBJECTS) $(PDFIO_LIB) $(ZLIB_
 # HTTP RETRY TEST
 # =============================================================================
 
-$(eval $(call def_test,http_retry,network/test_http_retry,$(LIBDIR)/network/api_error.c $(LIBDIR)/util/config.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
+$(eval $(call def_test,http_retry,network/test_http_retry,$(LIBDIR)/network/api_error.c $(LIBDIR)/util/config.c $(LIBDIR)/util/env_expand.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 
 $(TEST_http_retry_TARGET): $(TEST_http_retry_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS)
 	$(CC) -o $@ $(TEST_http_retry_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) -lm -lpthread
@@ -373,7 +377,15 @@ $(eval $(call def_test_lib,anthropic_streaming,llm/test_anthropic_streaming,))
 $(eval $(call def_test_lib,codex_provider,llm/test_codex_provider,))
 $(eval $(call def_test_lib,messages_array_bug,network/test_messages_array_bug,))
 $(eval $(call def_test_lib,openai_message_format,network/test_openai_message_format,))
+$(eval $(call def_test_lib,effort_config,network/test_effort_config,))
 $(eval $(call def_test_lib,mcp_client,mcp/test_mcp_client,))
+$(eval $(call def_test_lib,mcp_config_discovery,mcp/test_mcp_config_discovery,))
+$(eval $(call def_test_lib,mcp_sse_parser,mcp/test_mcp_sse_parser,))
+$(eval $(call def_test_lib,mcp_negotiation,mcp/test_mcp_negotiation,$(TESTDIR)/mcp/mock_mcp_http_server.c))
+$(eval $(call def_test_lib,mcp_startup,mcp/test_mcp_startup,$(TESTDIR)/mcp/mock_mcp_http_server.c))
+$(eval $(call def_test_lib,mcp_oauth,mcp/test_mcp_oauth,$(TESTDIR)/mcp/mock_mcp_http_server.c))
+$(eval $(call def_test_lib,mcp_signin,mcp/test_mcp_signin,$(TESTDIR)/mcp/mock_mcp_http_server.c))
+$(eval $(call def_test_lib,mcp_oauth_connect,mcp/test_mcp_oauth_connect,$(TESTDIR)/mcp/mock_mcp_http_server.c))
 $(eval $(call def_test_lib,subagent_tool,tools/test_subagent_tool,))
 $(eval $(call def_test_lib,incomplete_task_bug,ralph/test_incomplete_task_bug,))
 $(eval $(call def_test_lib,conversation,session/test_conversation_tracker,))
@@ -384,6 +396,9 @@ $(eval $(call def_test_lib,http,network/test_http_client,))
 $(eval $(call def_test_lib,ralph,ralph/test_ralph,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,iterative_loop_empty,ralph/test_iterative_loop_empty,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,iterative_loop_cancel,ralph/test_iterative_loop_cancel,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,context_overflow,ralph/test_context_overflow,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_steering,ralph/test_iterative_loop_steering,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_status,ralph/test_iterative_loop_status,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,message_dispatcher,ralph/test_message_dispatcher,))
 $(eval $(call def_test_lib,message_processor,ralph/test_message_processor,))
 $(eval $(call def_test_lib,recap,ralph/test_recap,$(TESTDIR)/mock_api_server.c))
@@ -392,8 +407,10 @@ $(eval $(call def_test_lib,tool_wire_format,agent/test_tool_wire_format,$(TESTDI
 $(eval $(call def_test_lib,model_commands,ui/test_model_commands,))
 $(eval $(call def_test_lib,task_commands,ui/test_task_commands,))
 $(eval $(call def_test_lib,agent_commands,ui/test_agent_commands,))
+$(eval $(call def_test_lib,mcp_commands,ui/test_mcp_commands,))
 $(eval $(call def_test_lib,goal_commands,ui/test_goal_commands,))
 $(eval $(call def_test_lib,mode_tool,tools/test_mode_tool,))
+$(eval $(call def_test_lib,problem_tool,tools/test_problem_tool,))
 $(eval $(call def_test_lib,mode_commands,ui/test_mode_commands,))
 $(eval $(call def_test_lib,status_line,ui/test_status_line,))
 $(eval $(call def_test_lib,context_mode_injection,agent/test_context_mode_injection,))
@@ -405,6 +422,7 @@ $(eval $(call def_test_lib,sys_python,tools/test_sys_python,$(SRCDIR)/tools/sys_
 $(eval $(call def_test_lib,image_attachment,network/test_image_attachment,))
 $(eval $(call def_test_lib,goap_tools,tools/test_goap_tools,))
 $(eval $(call def_test_lib,orchestrator_tool,tools/test_orchestrator_tool,))
+$(eval $(call def_test_lib,supervisor_message,orchestrator/test_supervisor_message,))
 $(eval $(call def_test_lib,goap_lifecycle,orchestrator/test_goap_lifecycle,))
 $(eval $(call def_test_lib,goap_state,orchestrator/test_goap_state,))
 $(eval $(call def_test_lib,goal_progress,agent/test_goal_progress,))
@@ -413,22 +431,28 @@ $(eval $(call def_test,plugin_protocol,plugin/test_plugin_protocol,$(LIBDIR)/plu
 $(eval $(call def_test_lib,plugin_manager,plugin/test_plugin_manager,))
 $(eval $(call def_test_lib,hook_dispatcher,plugin/test_hook_dispatcher,))
 $(eval $(call def_test_lib,plugin_integration,plugin/test_plugin_integration,))
+$(eval $(call def_test_lib,turn_end,plugin/test_turn_end,))
 $(eval $(call def_test_lib,ui_sinks,ui/test_ui_sinks,))
 $(eval $(call def_test_lib,ui_capture,ui/test_ui_capture,))
 
 $(TEST_plugin_protocol_TARGET): $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
 
+# Drives the built out/plugins/herdr-state binary, so the plugins target runs first.
+$(eval $(call def_test,herdr_state,plugin/test_herdr_state,))
+$(TEST_herdr_state_TARGET): $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) | plugins
+	$(CC) -o $@ $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) -lpthread
+
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
-    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client subagent_tool \
+    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
-    message_dispatcher message_processor parallel_batch tool_wire_format model_commands \
-    iterative_loop_empty iterative_loop_cancel \
-    slash_commands task_commands agent_commands goal_commands mode_tool mode_commands status_line \
-    context_mode_injection repo_context image_attachment goap_tools orchestrator_tool goap_lifecycle \
-    goap_state plugin_manager hook_dispatcher plugin_integration goal_progress oneshot_wait ui_sinks ui_capture recap
+    message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
+    iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status \
+    slash_commands task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
+    context_mode_injection repo_context image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
+    goap_state plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
@@ -527,7 +551,7 @@ VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_ralph_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
-    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) \
+    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_turn_end_TARGET) \
     $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))

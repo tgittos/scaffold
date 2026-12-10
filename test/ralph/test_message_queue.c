@@ -1,6 +1,10 @@
 #include "unity/unity.h"
 #include "../../lib/agent/message_queue.h"
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -121,16 +125,82 @@ void test_destroy_null_is_safe(void) {
     TEST_PASS();
 }
 
-void test_peek_all_lists_oldest_first(void) {
+void test_take_all_joins_oldest_first_and_empties(void) {
     message_queue_t* q = message_queue_create();
     message_queue_push(q, "a");
     message_queue_push(q, "b");
-    const char* out[4] = {0};
-    TEST_ASSERT_EQUAL(2, message_queue_peek_all(q, out, 4));
-    TEST_ASSERT_EQUAL_STRING("a", out[0]);
-    TEST_ASSERT_EQUAL_STRING("b", out[1]);
-    TEST_ASSERT_EQUAL(1, message_queue_peek_all(q, out, 1));
-    TEST_ASSERT_EQUAL(2, message_queue_count(q));
+    char* all = message_queue_take_all(q, "\n\n");
+    TEST_ASSERT_EQUAL_STRING("a\n\nb", all);
+    free(all);
+    TEST_ASSERT_EQUAL(0, message_queue_count(q));
+    TEST_ASSERT_NULL(message_queue_take_all(q, "\n"));
+    TEST_ASSERT_NULL(message_queue_take_all(NULL, "\n"));
+    message_queue_destroy(q);
+}
+
+typedef struct {
+    int calls;
+    size_t last_count;
+    char first[32];
+} Observed;
+
+static void record(const char* const* messages, size_t count, void* ctx) {
+    Observed* o = ctx;
+    o->calls++;
+    o->last_count = count;
+    o->first[0] = '\0';
+    if (count > 0) strncpy(o->first, messages[0], sizeof(o->first) - 1);
+}
+
+void test_observer_sees_every_change(void) {
+    message_queue_t* q = message_queue_create();
+    Observed o = {0};
+    message_queue_observe(q, record, &o);
+    message_queue_push(q, "a");
+    message_queue_push(q, "b");
+    TEST_ASSERT_EQUAL(2, o.calls);
+    TEST_ASSERT_EQUAL(2, o.last_count);
+    TEST_ASSERT_EQUAL_STRING("a", o.first);
+    free(message_queue_pop(q));
+    TEST_ASSERT_EQUAL(3, o.calls);
+    TEST_ASSERT_EQUAL_STRING("b", o.first);
+    free(message_queue_take_all(q, ""));
+    TEST_ASSERT_EQUAL(4, o.calls);
+    TEST_ASSERT_EQUAL(0, o.last_count);
+    TEST_ASSERT_NULL(message_queue_pop(q));
+    TEST_ASSERT_EQUAL(4, o.calls);
+    message_queue_destroy(q);
+}
+
+#define PRODUCED 2000
+
+static void* produce(void* arg) {
+    message_queue_t* q = arg;
+    char buf[16];
+    for (int i = 0; i < PRODUCED; i++) {
+        snprintf(buf, sizeof(buf), "%d", i);
+        message_queue_push(q, buf);
+    }
+    return NULL;
+}
+
+void test_concurrent_push_and_pop_keep_order(void) {
+    message_queue_t* q = message_queue_create();
+    pthread_t producer;
+    TEST_ASSERT_EQUAL(0, pthread_create(&producer, NULL, produce, q));
+    int next = 0;
+    while (next < PRODUCED) {
+        char* m = message_queue_pop(q);
+        if (m == NULL) {
+            sched_yield();
+            continue;
+        }
+        TEST_ASSERT_EQUAL(next, atoi(m));
+        free(m);
+        next++;
+    }
+    pthread_join(producer, NULL);
+    TEST_ASSERT_EQUAL(0, message_queue_count(q));
     message_queue_destroy(q);
 }
 
@@ -151,7 +221,9 @@ int main(void) {
     RUN_TEST(test_pop_until_empty_then_null);
     RUN_TEST(test_destroy_frees_unpopped_messages);
     RUN_TEST(test_destroy_null_is_safe);
-    RUN_TEST(test_peek_all_lists_oldest_first);
+    RUN_TEST(test_take_all_joins_oldest_first_and_empties);
+    RUN_TEST(test_observer_sees_every_change);
+    RUN_TEST(test_concurrent_push_and_pop_keep_order);
 
     return UNITY_END();
 }

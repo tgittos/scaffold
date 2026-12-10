@@ -10,6 +10,7 @@
 #include "../util/interrupt.h"
 #include "tool_executor.h"
 #include "conversation_state.h"
+#include <cJSON.h>
 #include "../network/streaming.h"
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
@@ -103,11 +104,12 @@ static size_t stream_http_callback(const char* data, size_t size, void* user_dat
  * lives on the caller's stack frame (it references provider, which also
  * lives on the caller's stack).
  */
-static StreamingContext* streaming_send_request(AgentSession* session,
-                                                 LLMProvider* provider,
-                                                 const char* user_message,
-                                                 int max_tokens,
-                                                 StreamingSSEUserData* sse_user_data_out) {
+static StreamingContext* streaming_send_once(AgentSession* session,
+                                              LLMProvider* provider,
+                                              const char* user_message,
+                                              int max_tokens,
+                                              const char* status_line,
+                                              StreamingSSEUserData* sse_user_data_out) {
     EnhancedPromptParts parts;
     if (message_dispatcher_prepare_prompt(session, user_message, &parts) != 0) {
         return NULL;
@@ -133,6 +135,12 @@ static StreamingContext* streaming_send_request(AgentSession* session,
     if (post_data == NULL) {
         ui_notice(UI_ERROR, "Error: Failed to build streaming JSON payload");
         return NULL;
+    }
+
+    char* with_status = api_common_append_status(post_data, status_line);
+    if (with_status != NULL) {
+        free(post_data);
+        post_data = with_status;
     }
 
     LOG_DEBUG("Streaming POST data length: %zu", strlen(post_data));
@@ -211,6 +219,38 @@ static StreamingContext* streaming_send_request(AgentSession* session,
     return ctx;
 }
 
+static int stream_overflowed(const StreamingContext* ctx) {
+    if (ctx == NULL) {
+        APIError err;
+        get_last_api_error(&err);
+        return api_is_context_overflow(err.provider_body, NULL, 0);
+    }
+    if (ctx->state == STREAM_STATE_ERROR) {
+        return api_is_context_overflow(ctx->error_message, NULL, 0);
+    }
+    int produced = (ctx->text_content != NULL && ctx->text_len > 0) || ctx->tool_uses.count > 0;
+    return api_is_context_overflow(NULL, ctx->stop_reason, produced);
+}
+
+/* streaming_send_once(), compacting and resending once on a context overflow. */
+static StreamingContext* streaming_send_request(AgentSession* session,
+                                                 LLMProvider* provider,
+                                                 const char* user_message,
+                                                 int max_tokens,
+                                                 const char* status_line,
+                                                 StreamingSSEUserData* sse_user_data_out) {
+    clear_last_api_error();
+    StreamingContext* ctx = streaming_send_once(session, provider, user_message,
+                                                max_tokens, status_line, sse_user_data_out);
+    if (!stream_overflowed(ctx) || !session_compact_for_overflow(session)) {
+        return ctx;
+    }
+    streaming_context_free(ctx);
+    return streaming_send_once(session, provider, user_message,
+                               session_response_token_budget(session, user_message),
+                               status_line, sse_user_data_out);
+}
+
 int streaming_process_message(AgentSession* session, LLMProvider* provider,
                               const char* user_message, int max_tokens) {
     if (session == NULL || provider == NULL) {
@@ -219,7 +259,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
     StreamingSSEUserData sse_user_data;
     StreamingContext* ctx = streaming_send_request(session, provider, user_message,
-                                                    max_tokens, &sse_user_data);
+                                                    max_tokens, NULL, &sse_user_data);
     if (ctx == NULL) {
         return -1;
     }
@@ -303,7 +343,10 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
                 tool_calls[i].arguments = ctx->tool_uses.data[i].arguments_json ? strdup(ctx->tool_uses.data[i].arguments_json) : NULL;
             }
 
-            conversation_append_assistant(session, ctx->text_content, tool_calls, call_count);
+            char* reasoning_blocks = ctx->reasoning_blocks ? cJSON_PrintUnformatted(ctx->reasoning_blocks) : NULL;
+            conversation_append_assistant(session, ctx->text_content, ctx->thinking_content, reasoning_blocks,
+                                          tool_calls, call_count);
+            free(reasoning_blocks);
 
             if (session->session_data.config.json_output_mode) {
                 if (ctx->text_content != NULL && ctx->text_len > 0) {
@@ -320,7 +363,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
             result = -1;
         }
     } else {
-        conversation_append_assistant(session, ctx->text_content, NULL, 0);
+        conversation_append_assistant(session, ctx->text_content, NULL, NULL, NULL, 0);
 
         if (ctx->text_content != NULL && ctx->text_len > 0 && session->session_data.config.json_output_mode) {
             json_output_assistant_text(ctx->text_content, input_tokens, output_tokens);
@@ -334,6 +377,7 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
 int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
                                   const char* user_message, int max_tokens,
+                                  const char* status_line,
                                   LLMRoundTripResult* result) {
     if (session == NULL || provider == NULL || result == NULL) return -1;
 
@@ -341,7 +385,7 @@ int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
 
     StreamingSSEUserData sse_user_data;
     StreamingContext* ctx = streaming_send_request(session, provider, user_message,
-                                                    max_tokens, &sse_user_data);
+                                                    max_tokens, status_line, &sse_user_data);
     if (ctx == NULL) return -1;
 
     if (ctx->state == STREAM_STATE_ERROR) {
@@ -360,13 +404,16 @@ int streaming_round_trip_execute(AgentSession* session, LLMProvider* provider,
     result->parsed.response_content = ctx->text_content ? strdup(ctx->text_content) : NULL;
     result->parsed.thinking_content = ctx->thinking_content && ctx->thinking_len > 0
                                         ? strdup(ctx->thinking_content) : NULL;
+    result->parsed.reasoning_blocks = ctx->reasoning_blocks ? cJSON_PrintUnformatted(ctx->reasoning_blocks) : NULL;
 
     if (ctx->tool_uses.count > (size_t)INT_MAX) {
         ui_notice(UI_ERROR, "Error: Too many tool calls (%zu exceeds INT_MAX)", ctx->tool_uses.count);
         free(result->parsed.response_content);
         free(result->parsed.thinking_content);
+        free(result->parsed.reasoning_blocks);
         result->parsed.response_content = NULL;
         result->parsed.thinking_content = NULL;
+        result->parsed.reasoning_blocks = NULL;
         streaming_context_free(ctx);
         return -1;
     }

@@ -10,11 +10,6 @@
 #define SUPERVISOR_EXIT_ERROR      -1
 #define SUPERVISOR_EXIT_CONTEXT    -3
 
-typedef enum {
-    SUPERVISOR_PHASE_PLAN    = 0,
-    SUPERVISOR_PHASE_EXECUTE = 1
-} SupervisorPhase;
-
 /** Consecutive idle timeout wakes before the model is re-prompted. */
 #define SUPERVISOR_IDLE_WAKES_BEFORE_REPROMPT 2
 
@@ -125,42 +120,42 @@ void supervisor_publish_action_events(Services *services, const char *goal_id,
                                        size_t *snapshot_count);
 
 /**
- * Resolve the actual phase to use for a supervisor invocation.
+ * Build the initial/re-prompt message for a goal's supervisor: goal name,
+ * description, plan document and progress summary (when present), goal
+ * state, current world state, and action counts. Caller owns the returned
+ * string.
  *
- * If the requested phase is PLAN but the goal is in PLANNING status and
- * already has existing actions (plan completed in a prior session), promotes
- * the goal to ACTIVE and returns SUPERVISOR_PHASE_EXECUTE instead.
- * This is the shared helper used by both supervisor_run and execute_start_goal.
- *
- * @param services  Services container
- * @param goal_id   UUID of the goal
- * @param requested The phase the caller requested
- * @return The phase to actually use
+ * @param session  Agent session with services wired
+ * @param goal_id  UUID of the goal
+ * @return malloc'd message, or NULL if the goal can't be loaded
  */
-SupervisorPhase supervisor_resolve_phase(Services *services, const char *goal_id,
-                                          SupervisorPhase requested);
+char *build_supervisor_message(AgentSession *session, const char *goal_id);
 
 /**
  * Run the supervisor event loop for a goal.
  *
- * The supervisor drives a goal to completion by calling GOAP tools
- * through the LLM. It operates as a headless REPL: no stdin, just
- * message poller notifications from worker completions.
+ * The supervisor drives a goal to completion as a single agent that gets
+ * the goal, its acceptance criteria and the current world state, and
+ * decides what to do via the goap tool. It operates as a headless REPL: no
+ * stdin, just message poller notifications from worker completions.
+ *
+ * A goal found in PLANNING status is promoted to ACTIVE when the supervisor
+ * starts (covering both a fresh goal and one left in PLANNING by an older
+ * binary, with or without actions/plan_document already present).
  *
  * Lifecycle:
- *   1. Build initial status message from goal state
+ *   1. Build initial message from goal state
  *   2. session_process_message() — LLM examines state, calls GOAP tools
  *   3. select() on message poller fd (no stdin)
  *   4. Worker completion → inject notification → session_continue()
- *   5. Repeat 3-4 until goap_check_complete returns true
+ *   5. Repeat 3-4 until the goal is complete
  *
  * @param session  Initialized session with services wired and message polling started
  * @param goal_id  UUID of the goal to supervise
- * @param phase    SUPERVISOR_PHASE_PLAN or SUPERVISOR_PHASE_EXECUTE
  * @return SUPERVISOR_EXIT_COMPLETE (0) on goal completion,
  *         SUPERVISOR_EXIT_ERROR (-1) on failure,
  *         SUPERVISOR_EXIT_CONTEXT (-3) if context window filled up (respawn needed)
  */
-int supervisor_run(AgentSession *session, const char *goal_id, SupervisorPhase phase);
+int supervisor_run(AgentSession *session, const char *goal_id);
 
 #endif /* SUPERVISOR_H */

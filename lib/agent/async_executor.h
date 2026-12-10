@@ -11,7 +11,8 @@
  * to continue typing while tools and LLM calls execute.
  *
  * Thread safety: Only one execution at a time. The executor thread "owns"
- * the session while running; user input is queued until completion.
+ * the session while running; user input is queued until completion,
+ * except steering lines, which it takes from session->steering_queue.
  */
 
 typedef struct async_executor async_executor_t;

@@ -27,6 +27,7 @@
 #include "util/app_home.h"
 #include "util/config.h"
 #include "mock_api_server.h"
+#include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,7 +184,7 @@ void test_round_trip_parses_openai_tool_calls_claude_model(void) {
     LLMRoundTripResult result;
     memset(&result, 0, sizeof(result));
 
-    TEST_ASSERT_EQUAL(0, api_round_trip_execute(&session, "list the files", 100, &result));
+    TEST_ASSERT_EQUAL(0, api_round_trip_execute(&session, "list the files", 100, NULL, &result));
 
     TEST_ASSERT_EQUAL_MESSAGE(1, result.tool_call_count,
                               "OpenAI-format tool call must be parsed for claude model on OpenAI wire");
@@ -212,7 +213,7 @@ static void append_tool_turn(AgentSession* session, APIType api_type, const char
     free(session->session_data.config.model);
     session->session_data.config.model = strdup(model);
 
-    TEST_ASSERT_EQUAL(0, conversation_append_assistant(session, "checking the directory",
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(session, "checking the directory", NULL, NULL,
                                                        &call, 1));
 }
 
@@ -267,6 +268,130 @@ void test_history_anthropic_wire_claude_model(void) {
     free(session.session_data.config.model);
 }
 
+/* The next round's request must carry the reasoning that produced the tool
+ * call, or the model re-derives its plan from scratch every round. */
+void test_history_openai_wire_keeps_reasoning(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+    session.model_registry = get_model_registry();
+    session.session_data.config.api_type = API_TYPE_LOCAL;
+    session.session_data.config.model = strdup("acme/supermodel-9000");
+
+    ToolCall call = {.id = (char*)"call_xyz", .name = (char*)"list_dir", .arguments = (char*)"{}"};
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "plan: list \"src\" first", NULL,
+                                                       &call, 1));
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    char buf[2048];
+    TEST_ASSERT_GREATER_THAN(0, format_openai_message(buf, sizeof(buf), last, 1));
+    cJSON* json = cJSON_Parse(buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, buf);
+    cJSON* reasoning = cJSON_GetObjectItem(json, "reasoning_content");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsString(reasoning), buf);
+    TEST_ASSERT_EQUAL_STRING("plan: list \"src\" first", reasoning->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsArray(cJSON_GetObjectItem(json, "tool_calls")));
+    cJSON_Delete(json);
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
+void test_history_openai_wire_omits_empty_reasoning(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+
+    append_tool_turn(&session, API_TYPE_LOCAL, "acme/supermodel-9000");
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    TEST_ASSERT_NULL(strstr(last->content, "reasoning_content"));
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
+/* Every tool_result must answer a tool_use block in the previous assistant
+ * message, and replayed thinking must keep its signature and its place
+ * before the tool_use. */
+void test_history_anthropic_wire_replays_blocks(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+    session.model_registry = get_model_registry();
+    session.session_data.config.api_type = API_TYPE_ANTHROPIC;
+    session.session_data.config.model = strdup("claude-opus-5-5");
+
+    ToolCall call = {.id = (char*)"toolu_1", .name = (char*)"list_dir", .arguments = (char*)"{\"path\":\"src\"}"};
+    const char* blocks =
+        "[{\"type\":\"thinking\",\"thinking\":\"list src first\",\"signature\":\"sig-abc\"},"
+        "{\"type\":\"redacted_thinking\",\"data\":\"enc-xyz\"}]";
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "list src first", blocks,
+                                                       &call, 1));
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    char buf[4096];
+    TEST_ASSERT_GREATER_THAN(0, format_anthropic_message(buf, sizeof(buf), last, 1));
+    cJSON* json = cJSON_Parse(buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, buf);
+    TEST_ASSERT_EQUAL_STRING("assistant", cJSON_GetObjectItem(json, "role")->valuestring);
+    cJSON* content = cJSON_GetObjectItem(json, "content");
+    TEST_ASSERT_EQUAL_MESSAGE(4, cJSON_GetArraySize(content), buf);
+
+    cJSON* thinking = cJSON_GetArrayItem(content, 0);
+    TEST_ASSERT_EQUAL_STRING("thinking", cJSON_GetObjectItem(thinking, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("sig-abc", cJSON_GetObjectItem(thinking, "signature")->valuestring);
+    cJSON* redacted = cJSON_GetArrayItem(content, 1);
+    TEST_ASSERT_EQUAL_STRING("redacted_thinking", cJSON_GetObjectItem(redacted, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("enc-xyz", cJSON_GetObjectItem(redacted, "data")->valuestring);
+    cJSON* text = cJSON_GetArrayItem(content, 2);
+    TEST_ASSERT_EQUAL_STRING("text", cJSON_GetObjectItem(text, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("checking", cJSON_GetObjectItem(text, "text")->valuestring);
+    cJSON* tool = cJSON_GetArrayItem(content, 3);
+    TEST_ASSERT_EQUAL_STRING("tool_use", cJSON_GetObjectItem(tool, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("toolu_1", cJSON_GetObjectItem(tool, "id")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("list_dir", cJSON_GetObjectItem(tool, "name")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("src", cJSON_GetObjectItem(cJSON_GetObjectItem(tool, "input"), "path")->valuestring);
+    cJSON_Delete(json);
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
+/* OpenRouter needs reasoning_details back unchanged; reasoning_content is
+ * then redundant. */
+void test_history_openai_wire_replays_reasoning_details(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+    session.model_registry = get_model_registry();
+    session.session_data.config.api_type = API_TYPE_LOCAL;
+    session.session_data.config.model = strdup("anthropic/claude-opus-5.5");
+
+    ToolCall call = {.id = (char*)"call_1", .name = (char*)"list_dir", .arguments = (char*)"{}"};
+    const char* details = "[{\"type\":\"reasoning.text\",\"text\":\"plan\",\"signature\":\"sig-1\",\"index\":0}]";
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "plan", details, &call, 1));
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    char buf[2048];
+    TEST_ASSERT_GREATER_THAN(0, format_openai_message(buf, sizeof(buf), last, 1));
+    cJSON* json = cJSON_Parse(buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, buf);
+    cJSON* got = cJSON_GetObjectItem(json, "reasoning_details");
+    TEST_ASSERT_EQUAL_MESSAGE(1, cJSON_GetArraySize(got), buf);
+    TEST_ASSERT_EQUAL_STRING("sig-1", cJSON_GetObjectItem(cJSON_GetArrayItem(got, 0), "signature")->valuestring);
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(json, "reasoning_content"), buf);
+    TEST_ASSERT_TRUE(cJSON_IsArray(cJSON_GetObjectItem(json, "tool_calls")));
+    cJSON_Delete(json);
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -277,6 +402,10 @@ int main(void) {
     RUN_TEST(test_history_openai_wire_claude_model);
     RUN_TEST(test_history_openai_wire_unknown_model);
     RUN_TEST(test_history_anthropic_wire_claude_model);
+    RUN_TEST(test_history_openai_wire_keeps_reasoning);
+    RUN_TEST(test_history_openai_wire_omits_empty_reasoning);
+    RUN_TEST(test_history_anthropic_wire_replays_blocks);
+    RUN_TEST(test_history_openai_wire_replays_reasoning_details);
 
     return UNITY_END();
 }

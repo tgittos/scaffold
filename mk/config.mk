@@ -18,8 +18,28 @@ TARGET := $(OUTDIR)/scaffold
 SRCDIR := src
 LIBDIR := lib
 TESTDIR := test
-DEPDIR := deps
 BUILDDIR := build
+
+# A completed shared dependency cache (filled by scripts/build.sh) supplies
+# DEPDIR and PYTHON_DIR unless DEPDIR is set or a clean target is requested,
+# so distclean never deletes the cache.
+SCAFFOLD_DEPS_CACHE ?= /cache
+ifeq ($(origin DEPDIR)$(filter clean distclean clean-python,$(MAKECMDGOALS)),undefined)
+ifneq ($(wildcard $(SCAFFOLD_DEPS_CACHE)),)
+DEPS_CACHE_DIR := $(SCAFFOLD_DEPS_CACHE)/$(shell scripts/deps-hash.sh)
+ifneq ($(wildcard $(DEPS_CACHE_DIR)/.complete),)
+DEPDIR := $(DEPS_CACHE_DIR)/deps
+PYTHON_DIR := $(DEPS_CACHE_DIR)/python
+DEPS_FROZEN := 1
+export DEPS_FROZEN
+endif
+endif
+endif
+
+DEPDIR ?= deps
+# Python's cpython build tree and outputs.
+PYTHON_DIR ?= $(BUILDDIR)
+export DEPDIR PYTHON_DIR
 
 # Dependency versions
 CURL_VERSION := 8.4.0
@@ -55,8 +75,8 @@ CJSON_LIB := $(CJSON_DIR)/libcjson.a
 HISTORY_LIB := $(READLINE_DIR)/libhistory.a
 SQLITE_LIB := $(SQLITE_DIR)/.libs/libsqlite3.a
 OSSP_UUID_LIB := $(OSSP_UUID_DIR)/.libs/libuuid.a
-PYTHON_LIB := $(BUILDDIR)/libpython$(PYTHON_VERSION).a
-PYTHON_INCLUDE := $(BUILDDIR)/python-include
+PYTHON_LIB := $(PYTHON_DIR)/libpython$(PYTHON_VERSION).a
+PYTHON_INCLUDE := $(PYTHON_DIR)/python-include
 
 # Grouped library sets
 LIBS_MBEDTLS := $(CURL_LIB) $(MBEDTLS_LIB1) $(MBEDTLS_LIB2) $(MBEDTLS_LIB3)
@@ -96,7 +116,7 @@ CACERT_PEM := $(BUILDDIR)/cacert.pem
 CACERT_SOURCE := $(LIBDIR)/network/embedded_cacert.c
 
 # Python paths
-PYTHON_STDLIB_DIR := python/build/results/py-tmp
+PYTHON_STDLIB_DIR := $(PYTHON_DIR)/cpython-build/results/py-tmp
 PYTHON_DEFAULTS_DIR := src/tools/python_defaults
 
 # Valgrind settings

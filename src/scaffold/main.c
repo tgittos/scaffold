@@ -21,6 +21,8 @@
 #include "../../lib/util/app_home.h"
 #include "../../lib/util/config.h"
 #include "../../lib/auth/openai_login.h"
+#define LOG_MODULE     LOG_MOD_AGENT
+#define LOG_MODULE_STR "agent"
 #include "../../lib/util/log.h"
 #include "../../lib/util/stdin_reader.h"
 #include "../tools/python_extension.h"
@@ -67,7 +69,7 @@ static void print_help(const char *program_name) {
     ui_printf(UI_OUT, "  --model <name>               Select model (e.g. gpt-4o)\n");
     ui_printf(UI_OUT, "  --context-window <n>         Override context window size (tokens)\n");
     ui_printf(UI_OUT, "  --home <path>                Override home directory (default: ~/.local/scaffold)\n");
-    ui_printf(UI_OUT, "  -p, --prompt <text>          Use custom system prompt (skips default + AGENTS.md)\n");
+    ui_printf(UI_OUT, "  -p, --prompt <text>          Use custom system prompt (skips default, skills, AGENTS.md)\n");
     ui_printf(UI_OUT, "  --system-prompt-file <path>  Load system prompt from file (read then deleted)\n");
     ui_printf(UI_OUT, "  --login                      Log in to OpenAI via OAuth (ChatGPT subscription)\n");
     ui_printf(UI_OUT, "  --logout                     Log out of OpenAI OAuth session\n");
@@ -373,7 +375,6 @@ int main(int argc, char *argv[]) {
     char *worker_queue = NULL;
     int supervisor_mode = 0;
     char *supervisor_goal_id = NULL;
-    char *supervisor_phase_str = NULL;
     char *model_override = NULL;
     int context_window_override = 0;
     char *system_prompt_override = NULL;
@@ -464,11 +465,15 @@ int main(int argc, char *argv[]) {
             }
             supervisor_goal_id = argv[++i];
         } else if (strcmp(argv[i], "--phase") == 0) {
+            /* Accepted and ignored: older orchestrators/scripts may still
+             * pass --phase plan|execute, but the supervisor no longer has a
+             * separate plan phase. */
             if (i + 1 >= argc) {
                 ui_printf(UI_ERR, "Error: --phase requires a value\n");
                 return 2;
             }
-            supervisor_phase_str = argv[++i];
+            LOG_DEBUG("Ignoring --phase %s (supervisor no longer has separate phases)", argv[i + 1]);
+            i++;
         } else if (strcmp(argv[i], "--prompt") == 0 || strcmp(argv[i], "-p") == 0) {
             if (i + 1 >= argc) {
                 ui_printf(UI_ERR, "Error: %s requires a value\n", argv[i]);
@@ -496,16 +501,6 @@ int main(int argc, char *argv[]) {
         }
         config.mode = AGENT_MODE_SUPERVISOR;
         config.supervisor_goal_id = supervisor_goal_id;
-        if (supervisor_phase_str != NULL) {
-            if (strcmp(supervisor_phase_str, "plan") == 0)
-                config.supervisor_phase = SUPERVISOR_PHASE_PLAN;
-            else if (strcmp(supervisor_phase_str, "execute") == 0)
-                config.supervisor_phase = SUPERVISOR_PHASE_EXECUTE;
-            else {
-                ui_printf(UI_ERR, "Error: --phase must be 'plan' or 'execute'\n");
-                return EXIT_FAILURE;
-            }
-        }
     } else if (worker_mode) {
         if (worker_queue == NULL) {
             ui_printf(UI_ERR, "Error: --worker requires --queue argument\n");

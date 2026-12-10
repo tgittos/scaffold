@@ -3,6 +3,7 @@
 #include "../util/log.h"
 #include "async_executor.h"
 #include "session.h"
+#include "../plugin/hook_dispatcher.h"
 #include "../util/interrupt.h"
 #include "../ipc/pipe_notifier.h"
 #include <stdlib.h>
@@ -59,6 +60,12 @@ static void* executor_thread_func(void* arg) {
     int result = executor->turn_fn(executor->session, executor->turn_arg);
     if (executor->turn_free != NULL) executor->turn_free(executor->turn_arg);
     executor->turn_arg = NULL;
+
+    /* The single place a turn settles: every outcome below passes here, and
+     * the next turn cannot start until the event after it is consumed. */
+    const char *status = (atomic_load(&executor->cancel_requested) || result == -2) ? "interrupted"
+                         : result == 0 ? "completed" : "error";
+    hook_dispatch_turn_end(&executor->session->plugin_manager, executor->session, status);
 
     pthread_mutex_lock(&executor->mutex);
     executor->last_result = result;

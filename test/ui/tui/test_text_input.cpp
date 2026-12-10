@@ -68,12 +68,31 @@ static void test_mask(void) {
     TEST_ASSERT_EQUAL_STRING("> ***", r.screen().c_str());
 }
 
-static void test_alt_enter_inserts_newline(void) {
+static void test_ctrl_j_inserts_newline(void) {
     std::vector<std::string> got;
     MAKE({.on_submit = [&](std::string s) { got.push_back(std::move(s)); }});
-    r.keys("a\x1b\rb");
+    r.keys("a\nb");
     TEST_ASSERT_EQUAL(0, got.size());
     TEST_ASSERT_EQUAL_STRING("> a\n  b", r.screen().c_str());
+}
+
+static void test_alt_enter_submits_follow_up(void) {
+    std::vector<std::string> submitted, follow_ups;
+    MAKE({.on_submit = [&](std::string s) { submitted.push_back(std::move(s)); },
+          .on_follow_up = [&](std::string s) { follow_ups.push_back(std::move(s)); }});
+    r.keys("later\x1b\r");
+    TEST_ASSERT_EQUAL(0, submitted.size());
+    TEST_ASSERT_EQUAL(1, follow_ups.size());
+    TEST_ASSERT_EQUAL_STRING("later", follow_ups[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", r.screen().c_str());
+}
+
+static void test_alt_enter_without_follow_up_handler_submits(void) {
+    std::vector<std::string> got;
+    MAKE({.on_submit = [&](std::string s) { got.push_back(std::move(s)); }});
+    r.keys("x\x1b\r");
+    TEST_ASSERT_EQUAL(1, got.size());
+    TEST_ASSERT_EQUAL_STRING("x", got[0].c_str());
 }
 
 static void test_paste_normalizes_cr_and_tabs(void) {
@@ -109,7 +128,9 @@ int main(void) {
     RUN_TEST(test_eof_on_empty);
     RUN_TEST(test_placeholder_dim);
     RUN_TEST(test_mask);
-    RUN_TEST(test_alt_enter_inserts_newline);
+    RUN_TEST(test_ctrl_j_inserts_newline);
+    RUN_TEST(test_alt_enter_submits_follow_up);
+    RUN_TEST(test_alt_enter_without_follow_up_handler_submits);
     RUN_TEST(test_paste_normalizes_cr_and_tabs);
     RUN_TEST(test_large_paste_never_submits);
     return UNITY_END();

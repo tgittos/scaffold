@@ -12,6 +12,9 @@
 // Thread-local state for tracking Anthropic content blocks during streaming
 static _Thread_local char* current_block_type = NULL;
 static _Thread_local char* current_tool_id = NULL;
+/* The open thinking block in ctx->reasoning_blocks and where its text starts in ctx->thinking_content */
+static _Thread_local cJSON* current_thinking_block = NULL;
+static _Thread_local size_t current_thinking_start = 0;
 
 // Forward declarations
 static int anthropic_detect_provider(const char* api_url);
@@ -113,6 +116,7 @@ static void anthropic_cleanup_stream_state_internal(void) {
     current_block_type = NULL;
     free(current_tool_id);
     current_tool_id = NULL;
+    current_thinking_block = NULL;
 }
 
 /**
@@ -189,8 +193,20 @@ static int anthropic_parse_stream_event(const LLMProvider* provider,
                 free(current_block_type);
                 current_block_type = strdup(block_type->valuestring);
 
+                if (strcmp(block_type->valuestring, "thinking") == 0 ||
+                    strcmp(block_type->valuestring, "redacted_thinking") == 0) {
+                    if (ctx->reasoning_blocks == NULL) ctx->reasoning_blocks = cJSON_CreateArray();
+                    cJSON* copy = ctx->reasoning_blocks ? cJSON_Duplicate(content_block, 1) : NULL;
+                    if (copy != NULL) {
+                        cJSON_AddItemToArray(ctx->reasoning_blocks, copy);
+                        if (strcmp(block_type->valuestring, "thinking") == 0) {
+                            current_thinking_block = copy;
+                            current_thinking_start = ctx->thinking_len;
+                        }
+                    }
+                }
                 // Handle tool_use block start
-                if (strcmp(block_type->valuestring, "tool_use") == 0) {
+                else if (strcmp(block_type->valuestring, "tool_use") == 0) {
                     cJSON* id = cJSON_GetObjectItem(content_block, "id");
                     cJSON* name = cJSON_GetObjectItem(content_block, "name");
 
@@ -226,6 +242,13 @@ static int anthropic_parse_stream_event(const LLMProvider* provider,
                         streaming_emit_thinking(ctx, thinking->valuestring, strlen(thinking->valuestring));
                     }
                 }
+                else if (strcmp(delta_type_str, "signature_delta") == 0) {
+                    cJSON* signature = cJSON_GetObjectItem(delta, "signature");
+                    if (current_thinking_block != NULL && cJSON_IsString(signature)) {
+                        cJSON_DeleteItemFromObject(current_thinking_block, "signature");
+                        cJSON_AddStringToObject(current_thinking_block, "signature", signature->valuestring);
+                    }
+                }
                 else if (strcmp(delta_type_str, "input_json_delta") == 0) {
                     cJSON* partial_json = cJSON_GetObjectItem(delta, "partial_json");
                     if (partial_json != NULL && cJSON_IsString(partial_json) &&
@@ -241,6 +264,12 @@ static int anthropic_parse_stream_event(const LLMProvider* provider,
     // Handle content_block_stop - end of current block
     else if (strcmp(type_str, "content_block_stop") == 0) {
         // Block complete - clear block type but keep tool_id for potential future blocks
+        if (current_thinking_block != NULL) {
+            const char* text = ctx->thinking_content ? ctx->thinking_content + current_thinking_start : "";
+            cJSON_DeleteItemFromObject(current_thinking_block, "thinking");
+            cJSON_AddStringToObject(current_thinking_block, "thinking", text);
+            current_thinking_block = NULL;
+        }
         free(current_block_type);
         current_block_type = NULL;
     }

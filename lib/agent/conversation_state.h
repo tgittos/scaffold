@@ -14,12 +14,22 @@
  *
  * @param session  The agent session
  * @param content  Assistant text content (may be NULL)
+ * @param reasoning Reasoning that produced the tool calls (may be NULL); kept
+ *                  as reasoning_content on the OpenAI wire so the next round
+ *                  sees it.
+ * @param reasoning_blocks JSON array of the provider's own reasoning blocks
+ *                  (may be NULL), replayed unchanged: on the Anthropic wire
+ *                  as thinking and redacted_thinking blocks ahead of the
+ *                  tool_use blocks, on the OpenAI wire as reasoning_details
+ *                  in place of reasoning_content.
  * @param calls    Tool calls array (may be NULL when count == 0)
  * @param count    Number of tool calls
  * @return 0 on success, -1 on failure
  */
 int conversation_append_assistant(AgentSession* session,
                                   const char* content,
+                                  const char* reasoning,
+                                  const char* reasoning_blocks,
                                   const ToolCall* calls,
                                   int count);
 
@@ -45,18 +55,5 @@ int conversation_append_tool_results(AgentSession* session,
                                      int result_count,
                                      const ToolCall* source_calls,
                                      const int* call_indices);
-
-/**
- * Return a copy of the most recent non-blank user message's content, or
- * NULL when the conversation holds none.
- *
- * Used by the clear_history seed (execute_plan) so a reset conversation
- * keeps a user turn -- OpenAI-compatible local servers (splash/omlx,
- * llama.cpp) reject message lists without any user message.
- *
- * @param history  Conversation history (may be NULL)
- * @return malloc'd string, or NULL; caller frees
- */
-char* conversation_last_user_text(const ConversationHistory* history);
 
 #endif

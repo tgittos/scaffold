@@ -50,9 +50,15 @@ std::vector<Unit> units_of(const AppState& s) {
     return out;
 }
 
+Element user_line(const std::string& line, TextProps props = {}, const std::string& tag = "") {
+    std::vector<Element> spans = {Text({.color = "prompt"}, "> "), Text({}, line)};
+    if (!tag.empty()) spans.push_back(Text({}, "  · " + tag));
+    return Box({.width = Dim::pct(100), .background = "user_message_bg"}, {Text(props, std::move(spans))});
+}
+
 Element text_line(const TranscriptItem& it, const std::string& line) {
     switch (it.kind) {
-        case ItemKind::UserMessage: return Text({}, {Text({.color = "prompt"}, "> "), Text({}, line)});
+        case ItemKind::UserMessage: return user_line(line);
         case ItemKind::Error: return Text({.color = "error"}, line);
         case ItemKind::Notice:
             return Text({.color = it.level == Level::Error ? "error" : it.level == Level::Warn ? "warning" : "text"}, line);
@@ -74,7 +80,7 @@ int margin_between(const AppState& s, const Unit* prev, const Unit& u) {
 }
 
 Element with_margin(Element e, int rows) {
-    if (rows <= 0) return e;
+    if (!e || rows <= 0) return e;
     return Box({.direction = FlexDirection::Column, .margin_top = rows}, {std::move(e)});
 }
 
@@ -131,6 +137,8 @@ Element tool_row(const ToolRowProps& p, Hooks& h) {
 }
 
 Element activity_row(const AppState& s) {
+    /* A running tool's row carries its own spinner. */
+    if (s.busy && !s.tools.empty()) return nullptr;
     const std::string left = footer_left(s.status, s.busy);
     if (left.empty()) return nullptr;
     return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left);
@@ -170,7 +178,7 @@ Element render_item(const TranscriptItem& item) {
 
 std::string footer_left(const Status& s, bool busy) {
     const int session = s.prompt_tokens + s.completion_tokens;
-    if (busy) return "  ● Working...";
+    if (busy) return "● Working...";
     if (!s.agents.empty()) {
         const size_t n = s.agents.size();
         std::string line = "  " + std::to_string(n) + (n > 1 ? " agents: " : " agent: ");
@@ -239,8 +247,13 @@ Element App(const AppProps& p, Hooks& h) {
     }
     for (const ToolActivity& t : s.tools)
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
+    /* Pending input previews the user message it becomes: one gap above the block, none within it. */
+    const size_t pending_start = rows.size();
+    auto pending_margin = [&] { return rows.size() == pending_start && (last || rows.size() > transcript_rows) ? 1 : 0; };
+    for (const std::string& q : s.steering)
+        rows.push_back(with_margin(user_line(q, {.dim = true}, "steering"), pending_margin()));
     for (const std::string& q : s.queued)
-        rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
+        rows.push_back(with_margin(user_line(q, {.dim = true}, "queued"), pending_margin()));
     /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
     Element activity = activity_row(s);
     const bool above = last || rows.size() > transcript_rows;
@@ -248,7 +261,15 @@ Element App(const AppProps& p, Hooks& h) {
     rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
-        rows.push_back(with_margin(Text({.bold = true}, s.choice->title), input_margin));
+        /* The first line of the title is the heading; further lines are detail. */
+        const std::string& title = s.choice->title;
+        const size_t nl = title.find('\n');
+        rows.push_back(with_margin(Text({.bold = true}, title.substr(0, nl)), input_margin));
+        for (size_t at = nl; at != std::string::npos;) {
+            const size_t next = title.find('\n', at + 1);
+            rows.push_back(Text({.dim = true}, title.substr(at + 1, next == std::string::npos ? next : next - at - 1)));
+            at = next;
+        }
         rows.push_back(SelectList({.items = s.choice->items,
                                    .initial = s.choice->initial,
                                    .focus_id = "choice",
@@ -259,7 +280,11 @@ Element App(const AppProps& p, Hooks& h) {
                                   "choice"));
     } else {
         rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
-                           {TextInput({.prompt = "> ", .on_submit = p.on_submit, .on_eof = p.on_eof})}, "prompt"));
+                           {TextInput({.prompt = "> ",
+                                       .on_submit = p.on_submit,
+                                       .on_follow_up = p.on_follow_up,
+                                       .on_change = p.on_change,
+                                       .on_eof = p.on_eof})}, "prompt"));
     }
     rows.push_back(status_row(s));
     return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));

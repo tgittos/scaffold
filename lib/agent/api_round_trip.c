@@ -3,6 +3,7 @@
 #include "../util/log.h"
 #include "api_round_trip.h"
 #include "message_dispatcher.h"
+#include "../network/api_common.h"
 #include "../network/api_error.h"
 #include "../llm/llm_client.h"
 #include "../llm/llm_provider.h"
@@ -11,22 +12,42 @@
 #include "../tools/tool_format.h"
 #include "../ui/status_line.h"
 #include "../ui/tui/app/ui.h"
+#include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-int api_round_trip_execute(AgentSession* session, const char* user_message,
-                           int max_tokens, LLMRoundTripResult* result) {
-    if (session == NULL || result == NULL) {
-        return -1;
+/* finish_reason (OpenAI-compatible) or stop_reason (Anthropic); caller frees. */
+static char* response_stop_reason(const char* body) {
+    cJSON* root = cJSON_Parse(body);
+    if (root == NULL) return NULL;
+    const cJSON* reason = cJSON_GetObjectItem(root, "stop_reason");
+    if (!cJSON_IsString(reason)) {
+        const cJSON* choice = cJSON_GetArrayItem(cJSON_GetObjectItem(root, "choices"), 0);
+        reason = cJSON_GetObjectItem(choice, "finish_reason");
     }
+    char* out = cJSON_IsString(reason) ? strdup(reason->valuestring) : NULL;
+    cJSON_Delete(root);
+    return out;
+}
 
+static int round_trip_once(AgentSession* session, const char* user_message,
+                           int max_tokens, const char* status_line,
+                           LLMRoundTripResult* result,
+                           int* overflowed) {
+    *overflowed = 0;
     memset(result, 0, sizeof(*result));
 
     char* post_data = message_dispatcher_build_payload(session, user_message, max_tokens);
 
     if (post_data == NULL) {
         return -1;
+    }
+
+    char* with_status = api_common_append_status(post_data, status_line);
+    if (with_status != NULL) {
+        free(post_data);
+        post_data = with_status;
     }
 
     status_line_set_busy("Requesting...");
@@ -66,6 +87,8 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
         APIError err;
         get_last_api_error(&err);
         ui_printf(UI_ERR, "%s\n", api_error_user_message(&err));
+        *overflowed = api_is_context_overflow(
+            response.data != NULL ? response.data : err.provider_body, NULL, 0);
 
         if (err.attempts_made > 1) {
             ui_printf(UI_ERR, "   (Retried %d times)\n", err.attempts_made);
@@ -99,6 +122,7 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
 
     if (parse_result != 0) {
         status_line_set_idle();
+        *overflowed = api_is_context_overflow(response.data, NULL, 0);
 
         if (strstr(response.data, "didn't provide an API key") != NULL ||
             strstr(response.data, "Incorrect API key") != NULL ||
@@ -139,9 +163,33 @@ int api_round_trip_execute(AgentSession* session, const char* user_message,
         }
     }
 
+    const char* text = result->parsed.response_content;
+    char* stop_reason = response_stop_reason(response.data);
+    *overflowed = api_is_context_overflow(
+        NULL, stop_reason, (text != NULL && *text != '\0') || result->tool_call_count > 0);
+    free(stop_reason);
+
     cleanup_response(&response);
     free(post_data);
     return 0;
+}
+
+int api_round_trip_execute(AgentSession* session, const char* user_message,
+                           int max_tokens, const char* status_line,
+                           LLMRoundTripResult* result) {
+    if (session == NULL || result == NULL) {
+        return -1;
+    }
+
+    int overflowed = 0;
+    int rc = round_trip_once(session, user_message, max_tokens, status_line, result, &overflowed);
+    if (!overflowed || !session_compact_for_overflow(session)) {
+        return rc;
+    }
+    api_round_trip_cleanup(result);
+    return round_trip_once(session, user_message,
+                           session_response_token_budget(session, user_message),
+                           status_line, result, &overflowed);
 }
 
 void api_round_trip_cleanup(LLMRoundTripResult* result) {

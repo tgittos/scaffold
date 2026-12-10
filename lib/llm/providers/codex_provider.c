@@ -9,6 +9,7 @@
 #include "../../tools/tools_system.h"
 #include "../../ui/output_formatter.h"
 #include "../../ui/tui/app/ui.h"
+#include "../../util/config.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +154,16 @@ static char *codex_build_request_json(const LLMProvider *provider,
 
     /* Codex subscription API does not support max_output_tokens */
     (void)max_tokens;
+
+    /* effort is unset (NULL) unless config validated it; nothing is sent then. */
+    agent_config_t *cfg = config_get();
+    if (cfg != NULL && cfg->effort != NULL) {
+        cJSON *reasoning = cJSON_CreateObject();
+        if (reasoning != NULL) {
+            cJSON_AddStringToObject(reasoning, "effort", cfg->effort);
+            cJSON_AddItemToObject(root, "reasoning", reasoning);
+        }
+    }
 
     /* Add tools in Responses API flat format:
        {type, name, description, parameters} not {type, function: {name, ...}} */
@@ -394,7 +405,15 @@ static int codex_parse_stream_event(const LLMProvider *provider,
     } else if (strcmp(event_type, "response.failed") == 0 ||
                strcmp(event_type, "response.incomplete") == 0) {
         cJSON *response = cJSON_GetObjectItem(root, "response");
-        if (response) {
+        cJSON *failure = cJSON_GetObjectItem(response, "error");
+        cJSON *failure_code = cJSON_GetObjectItem(failure, "code");
+        cJSON *failure_msg = cJSON_GetObjectItem(failure, "message");
+        if (cJSON_IsString(failure_code) && cJSON_IsString(failure_msg)) {
+            char detail[512];
+            snprintf(detail, sizeof(detail), "%s: %s",
+                     failure_code->valuestring, failure_msg->valuestring);
+            streaming_emit_error(ctx, detail);
+        } else if (response) {
             cJSON *status_detail = cJSON_GetObjectItem(response, "status_details");
             if (!status_detail)
                 status_detail = cJSON_GetObjectItem(response, "incomplete_details");

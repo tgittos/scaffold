@@ -249,3 +249,155 @@ int oauth_callback_server_wait(int port, int timeout_s, OAuthCallbackResult *res
     close(client_fd);
     return 0;
 }
+
+/* ---- Listener API ---- */
+
+#include <poll.h>
+#include <fcntl.h>
+
+#define LISTENER_REQUEST_BUF 8192
+
+struct OAuthCallbackListener {
+    int listen_fd;
+    int client_fd;
+};
+
+OAuthCallbackListener *oauth_callback_listen(int port, int *bound_port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NULL;
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = inet_addr("127.0.0.1"),
+        .sin_port = htons((uint16_t)port),
+    };
+    socklen_t len = sizeof(addr);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(fd, 4) < 0 ||
+        getsockname(fd, (struct sockaddr *)&addr, &len) < 0) {
+        close(fd);
+        return NULL;
+    }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) {
+        close(fd);
+        return NULL;
+    }
+    OAuthCallbackListener *l = calloc(1, sizeof(*l));
+    if (!l) {
+        close(fd);
+        return NULL;
+    }
+    l->listen_fd = fd;
+    l->client_fd = -1;
+    if (bound_port) *bound_port = ntohs(addr.sin_port);
+    return l;
+}
+
+static void write_all(int fd, const char *s) {
+    size_t left = strlen(s);
+    while (left > 0) {
+        ssize_t n = write(fd, s, left);
+        if (n <= 0) return;
+        s += n;
+        left -= (size_t)n;
+    }
+}
+
+static void reply_plain(int fd, const char *status) {
+    char head[160];
+    snprintf(head, sizeof(head), "HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status);
+    write_all(fd, head);
+}
+
+/* Reads one request; returns its request-line target in `target` or -1. */
+static int read_target(int fd, char *target, size_t target_len) {
+    char buf[LISTENER_REQUEST_BUF];
+    size_t used = 0;
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    while (used < sizeof(buf) - 1 && !memchr(buf, '\n', used)) {
+        if (poll(&p, 1, 2000) <= 0) return -1;
+        ssize_t n = read(fd, buf + used, sizeof(buf) - 1 - used);
+        if (n <= 0) return -1;
+        used += (size_t)n;
+    }
+    buf[used] = '\0';
+    char method[8] = "";
+    size_t i = 0, t = 0;
+    while (i < used && buf[i] != ' ' && i < sizeof(method) - 1) { method[i] = buf[i]; i++; }
+    method[i] = '\0';
+    if (strcmp(method, "GET") != 0 || buf[i] != ' ') return -1;
+    i++;
+    while (i < used && buf[i] != ' ' && buf[i] != '\r' && buf[i] != '\n' && t < target_len - 1) {
+        target[t++] = buf[i++];
+    }
+    target[t] = '\0';
+    return 0;
+}
+
+int oauth_callback_next(OAuthCallbackListener *l, int timeout_ms, const int *cancel,
+                        OAuthCallbackResult *result) {
+    if (!l || !result) return -1;
+    memset(result, 0, sizeof(*result));
+    if (l->client_fd >= 0) {
+        close(l->client_fd);
+        l->client_fd = -1;
+    }
+    int waited = 0;
+    for (;;) {
+        if (cancel && __atomic_load_n(cancel, __ATOMIC_ACQUIRE)) return -1;
+        if (timeout_ms >= 0 && waited >= timeout_ms) return 0;
+        struct pollfd p = { .fd = l->listen_fd, .events = POLLIN };
+        int rc = poll(&p, 1, 100);
+        waited += 100;
+        if (rc < 0 && errno != EINTR) return -1;
+        if (rc <= 0) continue;
+
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof(peer);
+        int fd = accept(l->listen_fd, (struct sockaddr *)&peer, &plen);
+        if (fd < 0) continue; /* EAGAIN/ECONNABORTED: back to poll */
+        char target[LISTENER_REQUEST_BUF];
+        if (peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || read_target(fd, target, sizeof(target)) != 0) {
+            reply_plain(fd, "400 Bad Request");
+            close(fd);
+            continue;
+        }
+        if (strncmp(target, "/callback", 9) != 0 || (target[9] != '\0' && target[9] != '?')) {
+            reply_plain(fd, "404 Not Found");
+            close(fd);
+            continue;
+        }
+        extract_query_param(target, "code", result->code, sizeof(result->code));
+        extract_query_param(target, "state", result->state, sizeof(result->state));
+        extract_query_param(target, "error", result->error, sizeof(result->error));
+        extract_query_param(target, "error_description", result->error_description,
+                            sizeof(result->error_description));
+        extract_query_param(target, "iss", result->iss, sizeof(result->iss));
+        result->success = result->code[0] && !result->error[0];
+        l->client_fd = fd;
+        return 1;
+    }
+}
+
+void oauth_callback_respond(OAuthCallbackListener *l, int http_status, const char *html) {
+    if (!l || l->client_fd < 0 || !html) return;
+    char head[320];
+    snprintf(head, sizeof(head),
+             "HTTP/1.1 %d %s\r\nContent-Type: text/html; charset=utf-8\r\n"
+             "Content-Length: %zu\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"
+             "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
+             "script-src 'unsafe-inline'\r\nConnection: close\r\n\r\n",
+             http_status, http_status == 200 ? "OK" : "Bad Request", strlen(html));
+    write_all(l->client_fd, head);
+    write_all(l->client_fd, html);
+    close(l->client_fd);
+    l->client_fd = -1;
+}
+
+void oauth_callback_close(OAuthCallbackListener *l) {
+    if (!l) return;
+    if (l->client_fd >= 0) close(l->client_fd);
+    close(l->listen_fd);
+    free(l);
+}

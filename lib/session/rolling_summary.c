@@ -20,15 +20,141 @@ void rolling_summary_init(RollingSummary* summary) {
     summary->summary_text = NULL;
     summary->estimated_tokens = 0;
     summary->messages_summarized = 0;
+    summary->files_read = NULL;
+    summary->files_modified = NULL;
 }
 
 void rolling_summary_cleanup(RollingSummary* summary) {
     if (summary == NULL) return;
 
     free(summary->summary_text);
-    summary->summary_text = NULL;
-    summary->estimated_tokens = 0;
-    summary->messages_summarized = 0;
+    free(summary->files_read);
+    free(summary->files_modified);
+    rolling_summary_init(summary);
+}
+
+static int list_contains(const char* list, const char* path, size_t path_len) {
+    for (const char* p = list; p != NULL && *p != '\0'; ) {
+        const char* end = strchr(p, '\n');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len == path_len && strncmp(p, path, path_len) == 0) return 1;
+        p = end ? end + 1 : NULL;
+    }
+    return 0;
+}
+
+static void list_add(char** list, const char* path, size_t path_len) {
+    if (path == NULL || path_len == 0 || memchr(path, '\n', path_len) != NULL ||
+        list_contains(*list, path, path_len)) {
+        return;
+    }
+    size_t old_len = *list ? strlen(*list) : 0;
+    char* grown = realloc(*list, old_len + path_len + 2);
+    if (grown == NULL) return;
+    if (old_len > 0) grown[old_len++] = '\n';
+    memcpy(grown + old_len, path, path_len);
+    grown[old_len + path_len] = '\0';
+    *list = grown;
+}
+
+static void list_add_patch_paths(char** list, const char* patch) {
+    static const char* const markers[] = {
+        "*** Update File: ", "*** Add File: ", "*** Delete File: ",
+    };
+    for (const char* line = patch; line != NULL && *line != '\0'; ) {
+        const char* end = strchr(line, '\n');
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        for (size_t m = 0; m < sizeof(markers) / sizeof(*markers); m++) {
+            size_t marker_len = strlen(markers[m]);
+            if (len > marker_len && strncmp(line, markers[m], marker_len) == 0) {
+                list_add(list, line + marker_len, len - marker_len);
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+}
+
+static const char* string_field(const cJSON* object, const char* key) {
+    const cJSON* item = cJSON_GetObjectItem(object, key);
+    return cJSON_IsString(item) ? item->valuestring : NULL;
+}
+
+static void track_tool_call(RollingSummary* summary, const cJSON* call) {
+    const cJSON* function = cJSON_GetObjectItem(call, "function");
+    const char* name = string_field(function, "name");
+    const char* arguments = string_field(function, "arguments");
+    if (name == NULL || arguments == NULL) return;
+
+    cJSON* args = cJSON_Parse(arguments);
+    const char* path = string_field(args, "path");
+    if (strcmp(name, "read_file") == 0 || strcmp(name, "search_files") == 0) {
+        if (path) list_add(&summary->files_read, path, strlen(path));
+    } else if (strcmp(name, "write_file") == 0) {
+        if (path) list_add(&summary->files_modified, path, strlen(path));
+    } else if (strcmp(name, "apply_patch") == 0) {
+        list_add_patch_paths(&summary->files_modified, string_field(args, "patch"));
+    }
+    cJSON_Delete(args);
+}
+
+void rolling_summary_track_files(RollingSummary* summary,
+                                 const ConversationMessage* messages,
+                                 int message_count) {
+    if (summary == NULL || messages == NULL) return;
+
+    for (int i = 0; i < message_count; i++) {
+        const ConversationMessage* msg = &messages[i];
+        if (msg->role == NULL || strcmp(msg->role, "assistant") != 0 || msg->content == NULL) {
+            continue;
+        }
+        cJSON* root = cJSON_Parse(msg->content);
+        const cJSON* calls = cJSON_GetObjectItem(root, "tool_calls");
+        if (cJSON_IsArray(calls)) {
+            const cJSON* call = NULL;
+            cJSON_ArrayForEach(call, calls) {
+                track_tool_call(summary, call);
+            }
+        }
+        cJSON_Delete(root);
+    }
+}
+
+static size_t append_list_line(char* out, const char* label, const char* list) {
+    if (list == NULL || *list == '\0') return 0;
+    size_t n = 0;
+    n += (size_t)sprintf(out + n, "%s: ", label);
+    for (const char* p = list; *p != '\0'; p++) {
+        if (*p == '\n') {
+            out[n++] = ',';
+            out[n++] = ' ';
+        } else {
+            out[n++] = *p;
+        }
+    }
+    out[n++] = '\n';
+    out[n] = '\0';
+    return n;
+}
+
+char* rolling_summary_render(const RollingSummary* summary) {
+    if (summary == NULL) return NULL;
+
+    const char* text = summary->summary_text;
+    int has_text = text != NULL && *text != '\0';
+    size_t read_len = summary->files_read ? strlen(summary->files_read) : 0;
+    size_t modified_len = summary->files_modified ? strlen(summary->files_modified) : 0;
+    if (!has_text && read_len == 0 && modified_len == 0) return NULL;
+
+    /* Each separator grows from 1 to 2 bytes; labels and newlines fit in 64. */
+    char* out = malloc((has_text ? strlen(text) : 0) + 2 * (read_len + modified_len) + 64);
+    if (out == NULL) return NULL;
+
+    size_t n = 0;
+    out[0] = '\0';
+    if (has_text) n += (size_t)sprintf(out, "%s\n", text);
+    n += append_list_line(out + n, "Files read", summary->files_read);
+    append_list_line(out + n, "Files modified", summary->files_modified);
+    return out;
 }
 
 static char* format_messages_for_summary(const ConversationMessage* messages, int message_count) {

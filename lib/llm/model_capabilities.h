@@ -31,9 +31,12 @@ void cleanup_model_registry(ModelRegistry* registry);
 int register_all_models(ModelRegistry* registry);
 
 char* gpt_format_assistant_tool_message(const char* response_content,
+                                        const char* reasoning,
+                                        const char* reasoning_blocks,
                                         const ToolCall* tool_calls,
                                         int tool_call_count);
 char* claude_format_assistant_tool_message(const char* response_content,
+                                           const char* reasoning_blocks,
                                            const ToolCall* tool_calls,
                                            int tool_call_count);
 

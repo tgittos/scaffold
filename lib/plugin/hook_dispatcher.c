@@ -451,3 +451,27 @@ HookAction hook_dispatch_post_tool_execute(PluginManager *mgr,
     };
     return hook_dispatch_generic(mgr, &spec, &ctx);
 }
+
+/* --- turn_end --- */
+
+static cJSON *turn_end_build(void *raw) {
+    const char *status = raw;
+    cJSON *params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "status", status);
+    return params;
+}
+
+HookAction hook_dispatch_turn_end(PluginManager *mgr,
+                                   const struct AgentSession *session,
+                                   const char *status) {
+    (void)session;
+    if (!mgr || !status) return HOOK_CONTINUE;
+
+    HookDispatchSpec spec = {
+        .hook_name = "turn_end",
+        .build_params = turn_end_build,
+        .apply_result = NULL,
+        .ignore_stop_skip = 1
+    };
+    return hook_dispatch_generic(mgr, &spec, (void *)status);
+}

@@ -176,6 +176,22 @@ Switched to debug mode
 | `debug` | Reproduces problems first, forms and tests hypotheses, checks error messages, fixes root causes |
 | `review` | Checks for memory leaks, null derefs, buffer overflows, error handling gaps, thread safety, logic errors |
 
+### `/mcp` -- MCP servers
+
+Opens a panel in place of the prompt listing each configured MCP server with its status (connecting, connected with tool count, needs sign-in, failed, skipped), the reason when there is one and the config file it came from. Up/Down and Enter pick a server, which offers Sign in (browser OAuth flow), Sign out (delete stored tokens and disconnect) and Reconnect; Esc closes. While a sign-in is pending the panel shows the authorization URL and a Cancel entry. See [MCP Servers](mcp.md#signing-in).
+
+Where the terminal UI is not available, `/mcp` prints the plain listing below, including the path of each stdio server's stderr log.
+
+```
+> /mcp
+MCP servers
+  docs  connected (4 tools)
+    Source: /home/me/.local/scaffold/config.json
+    Log: /home/me/.local/scaffold/logs/mcp-docs.log
+  files  failed
+    Reason: server closed the connection
+```
+
 ### `/plugins` -- Plugin status
 
 View loaded plugins and their status.
@@ -204,8 +220,13 @@ The image is base64-encoded and sent to the LLM alongside your message. This req
 | Action | Key/Command |
 |--------|-------------|
 | Exit | `quit`, `exit`, or `Ctrl+D` |
+| Steer the running turn | `Enter` |
+| Queue a follow-up for after the turn | `Alt+Enter` |
+| New line in the prompt | `Ctrl+J` or `Shift+Enter` |
 | Cancel current operation | `Ctrl+C` |
 | Debug HTTP traffic | Launch with `--debug` flag |
+
+While a turn runs, a line sent with Enter steers it: it is shown above the prompt as a dimmed user message tagged `· steering` and enters the conversation as a user message before the model's next request, once the current tool calls finish. If the turn ends first, it runs as the next turn. A line sent with Alt+Enter is shown the same way, tagged `· queued`, and runs after the turn. Ctrl+C puts lines not yet sent back into the prompt. Shift+Enter needs a terminal that reports it (kitty keyboard protocol); Ctrl+J works everywhere.
 
 ## Status line
 

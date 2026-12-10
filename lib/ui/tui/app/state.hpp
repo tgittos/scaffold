@@ -59,7 +59,8 @@ struct AppState {
     MarkdownStream thinking;
     std::optional<TurnKind> turn;
     std::vector<ToolActivity> tools;
-    std::vector<std::string> queued;
+    std::vector<std::string> queued;    // follow-ups: run after the turn
+    std::vector<std::string> steering;  // enter the running turn before its next request
     Status status;
     std::optional<std::string> open_view;
     std::optional<Choice> choice;
@@ -87,7 +88,8 @@ struct StatusPatch {
     bool invalidate_context = false;
 };
 struct Print { bool is_err = false; std::string text; };  // one or more complete lines
-struct Queued { std::vector<std::string> pending; };
+struct Queued { std::vector<std::string> pending; bool steering = false; };
+struct Steered { std::string text; };  // a user message that entered the running turn
 struct OpenView { std::string name; std::string args; };
 struct Table { TableProps table; };
 struct OpenChoice { Choice choice; };
@@ -95,7 +97,7 @@ struct CloseChoice {};
 }  // namespace ev
 
 using Event = std::variant<ev::TurnStart, ev::TextDelta, ev::ThinkingDelta, ev::RoundEnd, ev::ToolStart, ev::ToolProgress,
-                           ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::OpenView, ev::Table, ev::OpenChoice, ev::CloseChoice>;
+                           ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::Steered, ev::OpenView, ev::Table, ev::OpenChoice, ev::CloseChoice>;
 
 void reduce(AppState& s, Event e, int64_t now_ms);
 

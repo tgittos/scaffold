@@ -198,6 +198,50 @@ void test_api_error_null_handling(void) {
     TEST_ASSERT_NOT_NULL(msg);
 }
 
+/* Captured from oMLX 0.8.6rc1 (HTTP 400, streaming and buffered alike). */
+static const char OMLX_OVERFLOW[] =
+    "{\"error\":{\"message\":\"Prompt is too long: 300052 tokens > 262144 maximum context length\","
+    "\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"context_length_exceeded\"}}";
+
+void test_context_overflow_error_bodies(void) {
+    TEST_ASSERT_TRUE(api_is_context_overflow(OMLX_OVERFLOW, NULL, 0));
+    /* OpenAI Chat Completions */
+    TEST_ASSERT_TRUE(api_is_context_overflow(
+        "{\"error\":{\"message\":\"This model's maximum context length is 128000 tokens. "
+        "However, your messages resulted in 130000 tokens.\",\"type\":\"invalid_request_error\","
+        "\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}", NULL, 0));
+    /* OpenAI in-band stream error carries only the message */
+    TEST_ASSERT_TRUE(api_is_context_overflow(
+        "This model's maximum context length is 128000 tokens.", NULL, 0));
+    /* Anthropic */
+    TEST_ASSERT_TRUE(api_is_context_overflow(
+        "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+        "\"message\":\"prompt is too long: 210000 tokens > 200000 maximum\"}}", NULL, 0));
+    /* llama.cpp server */
+    TEST_ASSERT_TRUE(api_is_context_overflow(
+        "{\"error\":{\"code\":400,\"message\":\"\","
+        "\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":9000,\"n_ctx\":8192}}", NULL, 0));
+    /* Codex response.failed, as reported by the codex stream parser */
+    TEST_ASSERT_TRUE(api_is_context_overflow(
+        "context_length_exceeded: Your input exceeds the context window of this model.", NULL, 0));
+}
+
+void test_context_overflow_ignores_other_errors(void) {
+    TEST_ASSERT_FALSE(api_is_context_overflow(NULL, NULL, 0));
+    TEST_ASSERT_FALSE(api_is_context_overflow(
+        "{\"error\":{\"message\":\"Incorrect API key provided\",\"code\":\"invalid_api_key\"}}", NULL, 0));
+    TEST_ASSERT_FALSE(api_is_context_overflow("messages must include a user message", "stop", 0));
+}
+
+void test_context_overflow_length_stop_without_output(void) {
+    TEST_ASSERT_TRUE(api_is_context_overflow(NULL, "length", 0));
+    TEST_ASSERT_TRUE(api_is_context_overflow(NULL, "max_tokens", 0));
+    TEST_ASSERT_TRUE(api_is_context_overflow(NULL, "model_context_window_exceeded", 0));
+    TEST_ASSERT_FALSE(api_is_context_overflow(NULL, "length", 1));
+    TEST_ASSERT_FALSE(api_is_context_overflow(NULL, "stop", 0));
+    TEST_ASSERT_FALSE(api_is_context_overflow(NULL, "end_turn", 0));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -210,6 +254,9 @@ int main(void) {
     RUN_TEST(test_api_error_last_error);
     RUN_TEST(test_retry_config_defaults);
     RUN_TEST(test_api_error_null_handling);
+    RUN_TEST(test_context_overflow_error_bodies);
+    RUN_TEST(test_context_overflow_ignores_other_errors);
+    RUN_TEST(test_context_overflow_length_stop_without_output);
 
     return UNITY_END();
 }

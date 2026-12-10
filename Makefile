@@ -35,9 +35,10 @@ COMPILE_DEPS += $(VERSION_HEADER)
 
 GENERATED_DATA := $(BUILDDIR)/generated/prompt_data.h \
                   $(BUILDDIR)/generated/defaults.h \
-                  $(BUILDDIR)/generated/mode_prompts.h
+                  $(BUILDDIR)/generated/mode_prompts.h \
+                  $(BUILDDIR)/generated/oauth_callback_page.h
 
-$(GENERATED_DATA) &: data/prompts/scaffold_system.txt data/defaults.json scripts/gen_data.sh \
+$(GENERATED_DATA) &: data/prompts/scaffold_system.txt data/defaults.json data/oauth/callback.html scripts/gen_data.sh \
                      $(wildcard data/prompts/modes/*.txt)
 	@scripts/gen_data.sh "$(BUILDDIR)/generated"
 
@@ -71,6 +72,8 @@ embed-python: $(BUILDDIR)/.scaffold-linked
 
 python: $(PYTHON_LIB)
 
+dependencies: $(ALL_LIBS) $(HNSWLIB_DIR)/hnswlib/hnswlib.h
+
 # =============================================================================
 # COMPILATION RULES
 # =============================================================================
@@ -99,6 +102,7 @@ $(TESTDIR)/unity/%.o: $(TESTDIR)/unity/%.c
 clean:
 	rm -rf $(OUTDIR)
 	@$(MAKE) -C plugins/session-transcript clean 2>/dev/null || true
+	@$(MAKE) -C plugins/herdr-state clean 2>/dev/null || true
 	rm -f $(OBJECTS) $(ALL_TEST_TARGETS)
 	rm -f src/*.o src/*/*.o src/*/*/*.o test/*.o test/*/*.o test/unity/*.o
 	rm -f src/*.o.d src/*/*.o.d src/*/*/*.o.d test/*.o.d test/*/*.o.d test/unity/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d
@@ -107,12 +111,12 @@ clean:
 	rm -f test/*.aarch64.elf test/*/*.aarch64.elf test/*.com.dbg test/*/*.com.dbg test/*.dbg test/*/*.dbg
 	rm -f test/*.log test/*.trs test/test-suite.log
 	rm -f $(BUILDDIR)/.scaffold-linked
-	find build -type f ! -name 'libpython*.a' ! -path 'build/python-include/*' -delete 2>/dev/null || true
+	find build -type f ! -name 'libpython*.a' ! -path 'build/python-include/*' ! -path '$(PYTHON_DIR)/cpython-build/*' -delete 2>/dev/null || true
 
 clean-python:
 	rm -f $(PYTHON_LIB)
 	rm -rf $(PYTHON_INCLUDE)
-	$(MAKE) -C python clean
+	$(MAKE) -C python PYTHON_DIR="$(abspath $(PYTHON_DIR))" clean
 
 distclean: clean
 	rm -rf $(DEPDIR)
@@ -143,10 +147,11 @@ $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
 # =============================================================================
 
 plugins: $(CJSON_LIB)
-	@$(MAKE) -C plugins/session-transcript
+	@$(MAKE) -C plugins/session-transcript CJSON_DIR="$(abspath $(CJSON_DIR))"
+	@$(MAKE) -C plugins/herdr-state CJSON_DIR="$(abspath $(CJSON_DIR))"
 
 # =============================================================================
 # PHONY
 # =============================================================================
 
-.PHONY: all test check check-no-stdio check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins
+.PHONY: dependencies all test check check-no-stdio check-valgrind clean clean-python distclean python embed-python update-cacert scaffold plugins

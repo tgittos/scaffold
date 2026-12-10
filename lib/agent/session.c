@@ -9,6 +9,7 @@
 #include "message_processor.h"
 #include "context_enhancement.h"
 #include "tool_executor.h"
+#include "tool_batch_executor.h"
 #include "streaming_handler.h"
 #include "recap.h"
 #include "../tools/todo_tool.h"
@@ -29,14 +30,113 @@
 #include "../llm/llm_client.h"
 #include "async_executor.h"
 #include "../util/config.h"
+#include "../mcp/mcp_config_discovery.h"
 #include "../plugin/plugin_manager.h"
 #include "../plugin/hook_dispatcher.h"
 #include "../ui/status_line.h"
+#include "../ui/json_output.h"
 #include "../ui/tui/app/ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+/* The text comes from an untrusted project file: control characters (terminal
+ * escapes, newlines that fake extra lines) are shown as '?'. */
+static void print_clean(const char* text) {
+    char clean[1024];
+    size_t n = 0;
+    for (const char* p = text ? text : ""; *p && n + 1 < sizeof(clean); p++) {
+        unsigned char c = (unsigned char)*p;
+        clean[n++] = (c < 0x20 || c == 0x7f) ? '?' : (char)c;
+    }
+    clean[n] = '\0';
+    ui_printf(UI_ERR, "%s", clean);
+}
+
+static void print_key_names(const char* label, const KeyValueArray* items) {
+    if (items->count == 0) {
+        return;
+    }
+    ui_printf(UI_ERR, "    %s:", label);
+    for (size_t i = 0; i < items->count; i++) {
+        ui_printf(UI_ERR, " ");
+        print_clean(items->data[i].key);
+    }
+    ui_printf(UI_ERR, "\n");
+}
+
+/* Asks on the terminal before session_init() has started the UI. Anything but "y" refuses. */
+static int mcp_trust_prompt(const char* project_root, const MCPServerConfigArray* servers, void* ctx) {
+    (void)ctx;
+    ui_printf(UI_ERR, "\nThe project at ");
+    print_clean(project_root);
+    ui_printf(UI_ERR, " configures MCP servers:\n");
+    for (size_t i = 0; i < servers->count; i++) {
+        const MCPServerConfig* s = &servers->data[i];
+        ui_printf(UI_ERR, "  ");
+        print_clean(s->name);
+        ui_printf(UI_ERR, ": ");
+        print_clean(s->command ? s->command : s->url);
+        for (size_t a = 0; a < s->args.count; a++) {
+            ui_printf(UI_ERR, " ");
+            print_clean(s->args.data[a]);
+        }
+        ui_printf(UI_ERR, "\n");
+        print_key_names("env vars", &s->env_vars);
+        print_key_names("headers", &s->headers);
+    }
+    ui_printf(UI_ERR, "Starting them can run these commands and contact these URLs. Trust this project's MCP servers? [y/N] ");
+    ui_print_flush(UI_ERR);
+
+    char answer[16] = "";
+    if (fgets(answer, sizeof(answer), stdin) == NULL) {
+        return 0;
+    }
+    return answer[0] == 'y' || answer[0] == 'Y';
+}
+
+/* One summary line once every server has settled; per-server reasons are in the log. */
+static void mcp_emit_summary(MCPClient* client, int hint, int json) {
+    char line[256];
+    MCPStatusCounts counts = mcp_client_counts(client);
+    if (!mcp_format_summary(&counts, hint, line, sizeof(line))) {
+        return;
+    }
+    if (json) {
+        json_output_system("mcp", line);
+    } else if (hint) {
+        ui_notice(UI_INFO, "%s", line);
+    } else {
+        ui_printf(UI_ERR, "%s\n", line);
+    }
+}
+
+static void mcp_settled(MCPClient* client, void* ctx) {
+    (void)ctx;
+    /* Once teardown has begun the UI may be gone. */
+    if (__atomic_load_n(&client->cancel, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    mcp_emit_summary(client, 1, 0);
+}
+
+void session_mcp_stop_background(AgentSession* session) {
+    if (session != NULL && session->mcp_client.initialized) {
+        mcp_client_disconnect_servers(&session->mcp_client);
+    }
+}
+
+int session_mcp_start_background(AgentSession* session) {
+    if (session == NULL || !session->mcp_background) return 0;
+    return mcp_client_start_connect(&session->mcp_client, mcp_settled, session);
+}
+
+void session_sync_mcp_tools(AgentSession* session) {
+    if (session != NULL && session->mcp_client.initialized) {
+        mcp_client_register_tools(&session->mcp_client, &session->tools);
+    }
+}
 
 int session_init(AgentSession* session) {
     if (session == NULL) return -1;
@@ -44,12 +144,14 @@ int session_init(AgentSession* session) {
     session->model_registry = NULL;
     session->current_mode = PROMPT_MODE_DEFAULT;
     session->first_turn_context_injected = 0;
+    session->started_at = time(NULL);
 
     if (uuid_generate_v4(session->session_id) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to generate session ID, using fallback\n");
         snprintf(session->session_id, sizeof(session->session_id), "fallback-%ld", (long)time(NULL));
     }
     conversation_tracker_set_session_id(session->session_id);
+    tool_result_spill_sweep_stale();
 
     session->polling_config.auto_poll_enabled = 1;
     session->polling_config.poll_interval_ms = MESSAGE_POLLER_DEFAULT_INTERVAL_MS;
@@ -98,15 +200,16 @@ int session_init(AgentSession* session) {
     if (mcp_client_init(&session->mcp_client) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to initialize MCP client\n");
     } else {
-        char config_path[512];
-        if (mcp_find_config_path(config_path, sizeof(config_path)) == 0) {
-            if (mcp_client_load_config(&session->mcp_client, config_path) == 0) {
-                if (mcp_client_connect_servers(&session->mcp_client) == 0) {
-                    if (mcp_client_register_tools(&session->mcp_client, &session->tools) != 0) {
-                        ui_printf(UI_ERR, "Warning: Failed to register MCP tools\n");
-                    }
-                }
-            }
+        session->mcp_client.sign_in_available = session->mcp_background;
+        MCPDiscoveryOptions discovery = {0};
+        if (session->mcp_trust_prompt_enabled) {
+            discovery.trust_prompt = mcp_trust_prompt;
+        }
+        if (mcp_client_discover_config(&session->mcp_client, &discovery) == 0 &&
+            !session->mcp_background &&
+            mcp_client_connect_servers(&session->mcp_client) == 0) {
+            session_sync_mcp_tools(session);
+            mcp_emit_summary(&session->mcp_client, 0, session->mcp_json_summary);
         }
     }
 
@@ -131,6 +234,7 @@ int session_init(AgentSession* session) {
 
     /* Plugins are optional; failures are non-fatal */
     plugin_manager_init(&session->plugin_manager);
+    plugin_manager_set_context(&session->plugin_manager, session->mode_name, session->session_id);
     plugin_manager_discover(&session->plugin_manager);
     plugin_manager_start_all(&session->plugin_manager, &session->tools);
 
@@ -180,6 +284,7 @@ void session_cleanup(AgentSession* session) {
     todo_list_destroy(&session->todo_list);
     cleanup_tool_registry(&session->tools);
     session_data_cleanup(&session->session_data);
+    tool_result_spill_cleanup();
     config_cleanup();
 }
 
@@ -280,6 +385,27 @@ int session_response_token_budget(AgentSession* session, const char* user_messag
     return usage.available_response_tokens;
 }
 
+int session_compact_for_overflow(AgentSession* session) {
+    if (session == NULL) return 0;
+
+    CompactionConfig config;
+    compaction_config_init(&config);
+    int target = (int)(session->session_data.config.context_window * COMPACTION_TARGET_THRESHOLD);
+
+    CompactionResult result;
+    if (compact_conversation(&session->session_data, &config, target, &result) != COMPACT_SUCCESS_TRIMMED) {
+        LOG_WARN("Context overflow: compaction trimmed nothing, not retrying");
+        return 0;
+    }
+    status_line_invalidate_context();
+    LOG_WARN("Context overflow: trimmed %d messages, retrying once", result.messages_trimmed);
+    if (!session->session_data.config.json_output_mode) {
+        ui_notice(UI_WARN, "Context window exceeded; compacted %d messages and retrying",
+                  result.messages_trimmed);
+    }
+    return 1;
+}
+
 /* All payload construction routes through message_dispatcher_build_payload()
  * to guarantee the pre_llm_send plugin hook fires exactly once per request. */
 
@@ -289,6 +415,7 @@ int manage_conversation_tokens(AgentSession* session, const char* user_message,
         return -1;
     }
 
+    session_sync_mcp_tools(session);
     session->session_data.tool_count = session->tools.functions.count;
 
     int result = calculate_token_allocation(&session->session_data, user_message, config, usage);
@@ -438,7 +565,7 @@ int session_process_message(AgentSession* session, const char* user_message) {
         result = streaming_process_message(session, dispatch.provider, effective_message, max_tokens);
     } else {
         LLMRoundTripResult rt;
-        if (api_round_trip_execute(session, effective_message, max_tokens, &rt) != 0) {
+        if (api_round_trip_execute(session, effective_message, max_tokens, NULL, &rt) != 0) {
             free(hook_msg);
             if (has_images) {
                 api_common_clear_pending_images();
@@ -489,7 +616,7 @@ int session_continue(AgentSession* session) {
     }
 
     LLMRoundTripResult rt;
-    if (api_round_trip_execute(session, NULL, max_tokens, &rt) != 0) {
+    if (api_round_trip_execute(session, NULL, max_tokens, NULL, &rt) != 0) {
         return -1;
     }
 

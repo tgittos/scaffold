@@ -45,7 +45,7 @@ static void test_footer_text(void) {
     st.last_response_tokens = 5;
     st.completion_tokens = 20;
     TEST_ASSERT_EQUAL_STRING("  └ 5 tokens       520 session", footer_left(st, false).c_str());
-    TEST_ASSERT_EQUAL_STRING("  ● Working...", footer_left(st, true).c_str());
+    TEST_ASSERT_EQUAL_STRING("● Working...", footer_left(st, true).c_str());
     st.agents = {{"build the thing", 4}};
     TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)       520 tokens", footer_left(st, false).c_str());
     TEST_ASSERT_EQUAL_STRING("", footer_right(Status{}).c_str());
@@ -87,7 +87,6 @@ static void test_busy_footer_gap_below_any_row(void) {
         {"nothing streaming", {ev::TurnStart{TurnKind::User, "q"}}},
         {"thinking tail", {ev::TurnStart{TurnKind::User, "q"}, ev::ThinkingDelta{"hmm"}}},
         {"answer tail", {ev::TurnStart{TurnKind::User, "q"}, ev::TextDelta{"part"}}},
-        {"tool row", {ev::TurnStart{TurnKind::User, "q"}, ev::ToolStart{"1", "shell", ""}}},
     };
     for (const auto& [name, events] : cases) {
         AppState s = with_status();
@@ -137,7 +136,7 @@ static void test_live_rows_gap_below_transcript(void) {
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "● shell"));
     TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
-    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING(">", l[4].c_str());
 
     reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
     reduce(s, ev::ToolStart{"2", "shell", ""}, 0);
@@ -170,10 +169,30 @@ static void test_queued_above_prompt(void) {
     AppState s = with_status();
     s.queued = {"next thing"};
     const std::vector<std::string> l = lines(view(s));
-    TEST_ASSERT_EQUAL_STRING("(queued) next thing", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("> next thing  · queued", l[0].c_str());
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
+}
+
+static void test_steering_above_queued(void) {
+    AppState s = with_status();
+    s.steering = {"now"};
+    s.queued = {"later"};
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("> now  · steering", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("> later  · queued", l[1].c_str());
+}
+
+static void test_steering_gap_below_streaming_answer(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::TextDelta{"a"}, 0);
+    s.steering = {"now"};
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("a", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("> now  · steering", l[2].c_str());
 }
 
 static void test_narrow_status_keeps_model(void) {
@@ -278,6 +297,16 @@ static void test_choice_replaces_prompt(void) {
     TEST_ASSERT_NOT_NULL(strstr(l.back().c_str(), "gpt-x"));
 }
 
+static void test_choice_title_lines_and_hints(void) {
+    AppState s;
+    reduce(s, ev::OpenChoice{{"Sign in to docs\nOpen https://as.test/authorize?x=1",
+                              {{"Cancel sign-in", "cancel", "Esc works too"}}}}, 0);
+    const std::vector<std::string> l = lines(view(s, 70, 10));
+    TEST_ASSERT_EQUAL_STRING("Sign in to docs", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("Open https://as.test/authorize?x=1", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "Cancel sign-in  Esc works too"));
+}
+
 static void test_choice_picks_and_cancels(void) {
     test::Replay r(Text({}, ""), {60, 10});
     Store<AppState> store(r.root().scheduler(), with_choice());
@@ -296,6 +325,52 @@ static void test_choice_picks_and_cancels(void) {
     store.dispatch([](AppState& s) { reduce(s, ev::CloseChoice{}, 0); });
     r.advance(0);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.screen().c_str(), ">"), r.screen().c_str());
+}
+
+static Color user_bg(void) { return *theme_default().token("user_message_bg").bg; }
+
+/* Every row of a user message, wrapped and blank ones included, carries the
+ * band across the full width; agent output does not. */
+static void test_user_message_band_spans_rows(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, "hi\n\nalpha beta gamma delta"}, 0);
+    reduce(s, ev::TextDelta{"answer\n\n"}, 0);
+    Scheduler sched([] { return int64_t{0}; });
+    Store<AppState> store(sched, s);
+    const CellBuffer c = render_to_cells(create(App, AppProps{.store = &store}), 12);
+    TEST_ASSERT_EQUAL_STRING("> hi", c.row_text(0).c_str());
+    TEST_ASSERT_EQUAL_STRING(">", c.row_text(1).c_str());
+    TEST_ASSERT_EQUAL_STRING("> alpha beta", c.row_text(2).c_str());
+    TEST_ASSERT_EQUAL_STRING("gamma delta", c.row_text(3).c_str());
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < c.width(); x++) {
+            const std::string at = std::to_string(x) + "," + std::to_string(y);
+            TEST_ASSERT_TRUE_MESSAGE(c.at(x, y).style.bg == user_bg(), at.c_str());
+        }
+    }
+    TEST_ASSERT_TRUE(c.at(0, 0).style.fg == *theme_default().token("prompt").fg);
+    TEST_ASSERT_EQUAL_STRING("", c.row_text(4).c_str());
+    TEST_ASSERT_TRUE(c.at(0, 4).style.bg == Color{});
+    TEST_ASSERT_EQUAL_STRING("answer", c.row_text(5).c_str());
+    TEST_ASSERT_TRUE(c.at(0, 5).style.bg == Color{});
+}
+
+/* The committed row the terminal keeps in scrollback carries the band at
+ * colour depths that can show it, and none at 16 colours. */
+static void test_user_message_band_reaches_terminal(void) {
+    for (const ColorDepth d : {ColorDepth::TrueColor, ColorDepth::Ansi256, ColorDepth::Ansi16}) {
+        test::Replay r(Text({}, ""), {20, 8}, theme_default(), {d, true});
+        Store<AppState> store(r.root().scheduler(), with_status());
+        store.dispatch([](AppState& s) { reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0); });
+        r.render(create(App, AppProps{.store = &store}));
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("> q", lines(r.screen())[0].c_str(), r.screen().c_str());
+        const Color want = d == ColorDepth::Ansi16 ? Color{} : degrade(user_bg(), d);
+        for (int x = 0; x < 20; x++) {
+            const std::string at = std::to_string(static_cast<int>(d)) + ":" + std::to_string(x);
+            TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(x, 0).bg == want, at.c_str());
+        }
+        TEST_ASSERT_TRUE(r.vt().style_at(0, 1).bg == Color{});
+    }
 }
 
 static void test_thinking_is_dim(void) {
@@ -321,8 +396,11 @@ static void test_thinking_is_dim(void) {
 
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_user_message_band_spans_rows);
+    RUN_TEST(test_user_message_band_reaches_terminal);
     RUN_TEST(test_thinking_is_dim);
     RUN_TEST(test_choice_replaces_prompt);
+    RUN_TEST(test_choice_title_lines_and_hints);
     RUN_TEST(test_choice_picks_and_cancels);
     RUN_TEST(test_table_item_snapshot);
     RUN_TEST(test_footer_text);
@@ -335,6 +413,8 @@ int main(void) {
     RUN_TEST(test_idle_footer_hangs_off_answer);
     RUN_TEST(test_prompt_gap_below_output);
     RUN_TEST(test_queued_above_prompt);
+    RUN_TEST(test_steering_above_queued);
+    RUN_TEST(test_steering_gap_below_streaming_answer);
     RUN_TEST(test_narrow_status_keeps_model);
     RUN_TEST(test_spacing_matrix);
     RUN_TEST(test_long_text_item_renders_linearly);

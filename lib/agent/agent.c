@@ -37,6 +37,19 @@ static void worker_signal_handler(int signum) {
     g_worker_running = 0;
 }
 
+/* The mode name plugins receive in initialize; "json" covers the interactive
+ * and one-shot runs that emit JSONL instead of drawing the terminal UI. */
+static const char* agent_mode_name(const AgentConfig* config) {
+    switch (config->mode) {
+        case AGENT_MODE_INTERACTIVE: return config->json_mode ? "json" : "repl";
+        case AGENT_MODE_SINGLE_SHOT: return config->json_mode ? "json" : "oneshot";
+        case AGENT_MODE_BACKGROUND:  return "subagent";
+        case AGENT_MODE_WORKER:      return "worker";
+        case AGENT_MODE_SUPERVISOR:  return "supervisor";
+    }
+    return NULL;
+}
+
 int agent_init(Agent* agent, const AgentConfig* config) {
     if (agent == NULL) {
         return -1;
@@ -110,6 +123,12 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     /* Wire services BEFORE session_init: it hands them to the tool registry
      * before register_*_tools() captures them. */
     agent->session.services = agent->services;
+    agent->session.mcp_trust_prompt_enabled =
+        agent->config.mode == AGENT_MODE_INTERACTIVE && !agent->config.json_mode;
+    agent->session.mcp_background = agent->session.mcp_trust_prompt_enabled;
+    agent->session.mcp_json_summary = agent->config.json_mode;
+
+    agent->session.mode_name = agent_mode_name(&agent->config);
 
     if (session_init(&agent->session) != 0) {
         return -1;
@@ -350,29 +369,13 @@ int agent_run(Agent* agent) {
                 return -1;
             }
 
-            SupervisorPhase phase;
-            if (agent->config.supervisor_phase >= 0) {
-                phase = (SupervisorPhase)agent->config.supervisor_phase;
-            } else {
-                goal_store_t *gs = services_get_goal_store(agent->services);
-                Goal *goal = gs ? goal_store_get(gs, agent->config.supervisor_goal_id) : NULL;
-                if (goal != NULL) {
-                    phase = (goal->status == GOAL_STATUS_PLANNING)
-                        ? SUPERVISOR_PHASE_PLAN : SUPERVISOR_PHASE_EXECUTE;
-                    goal_free(goal);
-                } else {
-                    phase = SUPERVISOR_PHASE_PLAN;
-                }
-            }
-
             cleanup_conversation_history(&agent->session.session_data.conversation);
             init_conversation_history(&agent->session.session_data.conversation);
 
             session_start_message_polling(&agent->session);
 
             int result = supervisor_run(&agent->session,
-                                        agent->config.supervisor_goal_id,
-                                        phase);
+                                        agent->config.supervisor_goal_id);
 
             session_stop_message_polling(&agent->session);
             return result;
@@ -401,6 +404,7 @@ int agent_run(Agent* agent) {
             repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
 
             slash_commands_init(&agent->session);
+            session_mcp_start_background(&agent->session);
 
             session_start_message_polling(&agent->session);
 
@@ -408,25 +412,12 @@ int agent_run(Agent* agent) {
 
             session_stop_message_polling(&agent->session);
             slash_commands_cleanup();
+            session_mcp_stop_background(&agent->session);
             ui_shutdown();
 
             return result;
         }
     }
-}
-
-int agent_process_message(Agent* agent, const char* message) {
-    if (agent == NULL || !agent->initialized || message == NULL) {
-        return -1;
-    }
-
-    if (!agent->config_loaded) {
-        if (agent_load_config(agent) != 0) {
-            return -1;
-        }
-    }
-
-    return session_process_message(&agent->session, message);
 }
 
 void agent_cleanup(Agent* agent) {

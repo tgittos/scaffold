@@ -4,6 +4,7 @@
  */
 
 #include "lib/agent/session.h"
+#include "lib/plugin/hook_dispatcher.h"
 #include <stdatomic.h>
 #include <unistd.h>
 
@@ -39,4 +40,12 @@ int session_continue(AgentSession* session) {
     }
 
     return atomic_load(&g_stub_return_value);
+}
+
+HookAction hook_dispatch_turn_end(PluginManager *mgr, const struct AgentSession *session,
+                                  const char *status) {
+    (void)mgr;
+    (void)session;
+    (void)status;
+    return HOOK_CONTINUE;
 }

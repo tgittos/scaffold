@@ -11,6 +11,7 @@
 #include "../ipc/message_poller.h"
 #include "../services/services.h"
 #include "../plugin/plugin_manager.h"
+#include <time.h>
 
 /** Returned when context window is nearly full after compaction attempts. */
 #define SESSION_CONTEXT_FULL -3
@@ -50,6 +51,12 @@ typedef struct AgentSession {
     PromptMode current_mode;            /**< Active behavioral prompt mode */
     PluginManager plugin_manager;       /**< Plugin subprocess management */
     int first_turn_context_injected;    /**< Flag: repo context already injected */
+    struct message_queue* steering_queue; /**< Lines the REPL steers into the running turn; NULL outside the interactive terminal */
+    const char* mode_name;              /**< Session mode reported to plugins ("repl", "oneshot", ...); set before session_init, NULL when unknown */
+    time_t started_at;                  /**< Wall-clock time session_init() ran; used for the per-round status line */
+    int mcp_trust_prompt_enabled;       /**< 1 when session_init() may ask whether to trust a project's MCP servers (interactive terminal only); set before session_init() */
+    int mcp_background;                 /**< 1 when MCP servers connect on background threads after session_mcp_start_background() instead of inside session_init(); set before session_init() */
+    int mcp_json_summary;               /**< 1 when the synchronous MCP summary is a JSONL event on stdout rather than a stderr line; set before session_init() */
 } AgentSession;
 
 /**
@@ -57,12 +64,32 @@ typedef struct AgentSession {
  * Sets up all subsystems: tools, MCP, subagents, plugins, etc.
  *
  * Precondition: session must be zero-initialized or have session->services
- * pre-set before calling. session_init does NOT reset the services pointer.
+ * (and optionally session->mode_name) pre-set before calling. session_init
+ * does NOT reset either pointer.
  *
  * @param session Session structure to initialize
  * @return 0 on success, -1 on failure
  */
 int session_init(AgentSession* session);
+
+/**
+ * Starts connecting the MCP servers on background threads when
+ * session->mcp_background is set; no-op otherwise. Call once the UI is up. A
+ * single summary notice is printed when every server has settled.
+ */
+int session_mcp_start_background(AgentSession* session);
+
+/**
+ * Aborts MCP connects still in flight and joins their threads, so no summary is
+ * printed afterwards. Call before the UI shuts down.
+ */
+void session_mcp_stop_background(AgentSession* session);
+
+/**
+ * Registers the tools of MCP servers that connected since the last call. Runs
+ * before each request is built; only the thread that runs turns may call it.
+ */
+void session_sync_mcp_tools(AgentSession* session);
 
 /**
  * Clean up an agent session and free all resources.
@@ -171,6 +198,13 @@ int manage_conversation_tokens(AgentSession* session, const char* user_message,
  * session's prompt.
  */
 int session_response_token_budget(AgentSession* session, const char* user_message);
+
+/**
+ * Compact the conversation to COMPACTION_TARGET_THRESHOLD of the context
+ * window after a provider reported a context overflow. Returns 1 when
+ * messages were trimmed (the request is worth resending), 0 otherwise.
+ */
+int session_compact_for_overflow(AgentSession* session);
 
 #ifdef __cplusplus
 }
