@@ -84,15 +84,19 @@ static int write_all(int fd, const char* s, size_t len) {
     return 0;
 }
 
+int tool_result_spill_dir(char* buf, size_t n) {
+    if (buf == NULL || spill_dir_path(buf, n) != 0) return -1;
+    char* slash = strrchr(buf, '/');
+    *slash = '\0';
+    int root_ok = ensure_private_dir(buf);
+    *slash = '/';
+    return (root_ok != 0 || ensure_private_dir(buf) != 0) ? -1 : 0;
+}
+
 /* Returns the written file's path (caller frees), or NULL. */
 static char* spill_full_output(const char* call_id, const char* text, size_t len) {
     char dir[PATH_MAX];
-    if (spill_dir_path(dir, sizeof(dir)) != 0) return NULL;
-    char* slash = strrchr(dir, '/');
-    *slash = '\0';
-    int root_ok = ensure_private_dir(dir);
-    *slash = '/';
-    if (root_ok != 0 || ensure_private_dir(dir) != 0) return NULL;
+    if (tool_result_spill_dir(dir, sizeof(dir)) != 0) return NULL;
 
     char name[129];
     size_t n = 0;

@@ -67,6 +67,13 @@ AgentSession* tool_batch_current_session(void);
  */
 void tool_result_apply_cap(ToolResult* result, size_t max_bytes);
 
+/**
+ * Write this process's spill directory path, $TMPDIR/scaffold-tool-output/<pid>,
+ * into buf, creating it (mode 0700) if needed. Returns 0, or -1 if the path
+ * does not fit or the directory cannot be created or is not ours.
+ */
+int tool_result_spill_dir(char* buf, size_t n);
+
 /** Delete this process's spill directory and the files in it. */
 void tool_result_spill_cleanup(void);
 

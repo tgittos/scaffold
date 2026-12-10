@@ -14,6 +14,7 @@
 #include "../ui/slash_commands.h"
 #include "../ui/tui/app/ui.h"
 #include "../tools/subagent_tool.h"
+#include "../tools/background_task.h"
 #include "../ipc/message_poller.h"
 #include "../ipc/notification_formatter.h"
 #include "../orchestrator/orchestrator.h"
@@ -254,6 +255,21 @@ static void process_pending_notifications(AgentSession* session) {
         int generic_count = 0;
         for (size_t i = 0; i < bundle->count; i++) {
             const char *content = bundle->messages[i].content;
+            if (content && strstr(content, "task_completion")) {
+                cJSON *root = cJSON_Parse(content);
+                cJSON *type = root ? cJSON_GetObjectItem(root, "type") : NULL;
+                if (cJSON_IsString(type) && strcmp(type->valuestring, "task_completion") == 0) {
+                    cJSON *command = cJSON_GetObjectItem(root, "command");
+                    cJSON *exit_code = cJSON_GetObjectItem(root, "exit_code");
+                    cJSON *elapsed = cJSON_GetObjectItem(root, "elapsed_seconds");
+                    display_task_completed(cJSON_IsString(command) ? command->valuestring : "unknown",
+                                           cJSON_IsNumber(elapsed) ? elapsed->valueint : 0,
+                                           cJSON_IsNumber(exit_code) && exit_code->valueint == 0);
+                    cJSON_Delete(root);
+                    continue;
+                }
+                cJSON_Delete(root);
+            }
             if (content && strstr(content, "subagent_completion")) {
                 cJSON *root = cJSON_Parse(content);
                 if (root) {
@@ -326,6 +342,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     }
 
     g_executor = async_executor_create(session);
+    /* Only this loop polls background tasks, so only the REPL offers them. */
+    if (register_background_task_tools(&session->tools, session->services) != 0) {
+        ui_printf(UI_ERR, "Warning: Failed to register background task tools\n");
+    }
     g_pending_queue = message_queue_create();
     message_queue_observe(g_pending_queue, show_follow_ups, NULL);
     if (tty_input) {
@@ -408,8 +428,9 @@ int repl_run_session(AgentSession* session, bool json_mode) {
             repl_handle_executor_event(event);
         }
 
+        const int task_changes = background_tasks_poll();
         int subagent_changes = subagent_poll_all(mgr);
-        if (subagent_changes > 0) {
+        if (subagent_changes > 0 || task_changes > 0) {
             repl_update_agent_status(mgr);
             process_pending_notifications(session);
         }
@@ -449,6 +470,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     /* Cancels any in-flight turn and joins the thread before returning. */
     async_executor_destroy(g_executor);
     g_executor = NULL;
+    background_tasks_cleanup();
     session->steering_queue = NULL;
     message_queue_destroy(g_steer_queue);
     g_steer_queue = NULL;

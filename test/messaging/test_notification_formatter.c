@@ -192,6 +192,34 @@ void test_format_for_llm_with_messages(void) {
     services_destroy(svc);
 }
 
+void test_format_for_llm_task_completion(void) {
+    const char* agent_id = "task-format-agent";
+    char msg_id[40] = {0};
+    message_send_direct(g_store, "task-1", agent_id,
+        "{\"type\":\"task_completion\",\"task_id\":\"task-1\",\"command\":\"make test\","
+        "\"status\":\"exited\",\"exit_code\":2,\"elapsed_seconds\":41,"
+        "\"output_path\":\"/tmp/out/task-1.log\",\"tail\":\"FAIL foo\"}", 0, msg_id);
+
+    Services* svc = services_create_empty();
+    TEST_ASSERT_NOT_NULL(svc);
+    svc->message_store = g_store;
+    notification_bundle_t* bundle = notification_bundle_create(agent_id, svc);
+    TEST_ASSERT_NOT_NULL(bundle);
+
+    char* formatted = notification_format_for_llm(bundle);
+    TEST_ASSERT_NOT_NULL(formatted);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(formatted, "[Background task task-1 exited with code 2 after 41s]"), formatted);
+    TEST_ASSERT_NOT_NULL(strstr(formatted, "Command: make test"));
+    TEST_ASSERT_NOT_NULL(strstr(formatted, "Full output: /tmp/out/task-1.log"));
+    TEST_ASSERT_NOT_NULL(strstr(formatted, "FAIL foo"));
+    TEST_ASSERT_NULL(strstr(formatted, "Direct from"));
+
+    free(formatted);
+    notification_bundle_destroy(bundle);
+    svc->message_store = NULL;
+    services_destroy(svc);
+}
+
 void test_bundle_total_count_null(void) {
     int count = notification_bundle_total_count(NULL);
     TEST_ASSERT_EQUAL(0, count);
@@ -209,6 +237,7 @@ int main(void) {
     RUN_TEST(test_format_for_llm_null_bundle);
     RUN_TEST(test_format_for_llm_empty_bundle);
     RUN_TEST(test_format_for_llm_with_messages);
+    RUN_TEST(test_format_for_llm_task_completion);
     RUN_TEST(test_bundle_total_count_null);
 
     return UNITY_END();

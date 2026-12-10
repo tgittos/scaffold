@@ -230,4 +230,7 @@ void display_agents_launched(int count, const char **tasks);
  */
 void display_agent_completed(const char *task, int elapsed_secs, bool success);
 
+/** Display notification that a background shell task exited (success: exit code 0). */
+void display_task_completed(const char *command, int elapsed_secs, bool success);
+
 #endif /* OUTPUT_FORMATTER_H */

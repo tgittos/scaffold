@@ -962,6 +962,18 @@ void display_agent_completed(const char *task, int elapsed_secs, bool success) {
     }
 }
 
+void display_task_completed(const char *command, int elapsed_secs, bool success) {
+    if (g_json_output_mode) return;
+
+    char c[AGENT_TASK_DISPLAY_MAX * 4 + 1];
+    ui_text_truncate(c, sizeof(c), command ? command : "unknown", AGENT_TASK_DISPLAY_MAX, "...");
+    if (success) {
+        ui_notice(UI_INFO, TERM_SYM_ACTIVE " Task \"%s\" finished (%ds)", c, elapsed_secs);
+    } else {
+        ui_notice(UI_ERROR, TERM_SYM_ACTIVE " Task \"%s\" failed (%ds)", c, elapsed_secs);
+    }
+}
+
 /* Outside JSON mode the turn's end reports the cancellation, once. */
 void display_cancellation_message(int tools_completed, int tools_total, bool json_mode) {
     if (!json_mode) {

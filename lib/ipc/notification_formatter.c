@@ -96,6 +96,49 @@ static char* format_subagent_completion(const char* content) {
     return formatted;
 }
 
+/**
+ * Format a background task completion message for the LLM.
+ * Returns a newly allocated formatted string, or NULL if not a task message.
+ */
+static char* format_task_completion(const char* content) {
+    if (content == NULL || strstr(content, "task_completion") == NULL) {
+        return NULL;
+    }
+    cJSON* root = cJSON_Parse(content);
+    cJSON* type = root ? cJSON_GetObjectItem(root, "type") : NULL;
+    if (!cJSON_IsString(type) || strcmp(type->valuestring, "task_completion") != 0) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    cJSON* id = cJSON_GetObjectItem(root, "task_id");
+    cJSON* command = cJSON_GetObjectItem(root, "command");
+    cJSON* exit_code = cJSON_GetObjectItem(root, "exit_code");
+    cJSON* sig = cJSON_GetObjectItem(root, "signal");
+    cJSON* elapsed = cJSON_GetObjectItem(root, "elapsed_seconds");
+    cJSON* path = cJSON_GetObjectItem(root, "output_path");
+    cJSON* tail = cJSON_GetObjectItem(root, "tail");
+
+    char outcome[64];
+    if (cJSON_IsNumber(sig)) {
+        snprintf(outcome, sizeof(outcome), "was killed by signal %d", sig->valueint);
+    } else {
+        snprintf(outcome, sizeof(outcome), "exited with code %d",
+                 cJSON_IsNumber(exit_code) ? exit_code->valueint : -1);
+    }
+    const char* tail_str = cJSON_IsString(tail) ? tail->valuestring : "";
+    const char* command_str = cJSON_IsString(command) ? command->valuestring : "";
+    const char* path_str = cJSON_IsString(path) ? path->valuestring : "";
+    size_t size = 256 + strlen(tail_str) + strlen(command_str) + strlen(path_str);
+    char* formatted = malloc(size);
+    if (formatted != NULL) {
+        snprintf(formatted, size, "[Background task %s %s after %ds]\nCommand: %s\nFull output: %s\nLast lines:\n%s",
+                 cJSON_IsString(id) ? id->valuestring : "unknown", outcome,
+                 cJSON_IsNumber(elapsed) ? elapsed->valueint : 0, command_str, path_str, tail_str);
+    }
+    cJSON_Delete(root);
+    return formatted;
+}
+
 static int bundle_add_message(notification_bundle_t* bundle, const char* sender_id,
                               const char* content, const char* channel_id, int is_channel) {
     if (bundle->count >= bundle->capacity) {
@@ -221,7 +264,11 @@ char* notification_format_for_llm(const notification_bundle_t* bundle) {
 
         /* Check if this is a subagent completion message */
         char* subagent_formatted = format_subagent_completion(msg->content);
-        if (subagent_formatted != NULL) {
+        char* task_formatted = subagent_formatted ? NULL : format_task_completion(msg->content);
+        if (task_formatted != NULL) {
+            len = snprintf(ptr, remaining, "%s\n", task_formatted);
+            free(task_formatted);
+        } else if (subagent_formatted != NULL) {
             len = snprintf(ptr, remaining, "%s\n", subagent_formatted);
             free(subagent_formatted);
         } else if (msg->is_channel_message) {
