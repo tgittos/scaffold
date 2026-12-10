@@ -44,7 +44,22 @@ static const char *PLUGIN_SCRIPT =
     "  esac\n"
     "done\n";
 
-static void setup_test_env(void) {
+/* Reports the variables it received in its manifest description. */
+static const char *ENV_PLUGIN_SCRIPT =
+    "#!/bin/sh\n"
+    "while IFS= read -r line; do\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s|%s|%s|%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$HERDR_ENV\" \"$HERDR_SOCKET_PATH\" \"$HERDR_PANE_ID\" \"$OPENAI_API_KEY\"\n"
+    "      ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"status\":\"ok\"}}'\n"
+    "      exit 0\n"
+    "      ;;\n"
+    "  esac\n"
+    "done\n";
+
+static void setup_test_env_with(const char *script) {
     strcpy(tmpdir, "/tmp/scaffold_plugin_int_XXXXXX");
     TEST_ASSERT_NOT_NULL(mkdtemp(tmpdir));
     app_home_init(tmpdir);
@@ -57,9 +72,13 @@ static void setup_test_env(void) {
     TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(plugin_script_path));
     FILE *f = fopen(plugin_script_path, "w");
     TEST_ASSERT_NOT_NULL(f);
-    fputs(PLUGIN_SCRIPT, f);
+    fputs(script, f);
     fclose(f);
     chmod(plugin_script_path, 0755);
+}
+
+static void setup_test_env(void) {
+    setup_test_env_with(PLUGIN_SCRIPT);
 }
 
 static void cleanup_test_env(void) {
@@ -265,6 +284,28 @@ static void test_alive_check(void) {
     cleanup_test_env();
 }
 
+/* Herdr pane variables reach the plugin; credentials do not */
+static void test_plugin_env_passes_herdr_vars_only(void) {
+    setup_test_env_with(ENV_PLUGIN_SCRIPT);
+    setenv("HERDR_ENV", "1", 1);
+    setenv("HERDR_SOCKET_PATH", "/tmp/herdr.sock", 1);
+    setenv("HERDR_PANE_ID", "pane-7", 1);
+    setenv("OPENAI_API_KEY", "sk-secret", 1);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING("1|/tmp/herdr.sock|pane-7|", mgr.plugins[0].manifest.description);
+
+    plugin_manager_shutdown_all(&mgr);
+    unsetenv("HERDR_ENV");
+    unsetenv("HERDR_SOCKET_PATH");
+    unsetenv("HERDR_PANE_ID");
+    unsetenv("OPENAI_API_KEY");
+    cleanup_test_env();
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -275,6 +316,7 @@ int main(void) {
     RUN_TEST(test_tool_registration);
     RUN_TEST(test_multiple_hooks_sequentially);
     RUN_TEST(test_alive_check);
+    RUN_TEST(test_plugin_env_passes_herdr_vars_only);
 
     return UNITY_END();
 }

@@ -46,7 +46,7 @@ Scaffold checks for plugin updates at startup by querying GitHub Releases for ea
 ## How it works
 
 1. Scaffold scans `~/.local/scaffold/plugins/` for executable files (hidden files are skipped)
-2. Each plugin is spawned as a child process with stdin/stdout pipes
+2. Each plugin is spawned as a child process with stdin/stdout pipes. Its environment holds only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, `HERDR_ENV`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID`; stderr goes to `/dev/null`
 3. Scaffold sends an `initialize` request; the plugin responds with its manifest (name, hooks, tools, priority)
 4. Plugin-provided tools are registered in the tool registry as `plugin_<name>_<tool>`
 5. During the agent loop, scaffold dispatches hook events to subscribed plugins
