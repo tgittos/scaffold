@@ -789,6 +789,10 @@ graph TB
 - `subagent`: Spawn a new subagent with a task
 - `subagent_status`: Query subagent status with optional blocking wait
 
+## Background Shell Tasks
+
+The REPL registers `shell_background` and `task_stop` (`lib/tools/background_task.c`). `shell_background` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a system message through `notification_format_for_llm()`, and starts a turn when none is running. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so they do not get the tools.
+
 ## Inter-Agent Messaging System
 
 Ralph supports inter-agent communication through a messaging system that enables parent-child and peer-to-peer agent communication.

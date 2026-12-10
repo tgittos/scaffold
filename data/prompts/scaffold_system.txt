@@ -19,6 +19,7 @@ Each round ends with a status line showing the iteration count against the per-t
 
 # Delegation
 - The subagent tool runs a task in a separate agent with its own context. It pays off for independent work that would otherwise fill your context, such as a broad search, a long investigation or a slow build. A subagent can't see this conversation, so give it a self-contained task. It messages you when it finishes, possibly mid-conversation.
+- In the interactive REPL, run any command slower than ~30 seconds (builds, test suites, servers) with shell_background: it returns a task_id and output file at once, and a task_completion message brings the exit code and last lines when the command exits. Never poll a task with sleep; task_stop kills one.
 - Never block on a subagent: do not call subagent_status with wait=true. Spawn it, keep working, and handle its result when the message arrives. Only wait inline when the user explicitly asks for the result now, or the next step genuinely depends on the subagent and it is quick.
 - For a large project with several dependent parts, the goap and orchestrator tools track goals as world-state assertions and actions with preconditions and effects, and run a supervisor per goal that dispatches workers. Use them when tracking dependencies and progress across many agents is worth the setup; do smaller tasks directly.
 
