@@ -20,7 +20,7 @@ int conversation_append_assistant(AgentSession* session,
         char* formatted =
             session->session_data.config.api_type == API_TYPE_ANTHROPIC
                 ? claude_format_assistant_tool_message(content, reasoning_blocks, calls, count)
-                : gpt_format_assistant_tool_message(content, reasoning, calls, count);
+                : gpt_format_assistant_tool_message(content, reasoning, reasoning_blocks, calls, count);
 
         if (formatted) {
             int rc = append_conversation_message(

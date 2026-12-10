@@ -9,6 +9,63 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Fields whose chunks concatenate; any other field replaces the stored value. */
+static int is_streamed_detail_field(const char* key) {
+    return strcmp(key, "text") == 0 || strcmp(key, "summary") == 0 || strcmp(key, "data") == 0;
+}
+
+/* OpenRouter streams reasoning_details in chunks that share an index; the
+ * merged array goes back unchanged on the assistant message. */
+static void local_ai_merge_reasoning_details(StreamingContext* ctx, cJSON* details, int display) {
+    cJSON* d = NULL;
+    cJSON_ArrayForEach(d, details) {
+        if (!cJSON_IsObject(d)) continue;
+        if (display) {
+            cJSON* shown = cJSON_GetObjectItem(d, "text");
+            if (!cJSON_IsString(shown)) shown = cJSON_GetObjectItem(d, "summary");
+            if (cJSON_IsString(shown) && shown->valuestring != NULL)
+                streaming_emit_thinking(ctx, shown->valuestring, strlen(shown->valuestring));
+        }
+
+        if (ctx->reasoning_blocks == NULL) ctx->reasoning_blocks = cJSON_CreateArray();
+        if (ctx->reasoning_blocks == NULL) return;
+
+        cJSON* target = NULL;
+        cJSON* index = cJSON_GetObjectItem(d, "index");
+        if (cJSON_IsNumber(index)) {
+            cJSON* b = NULL;
+            cJSON_ArrayForEach(b, ctx->reasoning_blocks) {
+                cJSON* bi = cJSON_GetObjectItem(b, "index");
+                if (cJSON_IsNumber(bi) && bi->valueint == index->valueint) {
+                    target = b;
+                    break;
+                }
+            }
+        }
+        if (target == NULL) {
+            cJSON_AddItemToArray(ctx->reasoning_blocks, cJSON_Duplicate(d, 1));
+            continue;
+        }
+
+        cJSON* field = NULL;
+        cJSON_ArrayForEach(field, d) {
+            cJSON* old = cJSON_GetObjectItem(target, field->string);
+            if (is_streamed_detail_field(field->string) && cJSON_IsString(field) && cJSON_IsString(old)) {
+                size_t a = strlen(old->valuestring), n = strlen(field->valuestring);
+                char* joined = malloc(a + n + 1);
+                if (joined == NULL) continue;
+                memcpy(joined, old->valuestring, a);
+                memcpy(joined + a, field->valuestring, n + 1);
+                cJSON_ReplaceItemInObject(target, field->string, cJSON_CreateString(joined));
+                free(joined);
+            } else {
+                cJSON_DeleteItemFromObject(target, field->string);
+                cJSON_AddItemToObject(target, field->string, cJSON_Duplicate(field, 1));
+            }
+        }
+    }
+}
+
 // Forward declarations
 static int local_ai_detect_provider(const char* api_url);
 static char* local_ai_build_request_json(const LLMProvider* provider,
@@ -219,8 +276,16 @@ static int local_ai_parse_stream_event(const LLMProvider* provider,
                 // Reasoning/thinking content (Qwen3, DeepSeek and other thinking models
                 // stream it as reasoning_content; without this it vanishes from the turn)
                 cJSON* reasoning = cJSON_GetObjectItem(delta, "reasoning_content");
+                if (!cJSON_IsString(reasoning)) reasoning = cJSON_GetObjectItem(delta, "reasoning");
+                int reasoning_shown = 0;
                 if (reasoning != NULL && cJSON_IsString(reasoning) && reasoning->valuestring != NULL) {
                     streaming_emit_thinking(ctx, reasoning->valuestring, strlen(reasoning->valuestring));
+                    reasoning_shown = 1;
+                }
+
+                cJSON* details = cJSON_GetObjectItem(delta, "reasoning_details");
+                if (cJSON_IsArray(details)) {
+                    local_ai_merge_reasoning_details(ctx, details, !reasoning_shown);
                 }
 
                 cJSON* tool_calls = cJSON_GetObjectItem(delta, "tool_calls");
