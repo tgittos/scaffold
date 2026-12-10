@@ -56,15 +56,15 @@ static void result_json(char *out, size_t n, int id, const char *method) {
 }
 
 static void handle_sse_get(int fd) {
-    send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
-                 "event: endpoint\ndata: /messages?sid=1\n\n");
     pthread_mutex_lock(&g_lock);
     g_sse_fd = fd;
     pthread_mutex_unlock(&g_lock);
+    send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                 "event: endpoint\ndata: /messages?sid=1\n\n");
     char c;
     while (!g_stop && recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) != 0) usleep(20000);
     pthread_mutex_lock(&g_lock);
-    g_sse_fd = -1;
+    if (g_sse_fd == fd) g_sse_fd = -1;
     pthread_mutex_unlock(&g_lock);
 }
 

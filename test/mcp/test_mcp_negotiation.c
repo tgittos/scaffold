@@ -165,10 +165,13 @@ void test_tool_call_401_returns_authorization_error_result(void) {
 static void write_stdio_server(void) {
     write_file(g_script_path,
         "#!/bin/sh\n"
+        "[ -n \"$SPAWNS\" ] && echo x >> \"$SPAWNS\"\n"
         "while IFS= read -r line; do\n"
         "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n"
         "  case \"$line\" in\n"
         "    *'\"server/discover\"'*)\n"
+        "      [ \"$MODE\" = exit ] && exit 0\n"
+        "      [ \"$MODE\" = eofsleep ] && { exec 1>&-; exec sleep 30; }\n"
         "      if [ \"$MODE\" = modern ]; then\n"
         "        echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"supportedVersions\\\":[\\\"2026-07-28\\\"]}}\"\n"
         "      else\n"
@@ -186,12 +189,28 @@ static void write_stdio_server(void) {
     chmod(g_script_path, 0755);
 }
 
-static void check_stdio(const char *mode, MCPProtocolEra era) {
+static const char *g_spawns_path = "/tmp/test_mcp_negotiation_spawns";
+
+static int count_spawns(void) {
+    FILE *f = fopen(g_spawns_path, "r");
+    int n = 0;
+    while (f && fgets((char[8]){0}, 8, f)) {
+        n++;
+    }
+    if (f) {
+        fclose(f);
+    }
+    return n;
+}
+
+static void check_stdio(const char *mode, MCPProtocolEra era, int spawns) {
     write_stdio_server();
-    char json[512];
+    unlink(g_spawns_path);
+    char json[640];
     snprintf(json, sizeof(json),
-             "{\"mcpServers\":{\"srv\":{\"type\":\"stdio\",\"command\":\"%s\",\"env\":{\"MODE\":\"%s\"}}}}",
-             g_script_path, mode);
+             "{\"mcpServers\":{\"srv\":{\"type\":\"stdio\",\"command\":\"%s\","
+             "\"env\":{\"MODE\":\"%s\",\"SPAWNS\":\"%s\"}}}}",
+             g_script_path, mode, g_spawns_path);
     write_file(g_config_path, json);
     MCPClient client;
     TEST_ASSERT_EQUAL(0, mcp_client_init(&client));
@@ -199,14 +218,24 @@ static void check_stdio(const char *mode, MCPProtocolEra era) {
     MCPServerState state;
     TEST_ASSERT_EQUAL(0, connect_state(&client, &state));
     TEST_ASSERT_EQUAL(era, state.era);
+    TEST_ASSERT_EQUAL(spawns, count_spawns());
     assert_lists_echo(&state);  /* skips the interleaved notification and the stray id 99 reply */
     mcp_cleanup_server_state(&state);
     mcp_client_cleanup(&client);
+    unlink(g_spawns_path);
 }
 
-void test_stdio_modern_probe_succeeds(void) { check_stdio("modern", MCP_ERA_MODERN); }
+void test_stdio_modern_probe_succeeds(void) { check_stdio("modern", MCP_ERA_MODERN, 1); }
 
-void test_stdio_falls_back_to_initialize(void) { check_stdio("legacy", MCP_ERA_LEGACY); }
+void test_stdio_falls_back_to_initialize(void) { check_stdio("legacy", MCP_ERA_LEGACY, 1); }
+
+void test_stdio_server_exiting_on_probe_is_restarted_for_initialize(void) {
+    check_stdio("exit", MCP_ERA_LEGACY, 2);
+}
+
+void test_stdio_server_closing_stdout_but_lingering_is_restarted(void) {
+    check_stdio("eofsleep", MCP_ERA_LEGACY, 2);
+}
 
 int main(void) {
     UNITY_BEGIN();
@@ -218,5 +247,7 @@ int main(void) {
     RUN_TEST(test_tool_call_401_returns_authorization_error_result);
     RUN_TEST(test_stdio_modern_probe_succeeds);
     RUN_TEST(test_stdio_falls_back_to_initialize);
+    RUN_TEST(test_stdio_server_exiting_on_probe_is_restarted_for_initialize);
+    RUN_TEST(test_stdio_server_closing_stdout_but_lingering_is_restarted);
     return UNITY_END();
 }

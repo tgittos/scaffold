@@ -117,7 +117,7 @@ For example, a tool named `search` from a server named `docs` becomes `mcp_docs_
 Scaffold detects which protocol revision each server speaks when it connects:
 
 1. It sends `server/discover`. A result (or an unsupported-version error naming `2026-07-28`) means the modern protocol: every request carries `_meta` with the protocol version, client info and client capabilities, and there is no handshake.
-2. Any other answer means a legacy server (2024-11-05 through 2025-11-25). Scaffold sends `initialize` and `notifications/initialized` over the same transport. Over HTTP, an `Mcp-Session-Id` returned by the server is echoed on later requests.
+2. Any other answer means a legacy server (2024-11-05 through 2025-11-25). Scaffold sends `initialize` and `notifications/initialized` over the same transport. Over HTTP, an `Mcp-Session-Id` returned by the server is echoed on later requests. A stdio server whose process exited while handling `server/discover` is restarted once before `initialize`; a process that is still running is never restarted.
 3. An HTTP server that rejects the `initialize` POST is retried as the deprecated HTTP+SSE transport: Scaffold opens a GET event stream on the server URL, reads the `endpoint` event, POSTs to that endpoint (same host only) and reads responses from the stream.
 
 `"type": "sse"` skips steps 1 and 2 and uses the HTTP+SSE transport directly.

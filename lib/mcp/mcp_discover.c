@@ -212,6 +212,15 @@ int mcp_negotiate_protocol(MCPServerState *server) {
             return 0;
         }
         server->connect_error[0] = '\0';
+        /* Some stdio servers exit on the unknown probe; a live one is never restarted. */
+        if (transport->ops->is_alive && !transport->ops->is_alive(transport)) {
+            LOG_INFO("MCP server %s exited on server/discover, restarting", server->config->name);
+            transport->ops->disconnect(transport);
+            if (transport->ops->connect(transport, server->config) != 0) {
+                set_error(server, "failed to restart %s", server->config->name);
+                return -1;
+            }
+        }
         if (legacy_initialize(server) == 0) {
             LOG_INFO("MCP server %s speaks legacy protocol %s", server->config->name,
                      server->protocol_version);
