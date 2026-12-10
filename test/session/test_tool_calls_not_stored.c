@@ -290,10 +290,51 @@ void test_assistant_with_only_tool_calls_not_stored(void) {
     cleanup_conversation_history(&loaded);
 }
 
+/* Anthropic tool rounds are stored as content arrays. Tool results are not
+ * persisted, so a stored tool_use would be replayed with no tool_result,
+ * which the API rejects; only the text blocks are kept. */
+void test_anthropic_tool_round_stores_only_text(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+
+    append_conversation_message(&history, "user", "List src");
+    usleep(100000);
+    append_conversation_message(&history, "assistant",
+        "{\"role\":\"assistant\",\"content\":["
+        "{\"type\":\"thinking\",\"thinking\":\"plan\",\"signature\":\"sig\"},"
+        "{\"type\":\"text\",\"text\":\"Listing it.\"},"
+        "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"list_dir\",\"input\":{}}]}");
+    usleep(100000);
+    append_conversation_message(&history, "assistant",
+        "{\"role\":\"assistant\",\"content\":["
+        "{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"list_dir\",\"input\":{}}]}");
+    usleep(100000);
+    append_conversation_message(&history, "assistant", "src has 3 files.");
+    cleanup_conversation_history(&history);
+    usleep(100000);
+
+    ConversationHistory loaded;
+    init_conversation_history(&loaded);
+    TEST_ASSERT_EQUAL_INT(0, load_conversation_history(&loaded));
+
+    int assistants = 0;
+    for (size_t i = 0; i < loaded.count; i++) {
+        if (strcmp(loaded.data[i].role, "assistant") != 0) continue;
+        assistants++;
+        TEST_ASSERT_NULL_MESSAGE(strstr(loaded.data[i].content, "tool_use"), loaded.data[i].content);
+    }
+    TEST_ASSERT_EQUAL_INT(2, assistants);
+    TEST_ASSERT_EQUAL_STRING("Listing it.", loaded.data[loaded.count - 2].content);
+    TEST_ASSERT_EQUAL_STRING("src has 3 files.", loaded.data[loaded.count - 1].content);
+
+    cleanup_conversation_history(&loaded);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_assistant_tool_calls_not_stored_in_vector_db);
     RUN_TEST(test_assistant_content_with_tool_calls_stores_only_content);
     RUN_TEST(test_assistant_with_only_tool_calls_not_stored);
+    RUN_TEST(test_anthropic_tool_round_stores_only_text);
     return UNITY_END();
 }
