@@ -75,7 +75,6 @@ vector_db_error_t vector_db_load_index(vector_db_t* db, const char* index_name,
 vector_db_error_t vector_db_save_all(const vector_db_t* db, const char* directory);
 vector_db_error_t vector_db_load_all(vector_db_t* db, const char* directory);
 
-vector_db_error_t vector_db_set_ef_search(vector_db_t* db, const char* index_name, size_t ef);
 size_t vector_db_get_index_size(const vector_db_t* db, const char* index_name);
 size_t vector_db_get_index_capacity(const vector_db_t* db, const char* index_name);
 

@@ -38,12 +38,6 @@ typedef struct {
      * @return Argument name (e.g., "path", "command"), or NULL if not specified
      */
     const char* (*get_match_arg)(const char *name);
-
-    /**
-     * Get a description of all tools provided by this extension for the system prompt.
-     * @return Dynamically allocated string (caller must free), or NULL if none
-     */
-    char* (*get_tools_description)(void);
 } ToolExtensionMetadata;
 
 /**
@@ -85,11 +79,6 @@ typedef struct {
 int tool_extension_register(const ToolExtension *extension);
 
 /**
- * Unregister all extensions. Called during cleanup.
- */
-void tool_extension_unregister_all(void);
-
-/**
  * Initialize all registered extensions and register their tools.
  * Called from builtin_tools.c during tool registration.
  *
@@ -107,15 +96,8 @@ void tool_extension_shutdown_all(void);
 /* =============================================================================
  * QUERY INTERFACE
  * These functions aggregate results from all registered extensions.
- * Used by output_formatter.c and prompt_loader.c
+ * Used by output_formatter.c
  * ============================================================================= */
-
-/**
- * Check if a tool name belongs to any registered extension.
- * @param name Tool name to check
- * @return 1 if any extension owns the tool, 0 otherwise
- */
-int tool_extension_is_extension_tool(const char *name);
 
 /**
  * Get the match argument for a tool from any registered extension.
@@ -123,12 +105,6 @@ int tool_extension_is_extension_tool(const char *name);
  * @return Argument name, or NULL if not specified by any extension
  */
 const char* tool_extension_get_match_arg(const char *name);
-
-/**
- * Get combined tool descriptions from all extensions for the system prompt.
- * @return Dynamically allocated string (caller must free), or NULL if none
- */
-char* tool_extension_get_tools_description(void);
 
 #ifdef __cplusplus
 }

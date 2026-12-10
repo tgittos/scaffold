@@ -33,11 +33,6 @@ int tool_extension_register(const ToolExtension *extension) {
     return 0;
 }
 
-void tool_extension_unregister_all(void) {
-    g_extension_count = 0;
-    g_initialized = 0;
-}
-
 int tool_extension_init_all(ToolRegistry *registry) {
     if (registry == NULL) {
         return -1;
@@ -89,22 +84,6 @@ void tool_extension_shutdown_all(void) {
     g_initialized = 0;
 }
 
-int tool_extension_is_extension_tool(const char *name) {
-    if (name == NULL) {
-        return 0;
-    }
-
-    for (int i = 0; i < g_extension_count; i++) {
-        ToolExtension *ext = &g_extensions[i];
-        if (ext->metadata.is_extension_tool != NULL &&
-            ext->metadata.is_extension_tool(name)) {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
 const char* tool_extension_get_match_arg(const char *name) {
     if (name == NULL) {
         return NULL;
@@ -124,42 +103,4 @@ const char* tool_extension_get_match_arg(const char *name) {
     }
 
     return NULL;
-}
-
-char* tool_extension_get_tools_description(void) {
-    size_t total_len = 0;
-    char *descriptions[MAX_EXTENSIONS];
-    int desc_count = 0;
-
-    for (int i = 0; i < g_extension_count; i++) {
-        ToolExtension *ext = &g_extensions[i];
-        if (ext->metadata.get_tools_description != NULL) {
-            char *desc = ext->metadata.get_tools_description();
-            if (desc != NULL && strlen(desc) > 0) {
-                descriptions[desc_count] = desc;
-                total_len += strlen(desc);
-                desc_count++;
-            }
-        }
-    }
-
-    if (desc_count == 0) {
-        return NULL;
-    }
-
-    char *combined = malloc(total_len + 1);
-    if (combined == NULL) {
-        for (int i = 0; i < desc_count; i++) {
-            free(descriptions[i]);
-        }
-        return NULL;
-    }
-
-    combined[0] = '\0';
-    for (int i = 0; i < desc_count; i++) {
-        strcat(combined, descriptions[i]);
-        free(descriptions[i]);
-    }
-
-    return combined;
 }

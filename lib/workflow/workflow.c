@@ -303,30 +303,6 @@ int work_queue_fail(WorkQueue* queue, const char* item_id, const char* error) {
     return (rc == SQLITE_DONE) ? 0 : -1;
 }
 
-int work_queue_pending_count(WorkQueue* queue) {
-    if (queue == NULL) {
-        return -1;
-    }
-
-    const char* sql =
-        "SELECT COUNT(*) FROM work_items "
-        "WHERE queue_name = ? AND status = 0";
-
-    sqlite3_stmt* stmt = NULL;
-    int rc = sqlite3_prepare_v2(queue->db, sql, -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        return -1;
-    }
-
-    sqlite3_bind_text(stmt, 1, queue->name, -1, SQLITE_STATIC);
-
-    rc = sqlite3_step(stmt);
-    int count = (rc == SQLITE_ROW) ? sqlite3_column_int(stmt, 0) : -1;
-    sqlite3_finalize(stmt);
-
-    return count;
-}
-
 int work_queue_remove(WorkQueue* queue, const char* item_id) {
     if (queue == NULL || item_id == NULL) {
         return -1;

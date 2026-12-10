@@ -179,7 +179,6 @@ int mcp_client_register_tools(MCPClient* client, ToolRegistry* registry);
 int mcp_client_execute_tool(MCPClient* client, const ToolCall* tool_call, ToolResult* result);
 
 int mcp_connect_server(MCPServerState* server);
-int mcp_disconnect_server(MCPServerState* server);
 
 /* Caller must free *response. */
 int mcp_send_request(MCPServerState* server, const char* method, const char* params, char** response);
