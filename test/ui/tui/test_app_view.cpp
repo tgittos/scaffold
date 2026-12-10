@@ -169,7 +169,7 @@ static void test_queued_above_prompt(void) {
     AppState s = with_status();
     s.queued = {"next thing"};
     const std::vector<std::string> l = lines(view(s));
-    TEST_ASSERT_EQUAL_STRING("(queued) next thing", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("> next thing  · queued", l[0].c_str());
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
@@ -180,8 +180,19 @@ static void test_steering_above_queued(void) {
     s.steering = {"now"};
     s.queued = {"later"};
     const std::vector<std::string> l = lines(view(s));
-    TEST_ASSERT_EQUAL_STRING("(steering) now", l[0].c_str());
-    TEST_ASSERT_EQUAL_STRING("(queued) later", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("> now  · steering", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("> later  · queued", l[1].c_str());
+}
+
+static void test_steering_gap_below_streaming_answer(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::TextDelta{"a"}, 0);
+    s.steering = {"now"};
+    const std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL_STRING("a", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("> now  · steering", l[2].c_str());
 }
 
 static void test_narrow_status_keeps_model(void) {
@@ -403,6 +414,7 @@ int main(void) {
     RUN_TEST(test_prompt_gap_below_output);
     RUN_TEST(test_queued_above_prompt);
     RUN_TEST(test_steering_above_queued);
+    RUN_TEST(test_steering_gap_below_streaming_answer);
     RUN_TEST(test_narrow_status_keeps_model);
     RUN_TEST(test_spacing_matrix);
     RUN_TEST(test_long_text_item_renders_linearly);

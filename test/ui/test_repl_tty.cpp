@@ -303,7 +303,7 @@ static void test_recap_queued_during_turn(void) {
     t.type("hi\r");
     t.pump(200);
     t.type("/recap\r");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(queued) /recap"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> /recap  · queued"), t.screen().c_str());
 }
 
 /* A turn with no tool rounds never takes the steering line, so it runs as
@@ -314,11 +314,11 @@ static void test_steering_runs_next_when_turn_ends_first(void) {
     t.type("hi\r");
     t.pump(200);
     t.type("more\r");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(steering) more"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> more  · steering"), t.screen().c_str());
     for (int i = 0; i < 100 && t.count("Hello there") < 2; i++) t.pump(50);
     TEST_ASSERT_EQUAL_MESSAGE(2, t.count("Hello there"), t.screen().c_str());
     TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
-    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("(steering)"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("· steering"), t.screen().c_str());
 }
 
 static void test_alt_enter_queues_follow_up(void) {
@@ -327,7 +327,7 @@ static void test_alt_enter_queues_follow_up(void) {
     t.type("hi\r");
     t.pump(200);
     t.type("later\x1b\r");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(queued) later"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> later  · queued"), t.screen().c_str());
 }
 
 /* The follow-up round is already in flight when the line is typed, so
@@ -339,7 +339,7 @@ static void test_cancel_returns_steering_to_prompt(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("vector_db"), t.screen().c_str());
     t.pump(300);
     t.type("fix it\r");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("(steering) fix it"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> fix it  · steering"), t.screen().c_str());
     t.type("\x03");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
     t.pump(300);
