@@ -50,11 +50,15 @@ std::vector<Unit> units_of(const AppState& s) {
     return out;
 }
 
+Element user_line(const std::string& line, TextProps props = {}, const std::string& tag = "") {
+    std::vector<Element> spans = {Text({.color = "prompt"}, "> "), Text({}, line)};
+    if (!tag.empty()) spans.push_back(Text({}, "  · " + tag));
+    return Box({.width = Dim::pct(100), .background = "user_message_bg"}, {Text(props, std::move(spans))});
+}
+
 Element text_line(const TranscriptItem& it, const std::string& line) {
     switch (it.kind) {
-        case ItemKind::UserMessage:
-            return Box({.width = Dim::pct(100), .background = "user_message_bg"},
-                       {Text({}, {Text({.color = "prompt"}, "> "), Text({}, line)})});
+        case ItemKind::UserMessage: return user_line(line);
         case ItemKind::Error: return Text({.color = "error"}, line);
         case ItemKind::Notice:
             return Text({.color = it.level == Level::Error ? "error" : it.level == Level::Warn ? "warning" : "text"}, line);
@@ -243,10 +247,13 @@ Element App(const AppProps& p, Hooks& h) {
     }
     for (const ToolActivity& t : s.tools)
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
+    /* Pending input previews the user message it becomes: one gap above the block, none within it. */
+    const size_t pending_start = rows.size();
+    auto pending_margin = [&] { return rows.size() == pending_start && (last || rows.size() > transcript_rows) ? 1 : 0; };
     for (const std::string& q : s.steering)
-        rows.push_back(with_margin(Text({.dim = true}, "(steering) " + q), live_margin(ItemKind::Notice)));
+        rows.push_back(with_margin(user_line(q, {.dim = true}, "steering"), pending_margin()));
     for (const std::string& q : s.queued)
-        rows.push_back(with_margin(Text({.dim = true}, "(queued) " + q), live_margin(ItemKind::Notice)));
+        rows.push_back(with_margin(user_line(q, {.dim = true}, "queued"), pending_margin()));
     /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
     Element activity = activity_row(s);
     const bool above = last || rows.size() > transcript_rows;
