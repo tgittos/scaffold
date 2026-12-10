@@ -27,6 +27,7 @@
 #include "util/app_home.h"
 #include "util/config.h"
 #include "mock_api_server.h"
+#include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,7 +213,7 @@ static void append_tool_turn(AgentSession* session, APIType api_type, const char
     free(session->session_data.config.model);
     session->session_data.config.model = strdup(model);
 
-    TEST_ASSERT_EQUAL(0, conversation_append_assistant(session, "checking the directory",
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(session, "checking the directory", NULL,
                                                        &call, 1));
 }
 
@@ -267,6 +268,51 @@ void test_history_anthropic_wire_claude_model(void) {
     free(session.session_data.config.model);
 }
 
+/* The next round's request must carry the reasoning that produced the tool
+ * call, or the model re-derives its plan from scratch every round. */
+void test_history_openai_wire_keeps_reasoning(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+    session.model_registry = get_model_registry();
+    session.session_data.config.api_type = API_TYPE_LOCAL;
+    session.session_data.config.model = strdup("acme/supermodel-9000");
+
+    ToolCall call = {.id = (char*)"call_xyz", .name = (char*)"list_dir", .arguments = (char*)"{}"};
+    TEST_ASSERT_EQUAL(0, conversation_append_assistant(&session, "checking", "plan: list \"src\" first",
+                                                       &call, 1));
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    char buf[2048];
+    TEST_ASSERT_GREATER_THAN(0, format_openai_message(buf, sizeof(buf), last, 1));
+    cJSON* json = cJSON_Parse(buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(json, buf);
+    cJSON* reasoning = cJSON_GetObjectItem(json, "reasoning_content");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsString(reasoning), buf);
+    TEST_ASSERT_EQUAL_STRING("plan: list \"src\" first", reasoning->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsArray(cJSON_GetObjectItem(json, "tool_calls")));
+    cJSON_Delete(json);
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
+void test_history_openai_wire_omits_empty_reasoning(void) {
+    AgentSession session;
+    memset(&session, 0, sizeof(session));
+    init_conversation_history(&session.session_data.conversation);
+
+    append_tool_turn(&session, API_TYPE_LOCAL, "acme/supermodel-9000");
+
+    const ConversationMessage* last = &session.session_data.conversation.data[
+        session.session_data.conversation.count - 1];
+    TEST_ASSERT_NULL(strstr(last->content, "reasoning_content"));
+
+    cleanup_conversation_history(&session.session_data.conversation);
+    free(session.session_data.config.model);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -277,6 +323,8 @@ int main(void) {
     RUN_TEST(test_history_openai_wire_claude_model);
     RUN_TEST(test_history_openai_wire_unknown_model);
     RUN_TEST(test_history_anthropic_wire_claude_model);
+    RUN_TEST(test_history_openai_wire_keeps_reasoning);
+    RUN_TEST(test_history_openai_wire_omits_empty_reasoning);
 
     return UNITY_END();
 }

@@ -14,12 +14,17 @@
  *
  * @param session  The agent session
  * @param content  Assistant text content (may be NULL)
+ * @param reasoning Reasoning that produced the tool calls (may be NULL); kept
+ *                  as reasoning_content on the OpenAI wire so the next round
+ *                  sees it. The Anthropic wire drops it: replayed thinking
+ *                  blocks need the API's signature, which is not captured.
  * @param calls    Tool calls array (may be NULL when count == 0)
  * @param count    Number of tool calls
  * @return 0 on success, -1 on failure
  */
 int conversation_append_assistant(AgentSession* session,
                                   const char* content,
+                                  const char* reasoning,
                                   const ToolCall* calls,
                                   int count);
 

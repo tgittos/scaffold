@@ -739,7 +739,7 @@ graph TB
 
 ### Streaming Features
 - Real-time text streaming to console
-- Extended thinking content accumulation (Anthropic `thinking_delta`; OpenAI-compatible `delta.reasoning_content`, e.g. Qwen3 on omlx/vLLM), rendered dimmed and separated from the answer by exactly one blank line
+- Extended thinking content accumulation (Anthropic `thinking_delta`; OpenAI-compatible `delta.reasoning_content`, e.g. Qwen3 on omlx/vLLM), rendered dimmed and separated from the answer by exactly one blank line. On the OpenAI wire, the reasoning behind a round's tool calls is stored on that assistant message as `reasoning_content` and sent back with every later request; the Anthropic wire drops it, since replayed thinking blocks need a signature that is not captured
 - Tool call argument accumulation from deltas
 - Provider-specific SSE parsing (Anthropic events vs OpenAI data lines)
 - Configurable via `--no-stream` flag to disable

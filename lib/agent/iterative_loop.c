@@ -229,9 +229,12 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
                                                           rt.parsed.completion_tokens);
             }
 
-            conversation_append_assistant(session, assistant_content, tool_calls, call_count);
+            /* Without response text the reasoning is already the content. */
+            conversation_append_assistant(session, assistant_content,
+                                          rt.parsed.response_content ? rt.parsed.thinking_content : NULL,
+                                          tool_calls, call_count);
         } else {
-            conversation_append_assistant(session, assistant_content, NULL, 0);
+            conversation_append_assistant(session, assistant_content, NULL, NULL, 0);
 
             if (assistant_content != NULL && session->session_data.config.json_output_mode) {
                 json_output_assistant_text(assistant_content,

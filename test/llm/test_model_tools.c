@@ -179,7 +179,7 @@ void test_gpt_format_assistant_tool_message(void) {
         }
     };
     
-    char* gpt_msg = gpt_format_assistant_tool_message("Let me check the weather for you.",
+    char* gpt_msg = gpt_format_assistant_tool_message("Let me check the weather for you.", NULL,
                                                       tool_calls, 1);
     TEST_ASSERT_NOT_NULL(gpt_msg);
     TEST_ASSERT_NOT_NULL(strstr(gpt_msg, "\"tool_calls\":"));
