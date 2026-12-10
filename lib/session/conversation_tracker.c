@@ -398,6 +398,33 @@ static int add_message_to_history(ConversationHistory *history, const char *role
                     } else {
                         skip_storage = 1;
                     }
+                } else if (cJSON_IsArray(cJSON_GetObjectItem(json, "content"))) {
+                    /* Anthropic tool round: keep only its text blocks */
+                    cJSON* blocks = cJSON_GetObjectItem(json, "content");
+                    int has_tool_use = 0;
+                    size_t text_len = 0;
+                    cJSON* block = NULL;
+                    cJSON_ArrayForEach(block, blocks) {
+                        const char* type = cJSON_GetStringValue(cJSON_GetObjectItem(block, "type"));
+                        const char* text = cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"));
+                        if (type && strcmp(type, "tool_use") == 0) has_tool_use = 1;
+                        if (type && strcmp(type, "text") == 0 && text) text_len += strlen(text) + 1;
+                    }
+                    if (has_tool_use) {
+                        history->data[history->count - 1].has_tool_calls = 1;
+                        extracted_content = text_len > 0 ? calloc(1, text_len) : NULL;
+                        if (extracted_content) {
+                            cJSON_ArrayForEach(block, blocks) {
+                                const char* type = cJSON_GetStringValue(cJSON_GetObjectItem(block, "type"));
+                                const char* text = cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"));
+                                if (!type || strcmp(type, "text") != 0 || !text) continue;
+                                if (extracted_content[0] != '\0') strcat(extracted_content, "\n");
+                                strcat(extracted_content, text);
+                            }
+                            content_to_store = extracted_content;
+                        }
+                        if (extracted_content == NULL || extracted_content[0] == '\0') skip_storage = 1;
+                    }
                 }
                 cJSON_Delete(json);
             }
