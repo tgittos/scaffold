@@ -5,12 +5,6 @@ Match: patch
 """
 
 
-def _is_traversal_path(path: str) -> bool:
-    """Check if path contains directory traversal attempts."""
-    parts = path.replace('\\', '/').split('/')
-    return '..' in parts
-
-
 def _seek_sequence(lines, pattern, start=0):
     """Find the first contiguous occurrence of pattern lines within lines.
 
@@ -267,10 +261,6 @@ def apply_patch(patch: str) -> dict:
 
     for section in sections:
         file_path = section['path']
-
-        # Security: prevent directory traversal
-        if _is_traversal_path(file_path):
-            raise ValueError(f"Invalid path: directory traversal not allowed: {file_path}")
 
         p = Path(file_path).resolve()
 

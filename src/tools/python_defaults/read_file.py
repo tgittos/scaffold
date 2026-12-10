@@ -5,12 +5,6 @@ Match: path
 """
 
 
-def _is_traversal_path(path: str) -> bool:
-    """Check if path contains directory traversal attempts."""
-    parts = path.replace('\\', '/').split('/')
-    return '..' in parts
-
-
 def read_file(path: str, start_line: int = 1, end_line: int = None) -> dict:
     """Read file contents with optional line range. Use this to examine source code, configs, logs, or any text file. Prefer start_line/end_line for large files. Always read a file before editing it. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
@@ -23,10 +17,6 @@ def read_file(path: str, start_line: int = 1, end_line: int = None) -> dict:
         Dictionary with content (line-numbered text), total_lines, and range
     """
     from pathlib import Path
-
-    # Security check - prevent directory traversal
-    if _is_traversal_path(path):
-        raise ValueError("Invalid path: directory traversal not allowed")
 
     p = Path(path).resolve()
 

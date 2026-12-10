@@ -7,12 +7,6 @@ Match: path
 MAX_WRITE_SIZE = 50 * 1024 * 1024  # 50MB
 
 
-def _is_traversal_path(path: str) -> bool:
-    """Check if path contains directory traversal attempts."""
-    parts = path.replace('\\', '/').split('/')
-    return '..' in parts
-
-
 def write_file(path: str, content: str, mode: str = "write", backup: bool = False) -> dict:
     """Create a new file or overwrite/append to an existing file. For surgical edits to existing files, prefer apply_patch — it is safer and preserves surrounding code. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
@@ -28,10 +22,6 @@ def write_file(path: str, content: str, mode: str = "write", backup: bool = Fals
     from pathlib import Path
     from datetime import datetime
     import shutil
-
-    # Security check - prevent directory traversal
-    if _is_traversal_path(path):
-        raise ValueError("Invalid path: directory traversal not allowed")
 
     # Validate mode
     if mode not in ("write", "append"):
