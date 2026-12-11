@@ -21,6 +21,8 @@ public:
     void set(std::string s);
     bool apply(std::string_view action);  // false for unknown actions
     void attach_history(History* h) { history_ = h; }
+    /* Entries history browsing steps over, such as lines still waiting to be sent. */
+    void skip_history(std::vector<std::string> entries) { history_skip_ = std::move(entries); }
 
     bool searching() const { return searching_; }
     const std::string& search_query() const { return query_; }
@@ -56,6 +58,7 @@ private:
     size_t history_pos_ = 0;   // == history size while editing the new line
     bool browsing_ = false;
     std::string draft_;        // the line being edited before browsing history
+    std::vector<std::string> history_skip_;
     bool searching_ = false;
     std::string query_;
     size_t search_pos_ = 0;

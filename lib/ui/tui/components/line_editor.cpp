@@ -1,5 +1,6 @@
 #include "line_editor.hpp"
 
+#include <algorithm>
 #include <cctype>
 
 #include "../text/cluster.hpp"
@@ -105,8 +106,12 @@ void LineEditor::history_move(int dir) {
         history_pos_ = n;
         browsing_ = true;
     }
-    if (dir < 0 && history_pos_ == 0) return;
-    history_pos_ = dir < 0 ? history_pos_ - 1 : history_pos_ + 1;
+    size_t pos = history_pos_;
+    do {
+        if (dir < 0 && pos == 0) return;
+        pos = dir < 0 ? pos - 1 : pos + 1;
+    } while (pos < n && std::find(history_skip_.begin(), history_skip_.end(), history_->at(pos)) != history_skip_.end());
+    history_pos_ = pos;
     if (history_pos_ >= n) {
         text_ = draft_;
         browsing_ = false;
