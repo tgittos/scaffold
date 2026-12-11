@@ -247,18 +247,23 @@ Element App(const AppProps& p, Hooks& h) {
     }
     for (const ToolActivity& t : s.tools)
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
+    /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
+    Element activity = activity_row(s);
+    const bool above = last || rows.size() > transcript_rows;
+    const bool has_activity = static_cast<bool>(activity);
+    rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
     /* Pending input previews the user message it becomes: one gap above the block, none within it. */
-    const size_t pending_start = rows.size();
-    auto pending_margin = [&] { return rows.size() == pending_start && (last || rows.size() > transcript_rows) ? 1 : 0; };
+    bool first_pending = true;
+    auto pending_margin = [&] {
+        const int m = first_pending && (above || has_activity) ? 1 : 0;
+        first_pending = false;
+        return m;
+    };
     for (const std::string& q : s.steering)
         rows.push_back(with_margin(user_line(q, {.dim = true}, "steering"), pending_margin()));
     for (const std::string& q : s.queued)
         rows.push_back(with_margin(user_line(q, {.dim = true}, "queued"), pending_margin()));
-    /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
-    Element activity = activity_row(s);
-    const bool above = last || rows.size() > transcript_rows;
-    const int input_margin = activity || above ? 1 : 0;
-    rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
+    const int input_margin = has_activity || above || !first_pending ? 1 : 0;
     /* Keyed: the rows above come and go, and the prompt must keep its text. */
     if (s.choice) {
         /* The first line of the title is the heading; further lines are detail. */
@@ -279,8 +284,11 @@ Element App(const AppProps& p, Hooks& h) {
                                    .on_cancel = p.on_choose_cancel},
                                   "choice"));
     } else {
+        std::vector<std::string> pending = s.steering;
+        pending.insert(pending.end(), s.queued.begin(), s.queued.end());
         rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
                            {TextInput({.prompt = "> ",
+                                       .history_skip = std::move(pending),
                                        .on_submit = p.on_submit,
                                        .on_change = p.on_change,
                                        .on_eof = p.on_eof})}, "prompt"));

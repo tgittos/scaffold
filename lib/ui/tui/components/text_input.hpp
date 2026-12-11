@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "../core/element.hpp"
 #include "../input/focus.hpp"
@@ -16,6 +17,7 @@ struct TextInputProps {
     std::optional<char32_t> mask;
     FocusId focus_id = "input";
     bool use_history = true;
+    std::vector<std::string> history_skip;  // entries Up/Down step over
     Callback<void(std::string)> on_submit;
     Callback<void(const std::string&)> on_change;
     Callback<void()> on_eof;
