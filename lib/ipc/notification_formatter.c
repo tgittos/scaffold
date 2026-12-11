@@ -131,7 +131,7 @@ static char* format_task_completion(const char* content) {
     size_t size = 256 + strlen(tail_str) + strlen(command_str) + strlen(path_str);
     char* formatted = malloc(size);
     if (formatted != NULL) {
-        snprintf(formatted, size, "[Background task %s %s after %ds]\nCommand: %s\nFull output: %s\nLast lines:\n%s",
+        snprintf(formatted, size, "[Background task %s finished: %s after %ds]\nCommand: %s\nFull output: %s\nLast lines:\n%s",
                  cJSON_IsString(id) ? id->valuestring : "unknown", outcome,
                  cJSON_IsNumber(elapsed) ? elapsed->valueint : 0, command_str, path_str, tail_str);
     }
@@ -254,7 +254,7 @@ char* notification_format_for_llm(const notification_bundle_t* bundle) {
     }
 
     char* ptr = result;
-    int written = snprintf(ptr, total_size, "[INCOMING AGENT MESSAGES]\n\n");
+    int written = snprintf(ptr, total_size, "[harness notice] Delivered by scaffold, not typed by the user:\n\n");
     ptr += written;
     size_t remaining = total_size - written;
 
@@ -291,7 +291,7 @@ char* notification_format_for_llm(const notification_bundle_t* bundle) {
     }
 
     if (remaining > 64) {
-        snprintf(ptr, remaining, "\nPlease review and respond to these messages.\n");
+        snprintf(ptr, remaining, "\nHandle these before anything else. A task reported finished here is no longer running.\n");
     }
 
     return result;
