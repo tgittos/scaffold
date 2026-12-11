@@ -6,7 +6,7 @@ Match: path
 
 
 def read_file(path: str, start_line: int = 1, end_line: int = None) -> dict:
-    """Read file contents with optional line range. Use this to examine source code, configs, logs, or any text file. Prefer start_line/end_line for large files. Always read a file before editing it. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
+    """Read file contents with optional line range. Use this to examine source code, configs, logs, or any text file. Prefer start_line/end_line for large files. Image files (.png, .jpg, .jpeg, .gif, .webp) are attached to the result so you can see them. Always read a file before editing it. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
     Args:
         path: Path to the file to read
@@ -14,7 +14,8 @@ def read_file(path: str, start_line: int = 1, end_line: int = None) -> dict:
         end_line: Ending line number (1-based inclusive, default: None for end of file)
 
     Returns:
-        Dictionary with content (line-numbered text), total_lines, and range
+        Dictionary with content (line-numbered text), total_lines, and range;
+        for an image, content describes it and image holds its path and mime_type
     """
     from pathlib import Path
 
@@ -25,6 +26,20 @@ def read_file(path: str, start_line: int = 1, end_line: int = None) -> dict:
 
     if not p.is_file():
         raise ValueError(f"Not a file: {path}")
+
+    image_types = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+                   '.gif': 'image/gif', '.webp': 'image/webp'}
+    mime = image_types.get(p.suffix.lower())
+    if mime:
+        size = p.stat().st_size
+        max_image = 20 * 1024 * 1024
+        if size > max_image:
+            raise ValueError(f"Image too large (>{max_image} bytes): {path}")
+        return {
+            "success": True,
+            "content": f"[image: {p.name}, {size} bytes, {mime}]",
+            "image": {"path": str(p), "mime_type": mime}
+        }
 
     # Check file size (1MB limit)
     max_size = 1024 * 1024

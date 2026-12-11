@@ -215,6 +215,8 @@ Supported formats: PNG, JPEG, GIF, WebP.
 
 The image is base64-encoded and sent to the LLM alongside your message. This requires a model that supports vision (most modern models do).
 
+The model can also look at an image itself: `read_file` on a PNG, JPEG, GIF or WebP file (up to 20 MB) attaches the image to its result.
+
 ## Session controls
 
 | Action | Key/Command |

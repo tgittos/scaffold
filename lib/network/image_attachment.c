@@ -1,5 +1,7 @@
 #include "image_attachment.h"
 #include <mbedtls/base64.h>
+#include <cJSON.h>
+#include <sys/stat.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,4 +203,71 @@ void image_attachment_cleanup(ImageParseResult *result) {
     result->items = NULL;
     result->count = 0;
     result->cleaned_text = NULL;
+}
+
+void image_attachment_free(ImageAttachment *img) {
+    if (img == NULL) return;
+    free(img->filename);
+    free(img->mime_type);
+    free(img->base64_data);
+    img->filename = NULL;
+    img->mime_type = NULL;
+    img->base64_data = NULL;
+}
+
+/* The path of a supported image a tool result names, or NULL. */
+static char *tool_result_image_path(const char *content) {
+    if (content == NULL || strstr(content, "\"image\"") == NULL) return NULL;
+    cJSON *root = cJSON_Parse(content);
+    cJSON *image = root ? cJSON_GetObjectItem(root, "image") : NULL;
+    cJSON *path = image ? cJSON_GetObjectItem(image, "path") : NULL;
+    char *result = NULL;
+    if (cJSON_IsString(path)) {
+        const char *ext = find_extension(path->valuestring);
+        if (ext != NULL && is_image_extension(ext)) result = strdup(path->valuestring);
+    }
+    cJSON_Delete(root);
+    return result;
+}
+
+int image_attachment_from_tool_result(const char *content, ImageAttachment *out) {
+    if (out == NULL || image_attachment_tool_result_size(content) == 0) return -1;
+    char *path = tool_result_image_path(content);
+    if (path == NULL) return -1;
+
+    size_t b64_len = 0;
+    char *b64 = read_file_base64(path, &b64_len);
+    if (b64 == NULL) {
+        free(path);
+        return -1;
+    }
+    out->filename = strdup(find_basename(path));
+    out->mime_type = strdup(mime_from_extension(find_extension(path)));
+    out->base64_data = b64;
+    free(path);
+    if (out->filename == NULL || out->mime_type == NULL) {
+        image_attachment_free(out);
+        return -1;
+    }
+    return 0;
+}
+
+size_t image_attachment_tool_result_size(const char *content) {
+    char *path = tool_result_image_path(content);
+    if (path == NULL) return 0;
+    struct stat st;
+    size_t size = 0;
+    if (stat(path, &st) == 0 && st.st_size > 0 && (size_t)st.st_size <= IMAGE_ATTACHMENT_MAX_SIZE) {
+        size = ((size_t)st.st_size + 2) / 3 * 4 + 256;
+    }
+    free(path);
+    return size;
+}
+
+char *image_attachment_data_uri(const ImageAttachment *img) {
+    if (img == NULL || img->mime_type == NULL || img->base64_data == NULL) return NULL;
+    size_t len = strlen(img->mime_type) + strlen(img->base64_data) + 16;
+    char *uri = malloc(len);
+    if (uri != NULL) snprintf(uri, len, "data:%s;base64,%s", img->mime_type, img->base64_data);
+    return uri;
 }

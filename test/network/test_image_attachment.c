@@ -1,7 +1,10 @@
 #include "network/api_common.h"
 #include "network/image_attachment.h"
 #include "session/conversation_tracker.h"
+#include "llm/llm_provider.h"
+#include "util/config.h"
 #include "unity.h"
+#include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -221,6 +224,120 @@ void test_empty_string(void) {
     image_attachment_cleanup(&result);
 }
 
+
+/* ---------- Images named by tool results ---------- */
+
+static char tool_content[1024];
+
+static const char *image_tool_result(const char *path) {
+    snprintf(tool_content, sizeof(tool_content),
+             "{\"success\": true, \"content\": \"[image: x.png]\", "
+             "\"image\": {\"path\": \"%s\", \"mime_type\": \"image/png\"}}", path);
+    return tool_content;
+}
+
+static cJSON *build_messages(const ConversationHistory *history, MessageFormatter formatter, int top_level) {
+    size_t size = calculate_messages_buffer_size(NULL, history, NULL);
+    char *buffer = malloc(size + 2);
+    TEST_ASSERT_NOT_NULL(buffer);
+    buffer[0] = '[';
+    int written = build_messages_json(buffer + 1, size, NULL, history, NULL, formatter, top_level);
+    TEST_ASSERT_TRUE_MESSAGE(written > 0, "build_messages_json failed");
+    buffer[written + 1] = ']';
+    buffer[written + 2] = '\0';
+    cJSON *messages = cJSON_Parse(buffer);
+    TEST_ASSERT_NOT_NULL_MESSAGE(messages, buffer);
+    free(buffer);
+    return messages;
+}
+
+void test_tool_result_image_loads(void) {
+    ImageAttachment img = {0};
+    TEST_ASSERT_EQUAL(0, image_attachment_from_tool_result(image_tool_result(test_png_path), &img));
+    TEST_ASSERT_EQUAL_STRING("image/png", img.mime_type);
+    TEST_ASSERT_TRUE(strlen(img.base64_data) > 0);
+    image_attachment_free(&img);
+}
+
+void test_tool_result_without_image(void) {
+    ImageAttachment img = {0};
+    TEST_ASSERT_EQUAL(-1, image_attachment_from_tool_result("{\"success\": true, \"content\": \"hi\"}", &img));
+    TEST_ASSERT_EQUAL(-1, image_attachment_from_tool_result("plain text", &img));
+    TEST_ASSERT_EQUAL(-1, image_attachment_from_tool_result(image_tool_result("/nonexistent/x.png"), &img));
+    TEST_ASSERT_NULL(img.base64_data);
+}
+
+void test_anthropic_tool_result_carries_image(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+    append_tool_message(&history, image_tool_result(test_png_path), "call_1", "read_file");
+
+    cJSON *messages = build_messages(&history, format_anthropic_message, 1);
+    cJSON *result = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetArrayItem(messages, 0), "content"), 0);
+    TEST_ASSERT_EQUAL_STRING("tool_result", cJSON_GetObjectItem(result, "type")->valuestring);
+    cJSON *parts = cJSON_GetObjectItem(result, "content");
+    TEST_ASSERT_TRUE(cJSON_IsArray(parts));
+    TEST_ASSERT_EQUAL_STRING("text", cJSON_GetObjectItem(cJSON_GetArrayItem(parts, 0), "type")->valuestring);
+    cJSON *image = cJSON_GetArrayItem(parts, 1);
+    TEST_ASSERT_EQUAL_STRING("image", cJSON_GetObjectItem(image, "type")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("image/png",
+        cJSON_GetObjectItem(cJSON_GetObjectItem(image, "source"), "media_type")->valuestring);
+
+    cJSON_Delete(messages);
+    cleanup_conversation_history(&history);
+}
+
+/* OpenAI chat tool messages are text-only, so images follow the whole batch. */
+void test_openai_images_follow_tool_batch(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+    append_tool_message(&history, image_tool_result(test_png_path), "call_1", "read_file");
+    append_tool_message(&history, "{\"success\": true}", "call_2", "shell");
+
+    cJSON *messages = build_messages(&history, format_openai_message, 0);
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(messages));
+    TEST_ASSERT_TRUE(cJSON_IsString(cJSON_GetObjectItem(cJSON_GetArrayItem(messages, 0), "content")));
+    TEST_ASSERT_EQUAL_STRING("tool", cJSON_GetObjectItem(cJSON_GetArrayItem(messages, 1), "role")->valuestring);
+    cJSON *user = cJSON_GetArrayItem(messages, 2);
+    TEST_ASSERT_EQUAL_STRING("user", cJSON_GetObjectItem(user, "role")->valuestring);
+    cJSON *parts = cJSON_GetObjectItem(user, "content");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(parts));
+    TEST_ASSERT_EQUAL_STRING("image_url", cJSON_GetObjectItem(cJSON_GetArrayItem(parts, 1), "type")->valuestring);
+
+    cJSON_Delete(messages);
+    cleanup_conversation_history(&history);
+}
+
+void test_codex_images_follow_tool_batch(void) {
+    TEST_ASSERT_EQUAL(0, config_init());
+    LLMProvider *provider = detect_provider_for_url(get_provider_registry(),
+        "https://chatgpt.com/backend-api/codex/responses");
+    TEST_ASSERT_NOT_NULL(provider);
+
+    ConversationHistory history;
+    init_conversation_history(&history);
+    append_tool_message(&history, image_tool_result(test_png_path), "call_1", "read_file");
+    char *payload = provider->build_request_json(provider, "test-model", NULL, &history, "", 100, NULL);
+    cleanup_conversation_history(&history);
+    TEST_ASSERT_NOT_NULL(payload);
+
+    cJSON *root = cJSON_Parse(payload);
+    cJSON *input = cJSON_GetObjectItem(root, "input");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(input));
+    cJSON *output = cJSON_GetArrayItem(input, 0);
+    TEST_ASSERT_EQUAL_STRING("function_call_output", cJSON_GetObjectItem(output, "type")->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsString(cJSON_GetObjectItem(output, "output")));
+    cJSON *user = cJSON_GetArrayItem(input, 1);
+    TEST_ASSERT_EQUAL_STRING("user", cJSON_GetObjectItem(user, "role")->valuestring);
+    cJSON *image = cJSON_GetArrayItem(cJSON_GetObjectItem(user, "content"), 1);
+    TEST_ASSERT_EQUAL_STRING("input_image", cJSON_GetObjectItem(image, "type")->valuestring);
+    TEST_ASSERT_EQUAL(0, strncmp(cJSON_GetObjectItem(image, "image_url")->valuestring, "data:image/png;base64,", 22));
+
+    cJSON_Delete(root);
+    free(payload);
+    config_cleanup();
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_no_images);
@@ -236,5 +353,10 @@ int main(void) {
     RUN_TEST(test_cleanup_idempotent);
     RUN_TEST(test_at_sign_at_end_of_string);
     RUN_TEST(test_empty_string);
+    RUN_TEST(test_tool_result_image_loads);
+    RUN_TEST(test_tool_result_without_image);
+    RUN_TEST(test_anthropic_tool_result_carries_image);
+    RUN_TEST(test_openai_images_follow_tool_batch);
+    RUN_TEST(test_codex_images_follow_tool_batch);
     return UNITY_END();
 }
