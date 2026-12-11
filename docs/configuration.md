@@ -147,9 +147,9 @@ Set `effort` to pass a reasoning-effort hint to the provider: `low`, `medium`, `
 
 Leaving it unset sends nothing; the request body is unchanged either way. An unrecognized value is ignored with a warning instead of being sent. There is no per-model override — the `models` section only maps tier names to model IDs.
 
-## Per-round status line
+## Near-limit notice
 
-Each round of a tool-calling turn appends a line like `[status] iteration 3/200 · context 41200/200000 tokens · elapsed 4m12s` to the newest message of that round's outgoing request. It tells the model where it stands against the per-turn iteration cap, the context window, and how long the session has been running, so it can pace itself. The context segment is left out when the context window is unknown. The line is attached to the request only — it is never written to conversation history, memory, or the system prompt, and there is no config key for it.
+When a round of a tool-calling turn is in the last tenth of the per-turn iteration cap (180 of 200 onward) or its prompt uses at least 80% of the context window, scaffold adds a line like `[harness notice] iteration 182/200 · context 41200/200000 tokens` to that round's outgoing request, so the model can wrap up or save findings before a limit. After a tool result it is sent as its own user message, never inside the tool output. The context segment is left out when the context window is unknown. The line is attached to the request only — it is never written to conversation history, memory, or the system prompt, and there is no config key for it.
 
 ## Tool execution
 

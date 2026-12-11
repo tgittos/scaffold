@@ -181,10 +181,20 @@ char* api_common_append_status(const char* payload_json, const char* status_line
     cJSON* last = cJSON_GetArrayItem(messages, count - 1);
     if (last == NULL) { cJSON_Delete(root); return NULL; }
 
+    cJSON* role = cJSON_GetObjectItem(last, "role");
     cJSON* content = cJSON_GetObjectItem(last, "content");
     int attached = 0;
 
-    if (cJSON_IsString(content)) {
+    if (cJSON_IsArray(content)) {
+        cJSON* block = cJSON_CreateObject();
+        if (block != NULL) {
+            cJSON_AddStringToObject(block, "type", "text");
+            cJSON_AddStringToObject(block, "text", status_line);
+            cJSON_AddItemToArray(content, block);
+            attached = 1;
+        }
+    } else if (cJSON_IsString(content) && cJSON_IsString(role) &&
+               strcmp(role->valuestring, "user") == 0) {
         size_t len = strlen(content->valuestring) + strlen(status_line) + 4;
         char* buf = malloc(len);
         if (buf != NULL) {
@@ -193,27 +203,15 @@ char* api_common_append_status(const char* payload_json, const char* status_line
             free(buf);
             attached = 1;
         }
-    } else if (cJSON_IsArray(content)) {
-        cJSON* block = cJSON_CreateObject();
-        if (block != NULL) {
-            cJSON_AddStringToObject(block, "type", "text");
-            cJSON_AddStringToObject(block, "text", status_line);
-            cJSON_AddItemToArray(content, block);
-            attached = 1;
-        }
     } else {
-        /* Codex function_call_output items carry the tool result in "output",
-         * not "content". */
-        cJSON* output = cJSON_GetObjectItem(last, "output");
-        if (cJSON_IsString(output)) {
-            size_t len = strlen(output->valuestring) + strlen(status_line) + 4;
-            char* buf = malloc(len);
-            if (buf != NULL) {
-                snprintf(buf, len, "%s\n\n%s", output->valuestring, status_line);
-                cJSON_ReplaceItemInObject(last, "output", cJSON_CreateString(buf));
-                free(buf);
-                attached = 1;
-            }
+        /* Appended to a tool result it would read as tool output, so it
+         * goes in its own user message. */
+        cJSON* msg = cJSON_CreateObject();
+        if (msg != NULL) {
+            cJSON_AddStringToObject(msg, "role", "user");
+            cJSON_AddStringToObject(msg, "content", status_line);
+            cJSON_AddItemToArray(messages, msg);
+            attached = 1;
         }
     }
 

@@ -53,7 +53,6 @@ typedef struct AgentSession {
     int first_turn_context_injected;    /**< Flag: repo context already injected */
     struct message_queue* steering_queue; /**< Lines the REPL steers into the running turn; NULL outside the interactive terminal */
     const char* mode_name;              /**< Session mode reported to plugins ("repl", "oneshot", ...); set before session_init, NULL when unknown */
-    time_t started_at;                  /**< Wall-clock time session_init() ran; used for the per-round status line */
     int mcp_trust_prompt_enabled;       /**< 1 when session_init() may ask whether to trust a project's MCP servers (interactive terminal only); set before session_init() */
     int mcp_background;                 /**< 1 when MCP servers connect on background threads after session_mcp_start_background() instead of inside session_init(); set before session_init() */
     int mcp_json_summary;               /**< 1 when the synchronous MCP summary is a JSONL event on stdout rather than a stderr line; set before session_init() */

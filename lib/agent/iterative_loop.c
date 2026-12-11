@@ -22,7 +22,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-#include <time.h>
 #include <unistd.h>
 
 #define STREAM_RETRY_MAX 3
@@ -41,20 +40,11 @@ static bool is_blank(const char* s) {
 }
 
 char* iterative_loop_format_status(int iteration, int max_iterations,
-                                   int context_used, int context_window,
-                                   long elapsed_sec) {
-    if (elapsed_sec < 0) elapsed_sec = 0;
-
-    char elapsed_buf[32];
-    if (elapsed_sec >= 3600) {
-        long hours = elapsed_sec / 3600;
-        long minutes = (elapsed_sec % 3600) / 60;
-        snprintf(elapsed_buf, sizeof(elapsed_buf), "%ldh%02ldm", hours, minutes);
-    } else {
-        long minutes = elapsed_sec / 60;
-        long seconds = elapsed_sec % 60;
-        snprintf(elapsed_buf, sizeof(elapsed_buf), "%ldm%02lds", minutes, seconds);
-    }
+                                   int context_used, int context_window) {
+    int near_cap = iteration * 10 >= max_iterations * 9;
+    int near_window = context_window > 0 &&
+                      (long long)context_used * 10 >= (long long)context_window * 8;
+    if (!near_cap && !near_window) return NULL;
 
     char context_buf[64] = "";
     if (context_window > 0) {
@@ -62,11 +52,11 @@ char* iterative_loop_format_status(int iteration, int max_iterations,
                  context_used, context_window);
     }
 
-    size_t len = 128 + strlen(context_buf);
+    size_t len = 64 + strlen(context_buf);
     char* result = malloc(len);
     if (result == NULL) return NULL;
-    snprintf(result, len, "[status] iteration %d/%d%s \xc2\xb7 elapsed %s",
-             iteration, max_iterations, context_buf, elapsed_buf);
+    snprintf(result, len, "[harness notice] iteration %d/%d%s",
+             iteration, max_iterations, context_buf);
     return result;
 }
 
@@ -128,12 +118,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         LLMRoundTripResult rt;
         LOG_DEBUG("Making API request for tool loop iteration %d", loop_count);
 
-        long elapsed_sec = (long)difftime(time(NULL), session->started_at);
         char* status_line = iterative_loop_format_status(
             loop_count, ITERATIVE_LOOP_MAX_ITERATIONS,
             token_usage.total_prompt_tokens,
-            session->session_data.config.context_window,
-            elapsed_sec);
+            session->session_data.config.context_window);
 
         DispatchDecision dispatch = message_dispatcher_select_mode(session);
         /* Streaming callbacks display text/thinking live; only the buffered
