@@ -179,12 +179,12 @@ void test_format_for_llm_with_messages(void) {
     char* formatted = notification_format_for_llm(bundle);
     TEST_ASSERT_NOT_NULL(formatted);
 
-    TEST_ASSERT_NOT_NULL(strstr(formatted, "[INCOMING AGENT MESSAGES]"));
+    TEST_ASSERT_EQUAL_INT(0, strncmp(formatted, "[harness notice]", 16));
     TEST_ASSERT_NOT_NULL(strstr(formatted, "Direct from sender-agent"));
     TEST_ASSERT_NOT_NULL(strstr(formatted, "Hello from sender"));
     TEST_ASSERT_NOT_NULL(strstr(formatted, "Channel #llm-channel"));
     TEST_ASSERT_NOT_NULL(strstr(formatted, "Channel broadcast"));
-    TEST_ASSERT_NOT_NULL(strstr(formatted, "Please review and respond"));
+    TEST_ASSERT_NULL(strstr(formatted, "INCOMING AGENT MESSAGES"));
 
     free(formatted);
     notification_bundle_destroy(bundle);
@@ -208,7 +208,7 @@ void test_format_for_llm_task_completion(void) {
 
     char* formatted = notification_format_for_llm(bundle);
     TEST_ASSERT_NOT_NULL(formatted);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(formatted, "[Background task task-1 exited with code 2 after 41s]"), formatted);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(formatted, "[Background task task-1 finished: exited with code 2 after 41s]"), formatted);
     TEST_ASSERT_NOT_NULL(strstr(formatted, "Command: make test"));
     TEST_ASSERT_NOT_NULL(strstr(formatted, "Full output: /tmp/out/task-1.log"));
     TEST_ASSERT_NOT_NULL(strstr(formatted, "FAIL foo"));

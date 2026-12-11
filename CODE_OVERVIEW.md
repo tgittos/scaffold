@@ -141,7 +141,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`agent_identity.c/h`** - Thread-safe agent identity management (ID, parent ID, subagent status)
 - **`message_store.c/h`** - SQLite-backed inter-agent messaging storage (direct messages, pub/sub channels, peek-then-consume API). `message_cleanup_channel_messages()` is UNSCOPED (trims every non-persistent channel in the store); `message_cleanup_channel_messages_by_prefix(store, name_prefix, max_age_seconds)` scopes the same delete to channels whose id starts with `name_prefix`, for callers (like `orchestrator/goal_progress.c`) that own one channel namespace in a store shared across projects/agents. `channel_set_persistent()` flips a channel's `is_persistent` flag post-creation.
 - **`message_poller.c/h`** - Background thread for polling new messages with PipeNotifier integration
-- **`notification_formatter.c/h`** - Formats messages for LLM context injection
+- **`notification_formatter.c/h`** - Formats messages for LLM context injection as one `[harness notice]` text, which the REPL and supervisor add to the conversation as a user message
 
 #### `lib/ui/` - User Interface Components
 - **`ui.h`** - Public UI API header

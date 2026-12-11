@@ -306,7 +306,7 @@ static void process_pending_notifications(AgentSession* session) {
         if (notification_text != NULL) {
             LOG_DEBUG("Processing %d incoming messages", total_count);
             append_conversation_message(&session->session_data.conversation,
-                                        "system", notification_text);
+                                        "user", notification_text);
             if (g_executor != NULL) {
                 start_continue_turn();
             }
