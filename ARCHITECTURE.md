@@ -1324,7 +1324,7 @@ lib/
 │   ├── streaming.c/h       # SSE streaming infrastructure
 │   ├── api_error.c/h       # Enhanced error handling with retries
 │   ├── embedded_cacert.c/h # Embedded Mozilla CA certificate bundle
-│   └── image_attachment.c/h # Image attachment parsing (@path to base64)
+│   └── image_attachment.c/h # @path and tool-result images to base64
 ├── plugin/                 # Plugin system
 │   ├── plugin_manager.c/h  # Plugin discovery, spawning, lifecycle, IPC
 │   ├── plugin_protocol.c/h # JSON-RPC 2.0 protocol serialization

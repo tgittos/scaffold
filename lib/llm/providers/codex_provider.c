@@ -29,6 +29,36 @@ const char *codex_get_account_id(void) {
     return tl_account_id[0] ? tl_account_id : NULL;
 }
 
+/* function_call_output carries text only, so the images the tool results in
+ * conversation[start, end) name follow the batch as one user input item. */
+static void add_tool_batch_images(cJSON *input, const ConversationHistory *conversation,
+                                  size_t start, size_t end) {
+    cJSON *parts = cJSON_CreateArray();
+    if (parts == NULL) return;
+    cJSON *text = cJSON_CreateObject();
+    cJSON_AddStringToObject(text, "type", "input_text");
+    cJSON_AddStringToObject(text, "text", "Images from the tool results above.");
+    cJSON_AddItemToArray(parts, text);
+    for (size_t i = start; i < end; i++) {
+        ImageAttachment img = {0};
+        if (image_attachment_from_tool_result(conversation->data[i].content, &img) != 0) continue;
+        char *uri = image_attachment_data_uri(&img);
+        if (uri != NULL) {
+            cJSON *image = cJSON_CreateObject();
+            cJSON_AddStringToObject(image, "type", "input_image");
+            cJSON_AddStringToObject(image, "image_url", uri);
+            cJSON_AddItemToArray(parts, image);
+            free(uri);
+        }
+        image_attachment_free(&img);
+    }
+    if (cJSON_GetArraySize(parts) < 2) { cJSON_Delete(parts); return; }
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "role", "user");
+    cJSON_AddItemToObject(item, "content", parts);
+    cJSON_AddItemToArray(input, item);
+}
+
 static int codex_detect_provider(const char *api_url) {
     if (!api_url) return 0;
     return strstr(api_url, CODEX_URL_PATTERN) != NULL;
@@ -72,9 +102,11 @@ static char *codex_build_request_json(const LLMProvider *provider,
 
     /* Add conversation history messages */
     if (conversation->data) {
+        size_t tool_batch_start = 0;
         for (size_t i = 0; i < conversation->count; i++) {
             ConversationMessage *msg = &conversation->data[i];
             if (!msg->role || !msg->content) continue;
+            if (strcmp(msg->role, "tool") != 0) tool_batch_start = i + 1;
             /* Skip system messages (handled by instructions) */
             if (strcmp(msg->role, "system") == 0) continue;
 
@@ -85,6 +117,10 @@ static char *codex_build_request_json(const LLMProvider *provider,
                 cJSON_AddStringToObject(item, "call_id", msg->tool_call_id);
                 cJSON_AddStringToObject(item, "output", msg->content);
                 cJSON_AddItemToArray(input, item);
+                const ConversationMessage *next = i + 1 < conversation->count ? &conversation->data[i + 1] : NULL;
+                if (next == NULL || next->role == NULL || strcmp(next->role, "tool") != 0) {
+                    add_tool_batch_images(input, conversation, tool_batch_start, i + 1);
+                }
                 continue;
             }
 

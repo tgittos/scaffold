@@ -29,6 +29,52 @@ void api_common_clear_pending_images(void) {
     g_pending_image_count = 0;
 }
 
+static cJSON *text_part(const char *text) {
+    cJSON *part = cJSON_CreateObject();
+    if (part == NULL) return NULL;
+    cJSON_AddStringToObject(part, "type", "text");
+    cJSON_AddStringToObject(part, "text", text);
+    return part;
+}
+
+/* An Anthropic image block or an OpenAI image_url part. */
+static cJSON *image_part(const ImageAttachment *img, int is_anthropic) {
+    cJSON *part = cJSON_CreateObject();
+    if (part == NULL) return NULL;
+    if (is_anthropic) {
+        cJSON_AddStringToObject(part, "type", "image");
+        cJSON *source = cJSON_CreateObject();
+        if (source) {
+            cJSON_AddStringToObject(source, "type", "base64");
+            cJSON_AddStringToObject(source, "media_type", img->mime_type);
+            cJSON_AddStringToObject(source, "data", img->base64_data);
+            cJSON_AddItemToObject(part, "source", source);
+        }
+    } else {
+        cJSON_AddStringToObject(part, "type", "image_url");
+        cJSON *image_url = cJSON_CreateObject();
+        char *data_uri = image_attachment_data_uri(img);
+        if (image_url && data_uri) cJSON_AddStringToObject(image_url, "url", data_uri);
+        free(data_uri);
+        if (image_url) cJSON_AddItemToObject(part, "image_url", image_url);
+    }
+    return part;
+}
+
+/* The tool result text followed by the image it names, or NULL when it names
+ * none. */
+static cJSON *tool_result_parts(const char *content, int is_anthropic) {
+    ImageAttachment img = {0};
+    if (image_attachment_from_tool_result(content, &img) != 0) return NULL;
+    cJSON *parts = cJSON_CreateArray();
+    if (parts != NULL) {
+        cJSON_AddItemToArray(parts, text_part(content));
+        cJSON_AddItemToArray(parts, image_part(&img, is_anthropic));
+    }
+    image_attachment_free(&img);
+    return parts;
+}
+
 static char *format_user_message_with_images(const char *text, int is_anthropic) {
     cJSON *msg = cJSON_CreateObject();
     if (msg == NULL) return NULL;
@@ -38,46 +84,13 @@ static char *format_user_message_with_images(const char *text, int is_anthropic)
     cJSON *content = cJSON_CreateArray();
     if (content == NULL) { cJSON_Delete(msg); return NULL; }
 
-    /* Text part */
-    cJSON *text_part = cJSON_CreateObject();
-    if (text_part == NULL) { cJSON_Delete(msg); cJSON_Delete(content); return NULL; }
-    cJSON_AddStringToObject(text_part, "type", "text");
-    cJSON_AddStringToObject(text_part, "text", text);
-    cJSON_AddItemToArray(content, text_part);
+    cJSON *text_json = text_part(text);
+    if (text_json == NULL) { cJSON_Delete(msg); cJSON_Delete(content); return NULL; }
+    cJSON_AddItemToArray(content, text_json);
 
-    /* Image parts */
     for (size_t i = 0; i < g_pending_image_count; i++) {
-        const ImageAttachment *img = &g_pending_images[i];
-        cJSON *img_part = cJSON_CreateObject();
-        if (img_part == NULL) continue;
-
-        if (is_anthropic) {
-            cJSON_AddStringToObject(img_part, "type", "image");
-            cJSON *source = cJSON_CreateObject();
-            if (source) {
-                cJSON_AddStringToObject(source, "type", "base64");
-                cJSON_AddStringToObject(source, "media_type", img->mime_type);
-                cJSON_AddStringToObject(source, "data", img->base64_data);
-                cJSON_AddItemToObject(img_part, "source", source);
-            }
-        } else {
-            cJSON_AddStringToObject(img_part, "type", "image_url");
-            cJSON *image_url = cJSON_CreateObject();
-            if (image_url) {
-                /* Build data URI: data:<mime>;base64,<data> */
-                size_t uri_len = strlen(img->mime_type) + strlen(img->base64_data) + 16;
-                char *data_uri = malloc(uri_len);
-                if (data_uri) {
-                    snprintf(data_uri, uri_len, "data:%s;base64,%s",
-                             img->mime_type, img->base64_data);
-                    cJSON_AddStringToObject(image_url, "url", data_uri);
-                    free(data_uri);
-                }
-                cJSON_AddItemToObject(img_part, "image_url", image_url);
-            }
-        }
-
-        cJSON_AddItemToArray(content, img_part);
+        cJSON *img_part = image_part(&g_pending_images[i], is_anthropic);
+        if (img_part != NULL) cJSON_AddItemToArray(content, img_part);
     }
 
     cJSON_AddItemToObject(msg, "content", content);
@@ -112,6 +125,9 @@ size_t calculate_messages_buffer_size(const SystemPromptParts* system_prompt,
         }
         size_t msg_size = strlen(conversation->data[i].role) +
                          strlen(conversation->data[i].content) * 2 + 100;
+        if (strcmp(conversation->data[i].role, "tool") == 0) {
+            msg_size += image_attachment_tool_result_size(conversation->data[i].content);
+        }
 
         if (history_len > SIZE_MAX - msg_size) {
             return SIZE_MAX;
@@ -286,6 +302,36 @@ int format_openai_message(char* buffer, size_t buffer_size,
     return written;
 }
 
+/* OpenAI chat tool messages hold text only, so the images the tool results in
+ * conversation[start, end) name follow the batch as one user message. Returns
+ * the bytes written: 0 when they name none, -1 when the buffer is too small. */
+static int format_tool_batch_images(char* buffer, size_t buffer_size,
+                                    const ConversationHistory* conversation,
+                                    size_t start, size_t end) {
+    cJSON* parts = cJSON_CreateArray();
+    if (parts == NULL) return -1;
+    cJSON_AddItemToArray(parts, text_part("Images from the tool results above."));
+    for (size_t i = start; i < end; i++) {
+        ImageAttachment img = {0};
+        if (image_attachment_from_tool_result(conversation->data[i].content, &img) != 0) continue;
+        cJSON_AddItemToArray(parts, image_part(&img, 0));
+        image_attachment_free(&img);
+    }
+    if (cJSON_GetArraySize(parts) < 2) { cJSON_Delete(parts); return 0; }
+
+    cJSON* json = cJSON_CreateObject();
+    if (json == NULL) { cJSON_Delete(parts); return -1; }
+    cJSON_AddStringToObject(json, "role", "user");
+    cJSON_AddItemToObject(json, "content", parts);
+    char* message_json = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    if (message_json == NULL) return -1;
+
+    int written = snprintf(buffer, buffer_size, ", %s", message_json);
+    free(message_json);
+    return written < 0 || (size_t)written >= buffer_size ? -1 : written;
+}
+
 int format_anthropic_message(char* buffer, size_t buffer_size,
                             const ConversationMessage* message,
                             int is_first_message) {
@@ -306,7 +352,12 @@ int format_anthropic_message(char* buffer, size_t buffer_size,
                 cJSON* tool_result = cJSON_CreateObject();
                 if (tool_result) {
                     cJSON_AddStringToObject(tool_result, "type", "tool_result");
-                    cJSON_AddStringToObject(tool_result, "content", message->content);
+                    cJSON* parts = tool_result_parts(message->content, 1);
+                    if (parts != NULL) {
+                        cJSON_AddItemToObject(tool_result, "content", parts);
+                    } else {
+                        cJSON_AddStringToObject(tool_result, "content", message->content);
+                    }
 
                     if (message->tool_call_id != NULL) {
                         cJSON_AddStringToObject(tool_result, "tool_use_id", message->tool_call_id);
@@ -413,6 +464,7 @@ int build_messages_json(char* buffer, size_t buffer_size,
         }
     }
 
+    size_t tool_batch_start = 0;
     for (size_t i = 0; i < conversation->count; i++) {
         if (skip_system_in_history && strcmp(conversation->data[i].role, "system") == 0) {
             continue;
@@ -424,6 +476,20 @@ int build_messages_json(char* buffer, size_t buffer_size,
         current += written;
         remaining -= written;
         message_count++;
+
+        /* Chat Completions tool messages are text-only (local servers ignore
+         * images there), so a tool batch's images follow it in a user message.
+         * The Anthropic formatter puts them inside each tool_result. */
+        const int is_tool = strcmp(conversation->data[i].role, "tool") == 0;
+        if (!is_tool) {
+            tool_batch_start = i + 1;
+        } else if (formatter == format_openai_message &&
+                   (i + 1 == conversation->count || strcmp(conversation->data[i + 1].role, "tool") != 0)) {
+            written = format_tool_batch_images(current, remaining, conversation, tool_batch_start, i + 1);
+            if (written < 0) return -1;
+            current += written;
+            remaining -= written;
+        }
     }
 
     if (user_message != NULL && strlen(user_message) > 0) {

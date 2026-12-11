@@ -107,7 +107,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`streaming.c/h`** - SSE streaming infrastructure for real-time response handling; `<tool_call>` blocks a model writes as plain text stay in `text_content` but never reach `on_text_chunk`
 - **`api_error.c/h`** - Enhanced API error handling with retry logic; `APIError.provider_body[1024]` captures the first 1 KiB of a non-2xx response body; `api_error_user_message()` includes HTTP status and the provider's `error.message` when the body is JSON; 3xx responses with no body produce a redirect hint with the status code; function-local statics are single-threaded display-path only; `api_is_context_overflow()` recognises a context-window overflow from an error body/message (`context_length_exceeded`, `maximum context length`, `prompt is too long`, `exceed_context_size_error`) or a `length`/`max_tokens`/`model_context_window_exceeded` stop with no output
 - **`embedded_cacert.c/h`** - Embedded Mozilla CA certificate bundle for portable SSL/TLS
-- **`image_attachment.c/h`** - Image attachment parsing (`@path` references to base64-encoded images)
+- **`image_attachment.c/h`** - Image attachment parsing (`@path` references to base64-encoded images) and loading the image a tool result names (`image.path`)
 
 #### `lib/tools/` - Tool System
 - **`tools_system.c/h`** - Core tool registry and execution framework, `generate_tools_json_flat()` for Responses API flat tool format
