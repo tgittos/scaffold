@@ -244,18 +244,19 @@ void test_default_roots_precedence(void) {
     const char *expected[] = {
         "/repo/.scaffold/skills", "/repo/.claude/skills", "/repo/.agents/skills",
         "/app/skills", "/home/u/.claude/skills", "/home/u/.agents/skills",
-        "/etc/codex/skills",
+        "/etc/codex/skills", "/zip/skills",
     };
-    TEST_ASSERT_EQUAL_size_t(7, n);
+    TEST_ASSERT_EQUAL_size_t(8, n);
     for (size_t i = 0; i < n; i++) TEST_ASSERT_EQUAL_STRING(expected[i], roots[i]);
 }
 
 void test_default_roots_skip_missing_inputs(void) {
     char roots[SKILLS_MAX_ROOTS][PATH_MAX];
     size_t n = skills_default_roots(NULL, NULL, "/repo", roots);
-    TEST_ASSERT_EQUAL_size_t(4, n);
+    TEST_ASSERT_EQUAL_size_t(5, n);
     TEST_ASSERT_EQUAL_STRING("/repo/.agents/skills", roots[2]);
     TEST_ASSERT_EQUAL_STRING("/etc/codex/skills", roots[3]);
+    TEST_ASSERT_EQUAL_STRING("/zip/skills", roots[4]);
 }
 
 int main(void) {

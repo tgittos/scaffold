@@ -1184,6 +1184,8 @@ Scripts call other tools through `tools` in `__main__` (glue installed by `tools
 File tools are invoked through `_ralph_invoke(name, args_json)`, defined in `__main__` once by `python_load_tool_files()`. It decodes the JSON arguments (dropping top-level nulls so defaults apply), calls the tool function, and returns the JSON result envelope as its return value. Each call's state stays in its own Python frame, so concurrent file-tool calls on different threads never see each other's results.
 
 ### Python File Tools (10 embedded default tools from `src/tools/python_defaults/`)
+The binary's embedded zip (`scripts/embed_python.py`, mounted at `/zip`) holds the Python stdlib (`lib/`), these default tools (`python_defaults/`), the user docs (`docs/`) and the built-in skills from `data/skills/` (`skills/`); the skills scanner reads `/zip/skills` as its lowest-precedence root and `read_file` reads `/zip/...` paths like any other file.
+
 On init, an installed default tool file is replaced with the embedded version when its SHA-256 matches a previously shipped version (`SHIPPED_DEFAULT_TOOLS`); edited files are left alone. Hashes of replaced versions must be appended to the table when a default tool changes.
 
 - **`read_file`**: Read file contents with line numbers, returns dict with content/total_lines/range
@@ -1406,7 +1408,7 @@ lib/
 │   ├── document_chunker.c/h # Text chunking
 │   ├── config.c/h          # Configuration management
 │   ├── prompt_loader.c/h   # System prompt loading
-│   ├── skills.c/h          # Agent Skills discovery for the system prompt
+│   ├── skills.c/h          # Agent Skills discovery for the system prompt (last root: built-in /zip/skills)
 │   ├── context_retriever.c/h # Vector context retrieval
 │   ├── ansi_codes.h        # Terminal color codes and box-drawing characters
 │   ├── app_home.c/h        # Centralized home directory management

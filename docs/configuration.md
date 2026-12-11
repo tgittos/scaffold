@@ -168,6 +168,9 @@ Skills are found one level deep in these directories. When two skills share a na
 5. `~/.claude/skills/`
 6. `~/.agents/skills/`
 7. `/etc/codex/skills/`
+8. `/zip/skills/`: skills built into the binary
+
+The built-in `scaffold-docs` skill points scaffold at these docs, which are embedded in the binary under `/zip/docs/` and match its version. A skill named `scaffold-docs` in any earlier directory replaces it.
 
 `<project>` is the git root of the current directory, or the directory itself outside a repository. Symlinked skill directories are followed. A `SKILL.md` missing `name` or `description` is skipped with a warning. `-p`/`--prompt` drops the skill list along with the default prompt and `AGENTS.md`.
 

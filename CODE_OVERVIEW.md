@@ -226,7 +226,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`env_expand.c/h`** - `${VAR}` / `${VAR:-default}` expansion, used by MCP server config and the config API keys
 - **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`; `effort` (`low`/`medium`/`high`/`xhigh`/`max`) is validated on load/set, an invalid value is rejected with a warning and left unset
 - **`prompt_loader.c/h`** - System prompt loading (core + skills + AGENTS.md)
-- **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list
+- **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list; the last root, `/zip/skills`, holds the built-in skills embedded in the binary
 - **`context_retriever.c/h`** - Vector database context retrieval for prompts
 - **`ansi_codes.h`** - Terminal color codes, box-drawing characters, and status symbols
 - **`app_home.c/h`** - Centralized application home directory management (~/.local/<app_name>/)
