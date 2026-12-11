@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Daily Grind</title>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;0,6..72,800;1,6..72,400&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#f2eee4;--ink:#1b1a17;--rule:#1b1a17;--mute:#6b665b;--red:#a6321f}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:Newsreader,Georgia,serif;font-size:18px;line-height:1.5}
+.wrap{max-width:1240px;margin:0 auto;padding:0 32px}
+.top{display:flex;justify-content:space-between;font:600 12px/1 Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;padding:18px 0;border-bottom:1px solid var(--rule)}
+.top a{color:inherit;text-decoration:none;margin-left:24px}
+.mast{text-align:center;padding:28px 0 14px;border-bottom:4px double var(--rule)}
+.mast h1{font-weight:800;font-size:112px;line-height:.9;margin:0;letter-spacing:-.02em}
+.date{display:flex;justify-content:space-between;font:600 12px/1 Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;padding:12px 0;border-bottom:1px solid var(--rule)}
+.front{display:grid;grid-template-columns:1.6fr 1fr;gap:40px;padding:36px 0;border-bottom:1px solid var(--rule)}
+.kick{font:600 12px/1 Inter,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--red)}
+.front h2{font-size:64px;line-height:1;margin:12px 0 18px;font-weight:800;letter-spacing:-.015em}
+.deck{font-size:24px;font-style:italic;line-height:1.35;margin:0 0 24px;color:#333}
+.front img{width:100%;display:block;filter:grayscale(.15) contrast(1.02)}
+.cap{font:400 13px/1.4 Inter,sans-serif;color:var(--mute);margin-top:8px}
+.cols{columns:2;column-gap:32px;column-rule:1px solid #cfc8b8}
+.cols p:first-child::first-letter{font-size:64px;float:left;line-height:.8;padding:6px 8px 0 0;font-weight:800}
+.side{border-left:1px solid var(--rule);padding-left:32px}
+.side h3{font-size:28px;margin:10px 0 8px;line-height:1.1}
+.btn{display:inline-block;background:var(--ink);color:var(--paper);font:600 15px/1 Inter,sans-serif;padding:16px 22px;text-decoration:none;margin-top:12px}
+.box{border:1px solid var(--rule);padding:20px;margin-top:24px}
+.box dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0;font-size:16px}.box dt{font-weight:600}
+.class{padding:36px 0 60px}
+.class h2{font-size:14px;font:600 13px/1 Inter;letter-spacing:.12em;text-transform:uppercase;border-bottom:1px solid var(--rule);padding-bottom:10px}
+.ads{display:grid;grid-template-columns:repeat(3,1fr);gap:0}
+.ad{padding:24px;border-right:1px solid #cfc8b8}.ad:last-child{border:0}
+.ad b{font-size:30px;display:block}.price{font-size:44px;font-weight:800}
+footer{border-top:4px double var(--rule);padding:20px 0 40px;font:400 13px Inter;color:var(--mute)}
+@media(max-width:700px){.wrap{padding:0 18px}.mast h1{font-size:52px}.front{grid-template-columns:1fr}.front h2{font-size:40px}.cols{columns:1}.side{border:0;padding:0;border-top:1px solid var(--rule);padding-top:20px}.ads{grid-template-columns:1fr}.ad{border-right:0;border-bottom:1px solid #cfc8b8;padding:20px 0}.top a{display:none}.date span:nth-child(2){display:none}}
+</style></head><body><div class="wrap">
+<div class="top"><span>Est. 2025 · Oakland, CA</span><nav><a href="#">This edition</a><a href="#">Plans</a><a href="#">Sign in</a></nav></div>
+<header class="mast"><h1>The Daily Grind</h1></header>
+<div class="date"><span>Friday Edition</span><span>Roasted Tuesday · Shipped Wednesday · On your step by Friday</span><span>250g · $16</span></div>
+<section class="front">
+ <article>
+  <div class="kick">This week's lead</div>
+  <h2>A washed Huila that tastes like red apple and brown sugar.</h2>
+  <p class="deck">Delivered to your door with the roast date printed on the bag, the way a paper carries its date.</p>
+  <img src="img/hero-cup.png" alt="Black coffee on a folded newspaper">
+  <div class="cap">Finca El Mirador, Huila, Colombia. Our roaster calls it "the one we drink at the end of the shift."</div>
+ </article>
+ <aside class="side">
+  <div class="kick">How it works</div>
+  <div class="cols" style="columns:1">
+   <p>Every week we roast one coffee from one of our three partner farms. It's roasted on Tuesday, leaves on Wednesday and reaches your step by Friday.</p>
+   <p>Skip a week whenever you like. Pause it while you're away. Cancel with one click and no phone call.</p>
+  </div>
+  <a class="btn" href="#">Start your subscription →</a>
+  <div class="box"><div class="kick">In this edition</div><h3>Huila, Colombia</h3><dl><dt>Farm</dt><dd>El Mirador, 1,750 m</dd><dt>Process</dt><dd>Washed</dd><dt>Roast</dt><dd>Medium-light</dd><dt>Notes</dt><dd>Red apple, panela, cocoa</dd></dl></div>
+ </aside>
+</section>
+<section class="class"><h2>Classifieds — choose a plan</h2>
+<div class="ads">
+ <div class="ad"><b>The Single</b><span class="price">$16</span> / edition<p>One 250g bag every two weeks. Enough for one cup a day.</p></div>
+ <div class="ad"><b>The Regular</b><span class="price">$28</span> / edition<p>Two bags every two weeks. For two people, or one serious drinker.</p></div>
+ <div class="ad"><b>The Office</b><span class="price">$60</span> / edition<p>One kilo every week, ground for whatever's in the break room.</p></div>
+</div></section>
+<footer>The Daily Grind · Free shipping in the contiguous US · Skip, pause or cancel any time</footer>
+</div></body></html>

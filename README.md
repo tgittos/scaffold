@@ -23,6 +23,21 @@ That last command blocks until the app is actually built: scaffold prints progre
 
 ---
 
+## See it in action
+
+Here's scaffold designing and building a landing page end to end — no approval prompts, no hand-held steps:
+
+![Scaffold building a landing page for a fictional coffee subscription service](demo/demo.gif)
+
+It diverges into three directions, screenshots each, picks the strongest and builds the final page:
+
+![Final page, desktop](demo/shots/final-top-desktop.png)
+![Final page, phone](demo/shots/final-top-phone.png)
+
+The final page is [`demo/final.html`](demo/final.html), the three rejected directions are [`A`](demo/A.html), [`B`](demo/B.html) and [`C`](demo/C.html), and the screenshots and generated imagery are in [`demo/shots/`](demo/shots/) and [`demo/img/`](demo/img/). The [`demo/`](demo/) directory is self-contained — `demo.sh` re-runs the whole recording.
+
+---
+
 ## How it works
 
 Scaffold splits the work across three kinds of agent rather than running one long chat.
