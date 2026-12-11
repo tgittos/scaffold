@@ -41,6 +41,8 @@ TEMP_ZIP = BUILD_DIR / "python-embed.zip"
 
 PYTHON_STDLIB_DIR = RALPH_ROOT / os.environ.get("PYTHON_DIR", "build") / "cpython-build" / "results" / "py-tmp"
 PYTHON_DEFAULTS_DIR = RALPH_ROOT / "src" / "tools" / "python_defaults"
+DOCS_DIR = RALPH_ROOT / "docs"
+BUILTIN_SKILLS_DIR = RALPH_ROOT / "data" / "skills"
 
 
 def get_target_paths(name: str) -> tuple[Path, Path, Path]:
@@ -82,6 +84,8 @@ def get_current_state(target_base: Path) -> dict:
         "base_binary": compute_file_hash(target_base),
         "stdlib": compute_dir_hash(PYTHON_STDLIB_DIR / "lib"),
         "defaults": compute_dir_hash(PYTHON_DEFAULTS_DIR),
+        "docs": compute_dir_hash(DOCS_DIR),
+        "skills": compute_dir_hash(BUILTIN_SKILLS_DIR),
     }
 
 
@@ -116,6 +120,9 @@ def needs_embedding(current: dict, stored: dict | None) -> tuple[bool, str]:
 
     if current["defaults"] != stored.get("defaults"):
         return True, "Python defaults changed"
+
+    if current["docs"] != stored.get("docs") or current["skills"] != stored.get("skills"):
+        return True, "docs or built-in skills changed"
 
     return False, "up to date"
 
@@ -152,6 +159,7 @@ def create_embed_zip() -> Path:
     Uses proper directory structure:
     - lib/python3.12/... for stdlib (matches PYTHONHOME=/zip)
     - python_defaults/... for default tools
+    - docs/... and skills/... for the built-in scaffold-docs skill
     """
     TEMP_ZIP.unlink(missing_ok=True)
 
@@ -174,6 +182,12 @@ def create_embed_zip() -> Path:
     if result.returncode != 0:
         print(f"Error adding defaults to zip: {result.stderr}", file=sys.stderr)
         sys.exit(1)
+
+    for subdir, cwd in (("docs/", RALPH_ROOT), ("skills/", BUILTIN_SKILLS_DIR.parent)):
+        result = run_shell(f"zip -qr {TEMP_ZIP.absolute()} {subdir}", cwd=cwd)
+        if result.returncode != 0:
+            print(f"Error adding {subdir} to zip: {result.stderr}", file=sys.stderr)
+            sys.exit(1)
 
     return TEMP_ZIP
 

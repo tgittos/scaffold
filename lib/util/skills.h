@@ -7,7 +7,7 @@
 /* Agent Skills spec limit; longer descriptions are truncated. */
 #define SKILL_DESCRIPTION_MAX 1024
 
-#define SKILLS_MAX_ROOTS 7
+#define SKILLS_MAX_ROOTS 8
 
 /**
  * Parse `name` and `description` from a SKILL.md YAML frontmatter block.
@@ -22,7 +22,8 @@ int skill_parse_frontmatter(const char *text, char **name, char **description);
 /**
  * Fill roots with skill directories in precedence order: project
  * (.scaffold, .claude, .agents), scaffold home, user (.claude, .agents),
- * then /etc/codex/skills. NULL inputs skip their roots.
+ * /etc/codex/skills, then /zip/skills (built-in skills embedded in the
+ * binary). NULL inputs skip their roots.
  *
  * @return number of roots written
  */
