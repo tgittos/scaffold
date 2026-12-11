@@ -2,6 +2,7 @@
  * whatever terminal stdin/stdout are. */
 #include "agent/repl.h"
 #include "agent/session.h"
+#include "services/services.h"
 #include "ui/slash_commands.h"
 #include "ui/status_line.h"
 #include "ui/tui/app/ui.h"
@@ -27,8 +28,10 @@ int repl_tty_child_main(void) {
     char home[] = "/tmp/repl_tty_home_XXXXXX";
     app_home_init(mkdtemp(home));
     AgentSession session = {0};
+    session.services = services_create_default();
     session_init(&session);
     session_load_config(&session);
+    session_wire_services(&session);
     /* Always the mock server: never a real endpoint, never a real key. */
     free(session.session_data.config.api_url);
     session.session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
@@ -41,7 +44,9 @@ int repl_tty_child_main(void) {
     ui_init(UI_SINK_AUTO, 0, 0);
     status_line_init();
     status_line_set_model(session.session_data.config.model, session.session_data.config.context_window);
+    session_start_message_polling(&session);
     repl_run_session(&session, false);
+    session_stop_message_polling(&session);
     ui_shutdown();
     return 0;
 }

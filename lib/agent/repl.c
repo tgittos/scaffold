@@ -245,7 +245,12 @@ static void read_plain_input(void) {
     g_input_len -= start;
 }
 
+/* While a turn runs the worker owns the conversation, so messages stay unread
+ * in the store; repl_handle_executor_event() delivers them when it ends. */
 static void process_pending_notifications(AgentSession* session) {
+    if (g_executor != NULL && async_executor_is_running(g_executor)) {
+        return;
+    }
     notification_bundle_t* bundle = notification_bundle_create(session->session_id, session->services);
     if (bundle == NULL) {
         return;
@@ -302,11 +307,7 @@ static void process_pending_notifications(AgentSession* session) {
             LOG_DEBUG("Processing %d incoming messages", total_count);
             append_conversation_message(&session->session_data.conversation,
                                         "system", notification_text);
-            /* If a turn is already running, leave the system message in
-             * conversation history; it will be picked up the next time a
-             * turn starts. Otherwise continue asynchronously, same as a
-             * regular message send. */
-            if (g_executor != NULL && !async_executor_is_running(g_executor)) {
+            if (g_executor != NULL) {
                 start_continue_turn();
             }
             free(notification_text);
@@ -515,7 +516,7 @@ static void restore_queued_input(void) {
 /* Handle one event from the async executor's notification pipe: end the
  * turn the REPL opened (a turn command ends its own), and start the next
  * queued message (if any): steering the turn never took first, then
- * follow-ups. Event types are ASYNC_EVENT_COMPLETE/ERROR/
+ * follow-ups, then agent messages that arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
  * INTERRUPTED; 0 means no event was available and -1 means
  * pipe_notifier_recv() itself failed — both are no-ops here. */
 static void repl_handle_executor_event(int event) {
@@ -561,7 +562,10 @@ static void repl_handle_executor_event(int event) {
             start_user_turn(next);
             free(next);
         }
+        return;
     }
+
+    process_pending_notifications(g_repl_session);
 }
 
 /* Format a human-readable relative time string into buf.

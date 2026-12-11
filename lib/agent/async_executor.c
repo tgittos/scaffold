@@ -243,6 +243,10 @@ int async_executor_process_events(async_executor_t* executor) {
     int result = pipe_notifier_recv(&executor->notifier, &event);
     if (result == 1) {
         LOG_DEBUG("async_executor: Received event '%c'", event);
+        /* The thread sends the event and clears running under this mutex, so
+         * once it is free the turn has settled and a new one can start. */
+        pthread_mutex_lock(&executor->mutex);
+        pthread_mutex_unlock(&executor->mutex);
         return (int)event;
     }
     if (result == 0) {
