@@ -25,18 +25,17 @@
 int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx);
 
 /**
- * Build the "[status] iteration N/max · context used/window tokens · elapsed Hh MMm"
- * line shown on the newest message of each round's outgoing request (never
- * stored in conversation history, memory, or the system prompt).
+ * Build the "[harness notice] iteration N/max · context used/window tokens"
+ * line attached to a round's outgoing request (never stored in conversation
+ * history, memory, or the system prompt) when the round is in the last tenth
+ * of max_iterations or context_used is at least 80% of context_window.
  *
- * The context segment ("context used/window tokens") is omitted when
- * context_window <= 0 (unknown window). Elapsed time renders as "MmSSs"
- * under one hour, "HhMMm" at or above one hour.
+ * The context segment is omitted when context_window <= 0 (unknown window).
  *
- * @return malloc'd string; caller frees. NULL on allocation failure.
+ * @return malloc'd string; caller frees. NULL when no limit is near or on
+ *         allocation failure.
  */
 char* iterative_loop_format_status(int iteration, int max_iterations,
-                                   int context_used, int context_window,
-                                   long elapsed_sec);
+                                   int context_used, int context_window);
 
 #endif /* LIB_AGENT_ITERATIVE_LOOP_H */
