@@ -215,6 +215,8 @@ Supported formats: PNG, JPEG, GIF, WebP.
 
 The image is base64-encoded and sent to the LLM alongside your message. This requires a model that supports vision (most modern models do).
 
+The model can also look at an image itself: `read_file` on a PNG, JPEG, GIF or WebP file (up to 20 MB) attaches the image to its result.
+
 ## Session controls
 
 | Action | Key/Command |
@@ -222,10 +224,10 @@ The image is base64-encoded and sent to the LLM alongside your message. This req
 | Exit | `quit`, `exit`, or `Ctrl+D` |
 | Steer the running turn | `Enter` |
 | New line in the prompt | `Shift+Enter`, `Alt+Enter` or `Ctrl+J` |
-| Cancel current operation | `Ctrl+C` |
+| Cancel current operation | `Ctrl+C` (first returns queued lines to the prompt) |
 | Debug HTTP traffic | Launch with `--debug` flag |
 
-While a turn runs, a line sent with Enter steers it: it is shown above the prompt as a dimmed user message tagged `· steering` and enters the conversation as a user message before the model's next request, once the current tool calls finish. If the turn ends first, it runs as the next turn. Ctrl+C puts lines not yet sent back into the prompt. Shift+Enter needs a terminal that reports it (kitty keyboard protocol) or sends it as Alt+Enter (`ESC CR`); Ctrl+J works everywhere.
+While a turn runs, a line sent with Enter steers it: it is shown above the prompt as a dimmed user message tagged `· steering` and enters the conversation as a user message before the model's next request, once the current tool calls finish. If the turn ends first, it runs as the next turn. Ctrl+C puts lines not yet sent back into the prompt and leaves the turn running; press it again to cancel the turn. Up and Down browse earlier input and skip lines that are still waiting to be sent. Shift+Enter needs a terminal that supports the kitty keyboard protocol or sends it as Alt+Enter (`ESC CR`); Ctrl+J works everywhere.
 
 ## Status line
 

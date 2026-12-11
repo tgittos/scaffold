@@ -14,6 +14,7 @@
 #include "../ui/slash_commands.h"
 #include "../ui/tui/app/ui.h"
 #include "../tools/subagent_tool.h"
+#include "../tools/background_task.h"
 #include "../ipc/message_poller.h"
 #include "../ipc/notification_formatter.h"
 #include "../orchestrator/orchestrator.h"
@@ -44,6 +45,7 @@ static char* g_input_buf = NULL;
 static size_t g_input_len = 0;
 
 static void repl_line_callback(char* line);
+static void restore_queued_input(void);
 static void repl_handle_executor_event(int event);
 
 /* Live = this project's goals that still have a supervisor beating a
@@ -243,7 +245,12 @@ static void read_plain_input(void) {
     g_input_len -= start;
 }
 
+/* While a turn runs the worker owns the conversation, so messages stay unread
+ * in the store; repl_handle_executor_event() delivers them when it ends. */
 static void process_pending_notifications(AgentSession* session) {
+    if (g_executor != NULL && async_executor_is_running(g_executor)) {
+        return;
+    }
     notification_bundle_t* bundle = notification_bundle_create(session->session_id, session->services);
     if (bundle == NULL) {
         return;
@@ -253,6 +260,21 @@ static void process_pending_notifications(AgentSession* session) {
         int generic_count = 0;
         for (size_t i = 0; i < bundle->count; i++) {
             const char *content = bundle->messages[i].content;
+            if (content && strstr(content, "task_completion")) {
+                cJSON *root = cJSON_Parse(content);
+                cJSON *type = root ? cJSON_GetObjectItem(root, "type") : NULL;
+                if (cJSON_IsString(type) && strcmp(type->valuestring, "task_completion") == 0) {
+                    cJSON *command = cJSON_GetObjectItem(root, "command");
+                    cJSON *exit_code = cJSON_GetObjectItem(root, "exit_code");
+                    cJSON *elapsed = cJSON_GetObjectItem(root, "elapsed_seconds");
+                    display_task_completed(cJSON_IsString(command) ? command->valuestring : "unknown",
+                                           cJSON_IsNumber(elapsed) ? elapsed->valueint : 0,
+                                           cJSON_IsNumber(exit_code) && exit_code->valueint == 0);
+                    cJSON_Delete(root);
+                    continue;
+                }
+                cJSON_Delete(root);
+            }
             if (content && strstr(content, "subagent_completion")) {
                 cJSON *root = cJSON_Parse(content);
                 if (root) {
@@ -284,12 +306,8 @@ static void process_pending_notifications(AgentSession* session) {
         if (notification_text != NULL) {
             LOG_DEBUG("Processing %d incoming messages", total_count);
             append_conversation_message(&session->session_data.conversation,
-                                        "system", notification_text);
-            /* If a turn is already running, leave the system message in
-             * conversation history; it will be picked up the next time a
-             * turn starts. Otherwise continue asynchronously, same as a
-             * regular message send. */
-            if (g_executor != NULL && !async_executor_is_running(g_executor)) {
+                                        "user", notification_text);
+            if (g_executor != NULL) {
                 start_continue_turn();
             }
             free(notification_text);
@@ -325,6 +343,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     }
 
     g_executor = async_executor_create(session);
+    /* Only this loop polls background tasks, so only the REPL offers them. */
+    if (register_background_task_tools(&session->tools, session->services) != 0) {
+        ui_printf(UI_ERR, "Warning: Failed to register background task tools\n");
+    }
     g_pending_queue = message_queue_create();
     message_queue_observe(g_pending_queue, show_follow_ups, NULL);
     if (tty_input) {
@@ -370,16 +392,26 @@ int repl_run_session(AgentSession* session, bool json_mode) {
 
         int ready = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);
 
+        /* Keys first: a Ctrl+C the terminal sent as CSI u becomes SIGINT
+         * while it is decoded, and is handled just below in this pass. */
+        const bool input_ready = ready > 0 && input_fd >= 0 && FD_ISSET(input_fd, &read_fds);
+        if (input_ready && tty_input) ui_pump(1);
+
         /* Checked regardless of select()'s return value/sign: a signal that
          * interrupted select() makes ready < 0 (and the fd_sets undefined),
          * but a signal landing right as select() times out or returns data
-         * is still possible. Press-sensitive: a turn in flight means Ctrl+C
-         * aborts the turn (the executor thread's own cooperative checks do
-         * the actual abort+acknowledge; this only requests it and must not
-         * call interrupt_acknowledge() itself). An idle prompt means Ctrl+C
-         * clears the input, like a shell. */
+         * is still possible. Press-sensitive: with lines queued for the
+         * running turn, Ctrl+C only puts them back into the prompt; otherwise
+         * a turn in flight means Ctrl+C aborts it (the executor thread's own
+         * cooperative checks do the actual abort+acknowledge; this only
+         * requests it and must not call interrupt_acknowledge() itself). An
+         * idle prompt means Ctrl+C clears the input, like a shell. */
         if (interrupt_pending()) {
-            if (g_executor != NULL && async_executor_is_running(g_executor)) {
+            const bool running = g_executor != NULL && async_executor_is_running(g_executor);
+            if (running && (message_queue_count(g_steer_queue) > 0 || message_queue_count(g_pending_queue) > 0)) {
+                interrupt_clear();
+                restore_queued_input();
+            } else if (running) {
                 async_executor_cancel(g_executor);
             } else {
                 interrupt_clear();
@@ -397,8 +429,9 @@ int repl_run_session(AgentSession* session, bool json_mode) {
             repl_handle_executor_event(event);
         }
 
+        const int task_changes = background_tasks_poll();
         int subagent_changes = subagent_poll_all(mgr);
-        if (subagent_changes > 0) {
+        if (subagent_changes > 0 || task_changes > 0) {
             repl_update_agent_status(mgr);
             process_pending_notifications(session);
         }
@@ -427,11 +460,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
             process_pending_notifications(session);
         }
 
-        const bool input_ready = ready > 0 && input_fd >= 0 && FD_ISSET(input_fd, &read_fds);
         if (input_ready && !tty_input) {
             read_plain_input();
         }
-        ui_pump(input_ready && tty_input);
+        ui_pump(0);
     }
 
     free(progress_channel);
@@ -439,6 +471,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     /* Cancels any in-flight turn and joins the thread before returning. */
     async_executor_destroy(g_executor);
     g_executor = NULL;
+    background_tasks_cleanup();
     session->steering_queue = NULL;
     message_queue_destroy(g_steer_queue);
     g_steer_queue = NULL;
@@ -483,7 +516,7 @@ static void restore_queued_input(void) {
 /* Handle one event from the async executor's notification pipe: end the
  * turn the REPL opened (a turn command ends its own), and start the next
  * queued message (if any): steering the turn never took first, then
- * follow-ups. Event types are ASYNC_EVENT_COMPLETE/ERROR/
+ * follow-ups, then agent messages that arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
  * INTERRUPTED; 0 means no event was available and -1 means
  * pipe_notifier_recv() itself failed — both are no-ops here. */
 static void repl_handle_executor_event(int event) {
@@ -529,7 +562,10 @@ static void repl_handle_executor_event(int event) {
             start_user_turn(next);
             free(next);
         }
+        return;
     }
+
+    process_pending_notifications(g_repl_session);
 }
 
 /* Format a human-readable relative time string into buf.

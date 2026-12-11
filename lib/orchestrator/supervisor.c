@@ -156,7 +156,7 @@ static int process_notifications(AgentSession *session) {
         if (notification_text != NULL) {
             LOG_INFO("Supervisor: processing %d incoming messages", total_count);
             append_conversation_message(&session->session_data.conversation,
-                                        "system", notification_text);
+                                        "user", notification_text);
             int rc = session_continue(session);
             if (rc == SESSION_CONTEXT_FULL) {
                 LOG_WARN("Supervisor: session_continue returned context full");

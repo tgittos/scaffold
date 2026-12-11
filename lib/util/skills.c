@@ -216,6 +216,7 @@ size_t skills_default_roots(const char *app_home, const char *user_home,
         {&user_home, "/.claude/skills"},
         {&user_home, "/.agents/skills"},
         {NULL, "/etc/codex/skills"},
+        {NULL, "/zip/skills"},
     };
 
     size_t n = 0;

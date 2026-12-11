@@ -46,3 +46,6 @@ __pycache__/
 
 # Local superpowers workflow docs (specs/plans)
 docs/superpowers/
+
+# Demo scratch (re-recording the demo)
+demo/scratch/

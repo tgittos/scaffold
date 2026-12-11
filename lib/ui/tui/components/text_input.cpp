@@ -79,6 +79,7 @@ Element text_input_render(const TextInputProps& p, Hooks& h) {
     LineEditor& ed = h.use_ref(LineEditor{});
     auto [version, set_version] = h.use_state_fn(0);
     ed.attach_history(p.use_history ? &History::instance() : nullptr);
+    ed.skip_history(p.history_skip);
     const FocusState focus = h.use_focus({.id = p.focus_id});
     const Rect rect = h.use_layout_rect();
     const int width = rect.w > 0 ? rect.w : h.use_terminal_size().w;

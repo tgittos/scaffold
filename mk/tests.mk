@@ -387,6 +387,7 @@ $(eval $(call def_test_lib,mcp_oauth,mcp/test_mcp_oauth,$(TESTDIR)/mcp/mock_mcp_
 $(eval $(call def_test_lib,mcp_signin,mcp/test_mcp_signin,$(TESTDIR)/mcp/mock_mcp_http_server.c))
 $(eval $(call def_test_lib,mcp_oauth_connect,mcp/test_mcp_oauth_connect,$(TESTDIR)/mcp/mock_mcp_http_server.c))
 $(eval $(call def_test_lib,subagent_tool,tools/test_subagent_tool,))
+$(eval $(call def_test_lib,background_task,tools/test_background_task,))
 $(eval $(call def_test_lib,incomplete_task_bug,ralph/test_incomplete_task_bug,))
 $(eval $(call def_test_lib,conversation,session/test_conversation_tracker,))
 $(eval $(call def_test_lib,conversation_vdb,session/test_conversation_vector_db,$(TESTDIR)/mock_embeddings.c $(TESTDIR)/mock_embeddings_service.c))
@@ -446,7 +447,7 @@ $(TEST_herdr_state_TARGET): $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) | plugins
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
-    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool \
+    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool background_task \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status \
@@ -543,14 +544,14 @@ check-no-stdio:
 # VALGRIND
 # =============================================================================
 
-# Excluded: HTTP (network), Python (embedded stdlib/init), subagent (fork/exec),
+# Excluded: HTTP (network), Python (embedded stdlib/init), subagent and background_task (fork/exec),
 # threads (message_poller, async_executor), tools_system/ralph (python_interpreter_init),
 # recap (uses timeout + SIGPIPE)
 VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_python_tool_TARGET) $(TEST_python_integration_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_ralph_TARGET) $(TEST_recap_TARGET) \
-    $(TEST_subagent_tool_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
+    $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
     $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_turn_end_TARGET) \
     $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)
 

@@ -184,15 +184,18 @@ static void test_steering_above_queued(void) {
     TEST_ASSERT_EQUAL_STRING("> later  · queued", l[1].c_str());
 }
 
-static void test_steering_gap_below_streaming_answer(void) {
+static void test_pending_below_activity_row(void) {
     AppState s = with_status();
-    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
-    reduce(s, ev::TextDelta{"a"}, 0);
+    reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
     s.steering = {"now"};
     const std::vector<std::string> l = lines(view(s));
-    TEST_ASSERT_EQUAL_STRING("a", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("> q", l[0].c_str());
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
-    TEST_ASSERT_EQUAL_STRING("> now  · steering", l[2].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_EQUAL_STRING("> now  · steering", l[4].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[5].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[6].c_str());
 }
 
 static void test_narrow_status_keeps_model(void) {
@@ -414,7 +417,7 @@ int main(void) {
     RUN_TEST(test_prompt_gap_below_output);
     RUN_TEST(test_queued_above_prompt);
     RUN_TEST(test_steering_above_queued);
-    RUN_TEST(test_steering_gap_below_streaming_answer);
+    RUN_TEST(test_pending_below_activity_row);
     RUN_TEST(test_narrow_status_keeps_model);
     RUN_TEST(test_spacing_matrix);
     RUN_TEST(test_long_text_item_renders_linearly);

@@ -1,9 +1,9 @@
 /*
- * Test: per-round status line
+ * Test: near-limit harness notice
  *
- * iterative_loop_format_status() builds the "[status] ..." text, and
- * iterative_loop_run() attaches it to the newest message of each round's
- * outgoing request only -- never to conversation history.
+ * iterative_loop_format_status() builds the "[harness notice] ..." text only
+ * near the iteration cap or the context window, and iterative_loop_run()
+ * attaches it to that round's outgoing request only.
  */
 
 #include "unity.h"
@@ -117,52 +117,51 @@ void tearDown(void) {
 
 /* ---------- iterative_loop_format_status() ---------- */
 
-void test_format_status_normal(void) {
-    char* status = iterative_loop_format_status(3, 200, 41200, 200000, 252 /* 4m12s */);
+void test_format_status_null_far_from_limits(void) {
+    TEST_ASSERT_NULL(iterative_loop_format_status(3, 200, 41200, 200000));
+    TEST_ASSERT_NULL(iterative_loop_format_status(179, 200, 159999, 200000));
+}
+
+void test_format_status_in_last_tenth_of_iterations(void) {
+    char* status = iterative_loop_format_status(180, 200, 1000, 200000);
     TEST_ASSERT_NOT_NULL(status);
     TEST_ASSERT_EQUAL_STRING(
-        "[status] iteration 3/200 \xc2\xb7 context 41200/200000 tokens \xc2\xb7 elapsed 4m12s",
-        status);
+        "[harness notice] iteration 180/200 \xc2\xb7 context 1000/200000 tokens", status);
+    free(status);
+}
+
+void test_format_status_at_eighty_percent_context(void) {
+    char* status = iterative_loop_format_status(3, 200, 160000, 200000);
+    TEST_ASSERT_NOT_NULL(status);
+    TEST_ASSERT_EQUAL_STRING(
+        "[harness notice] iteration 3/200 \xc2\xb7 context 160000/200000 tokens", status);
     free(status);
 }
 
 void test_format_status_unknown_context_window(void) {
-    char* status = iterative_loop_format_status(1, 200, 0, 0, 5);
-    TEST_ASSERT_NOT_NULL(status);
-    TEST_ASSERT_EQUAL_STRING("[status] iteration 1/200 \xc2\xb7 elapsed 0m05s", status);
-    TEST_ASSERT_NULL_MESSAGE(strstr(status, "/0"),
-                             "context_window <= 0 must omit the context segment, not print /0");
-    free(status);
-}
+    TEST_ASSERT_NULL(iterative_loop_format_status(1, 200, 5000, 0));
+    TEST_ASSERT_NULL(iterative_loop_format_status(1, 200, 5000, -1));
 
-void test_format_status_negative_context_window(void) {
-    char* status = iterative_loop_format_status(1, 200, 0, -1, 5);
+    char* status = iterative_loop_format_status(190, 200, 5000, 0);
     TEST_ASSERT_NOT_NULL(status);
-    TEST_ASSERT_NULL(strstr(status, "context"));
-    free(status);
-}
-
-void test_format_status_elapsed_over_an_hour(void) {
-    char* status = iterative_loop_format_status(10, 200, 1000, 2000, 3722 /* 1h02m02s */);
-    TEST_ASSERT_NOT_NULL(status);
-    TEST_ASSERT_EQUAL_STRING(
-        "[status] iteration 10/200 \xc2\xb7 context 1000/2000 tokens \xc2\xb7 elapsed 1h02m",
-        status);
+    TEST_ASSERT_EQUAL_STRING("[harness notice] iteration 190/200", status);
     free(status);
 }
 
 /* ---------- api_common_append_status() ---------- */
 
-void test_append_status_to_string_content(void) {
+#define NOTICE "[harness notice] iteration 180/200"
+
+void test_append_status_to_user_string_content(void) {
     const char* payload = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
-    char* result = api_common_append_status(payload, "[status] iteration 1/200");
+    char* result = api_common_append_status(payload, NOTICE);
     TEST_ASSERT_NOT_NULL(result);
 
     cJSON* root = cJSON_Parse(result);
-    TEST_ASSERT_NOT_NULL(root);
-    cJSON* msg = cJSON_GetArrayItem(cJSON_GetObjectItem(root, "messages"), 0);
-    cJSON* content = cJSON_GetObjectItem(msg, "content");
-    TEST_ASSERT_EQUAL_STRING("hi\n\n[status] iteration 1/200", content->valuestring);
+    cJSON* messages = cJSON_GetObjectItem(root, "messages");
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(messages));
+    cJSON* msg = cJSON_GetArrayItem(messages, 0);
+    TEST_ASSERT_EQUAL_STRING("hi\n\n" NOTICE, cJSON_GetObjectItem(msg, "content")->valuestring);
 
     cJSON_Delete(root);
     free(result);
@@ -171,36 +170,53 @@ void test_append_status_to_string_content(void) {
 void test_append_status_to_anthropic_content_array(void) {
     const char* payload =
         "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}]}";
-    char* result = api_common_append_status(payload, "[status] iteration 1/200");
+    char* result = api_common_append_status(payload, NOTICE);
     TEST_ASSERT_NOT_NULL(result);
 
     cJSON* root = cJSON_Parse(result);
-    TEST_ASSERT_NOT_NULL(root);
     cJSON* msg = cJSON_GetArrayItem(cJSON_GetObjectItem(root, "messages"), 0);
     cJSON* content = cJSON_GetObjectItem(msg, "content");
     TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(content));
+    TEST_ASSERT_EQUAL_STRING("ok", cJSON_GetObjectItem(cJSON_GetArrayItem(content, 0),
+                                                       "content")->valuestring);
     cJSON* block = cJSON_GetArrayItem(content, 1);
     TEST_ASSERT_EQUAL_STRING("text", cJSON_GetObjectItem(block, "type")->valuestring);
-    TEST_ASSERT_EQUAL_STRING("[status] iteration 1/200",
-                             cJSON_GetObjectItem(block, "text")->valuestring);
+    TEST_ASSERT_EQUAL_STRING(NOTICE, cJSON_GetObjectItem(block, "text")->valuestring);
 
     cJSON_Delete(root);
     free(result);
 }
 
-void test_append_status_to_codex_function_call_output(void) {
-    const char* payload =
-        "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}]}";
-    char* result = api_common_append_status(payload, "[status] iteration 1/200");
-    TEST_ASSERT_NOT_NULL(result);
-
+static void assert_trailing_user_message(const char* result, const char* key) {
     cJSON* root = cJSON_Parse(result);
     TEST_ASSERT_NOT_NULL(root);
-    cJSON* item = cJSON_GetArrayItem(cJSON_GetObjectItem(root, "input"), 0);
-    TEST_ASSERT_EQUAL_STRING("ok\n\n[status] iteration 1/200",
-                             cJSON_GetObjectItem(item, "output")->valuestring);
-
+    cJSON* items = cJSON_GetObjectItem(root, key);
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(items));
+    cJSON* added = cJSON_GetArrayItem(items, 1);
+    TEST_ASSERT_EQUAL_STRING("user", cJSON_GetObjectItem(added, "role")->valuestring);
+    TEST_ASSERT_EQUAL_STRING(NOTICE, cJSON_GetObjectItem(added, "content")->valuestring);
     cJSON_Delete(root);
+}
+
+void test_append_status_after_openai_tool_message(void) {
+    const char* payload =
+        "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}]}";
+    char* result = api_common_append_status(payload, NOTICE);
+    TEST_ASSERT_NOT_NULL(result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result, "\"content\":\"ok\""),
+                                 "tool output must be left unchanged");
+    assert_trailing_user_message(result, "messages");
+    free(result);
+}
+
+void test_append_status_after_codex_function_call_output(void) {
+    const char* payload =
+        "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}]}";
+    char* result = api_common_append_status(payload, NOTICE);
+    TEST_ASSERT_NOT_NULL(result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result, "\"output\":\"ok\""),
+                                 "tool output must be left unchanged");
+    assert_trailing_user_message(result, "input");
     free(result);
 }
 
@@ -212,37 +228,38 @@ void test_append_status_null_status_leaves_payload_unused(void) {
 
 /* ---------- Attached to the outgoing request, round by round ---------- */
 
-void test_status_line_appears_each_round_and_increments(void) {
-    CallScript script = {0};
-    start_session(&script);
-
-    TEST_ASSERT_EQUAL_INT(0, run_tool_workflow());
-
-    TEST_ASSERT_EQUAL_INT(2, script.call_count);
-    TEST_ASSERT_NOT_NULL(script.bodies[0]);
-    TEST_ASSERT_NOT_NULL(script.bodies[1]);
-
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(script.bodies[0], "[status] iteration 1/200"),
-                                 "first round must show iteration 1");
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(script.bodies[1], "[status] iteration 2/"),
-                                 "second round must show iteration 2");
-
-    free_script(&script);
+/* The system prompt can quote the notice format (AGENTS.md), so only the
+ * conversation messages are searched. */
+static int conversation_has_notice(const char* body) {
+    cJSON* root = cJSON_Parse(body);
+    int found = 0;
+    cJSON* msg;
+    cJSON_ArrayForEach(msg, cJSON_GetObjectItem(root, "messages")) {
+        cJSON* role = cJSON_GetObjectItem(msg, "role");
+        if (cJSON_IsString(role) && strcmp(role->valuestring, "system") == 0) continue;
+        char* text = cJSON_PrintUnformatted(msg);
+        if (text != NULL && strstr(text, "[harness notice]") != NULL) found = 1;
+        free(text);
+    }
+    cJSON_Delete(root);
+    return found;
 }
 
-void test_status_line_never_stored_in_conversation_history(void) {
+void test_no_notice_on_rounds_far_from_limits(void) {
     CallScript script = {0};
     start_session(&script);
 
-    TEST_ASSERT_EQUAL_INT(0, run_tool_workflow());
-
-    const ConversationHistory* h = &g_session.session_data.conversation;
-    for (size_t i = 0; i < h->count; i++) {
-        TEST_ASSERT_NULL_MESSAGE(strstr(h->data[i].content, "[status]"),
-                                 "status line must never be stored in conversation history");
+    int rc = run_tool_workflow();
+    int count = script.call_count;
+    int found = 0;
+    for (int i = 0; i < count && i < MAX_CAPTURED; i++) {
+        if (script.bodies[i] != NULL && conversation_has_notice(script.bodies[i])) found = 1;
     }
-
     free_script(&script);
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_INT(2, count);
+    TEST_ASSERT_FALSE_MESSAGE(found, "ordinary rounds must carry no harness notice");
 }
 
 /* A configured max_tokens caps every round, not just the first: providers
@@ -263,16 +280,16 @@ void test_follow_up_round_uses_configured_max_tokens(void) {
 
 int main(void) {
     UNITY_BEGIN();
-    RUN_TEST(test_format_status_normal);
+    RUN_TEST(test_format_status_null_far_from_limits);
+    RUN_TEST(test_format_status_in_last_tenth_of_iterations);
+    RUN_TEST(test_format_status_at_eighty_percent_context);
     RUN_TEST(test_format_status_unknown_context_window);
-    RUN_TEST(test_format_status_negative_context_window);
-    RUN_TEST(test_format_status_elapsed_over_an_hour);
-    RUN_TEST(test_append_status_to_string_content);
+    RUN_TEST(test_append_status_to_user_string_content);
     RUN_TEST(test_append_status_to_anthropic_content_array);
-    RUN_TEST(test_append_status_to_codex_function_call_output);
+    RUN_TEST(test_append_status_after_openai_tool_message);
+    RUN_TEST(test_append_status_after_codex_function_call_output);
     RUN_TEST(test_append_status_null_status_leaves_payload_unused);
-    RUN_TEST(test_status_line_appears_each_round_and_increments);
-    RUN_TEST(test_status_line_never_stored_in_conversation_history);
+    RUN_TEST(test_no_notice_on_rounds_far_from_limits);
     RUN_TEST(test_follow_up_round_uses_configured_max_tokens);
     return UNITY_END();
 }

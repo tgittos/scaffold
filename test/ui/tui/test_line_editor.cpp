@@ -109,6 +109,20 @@ static void test_history_navigation(void) {
     TEST_ASSERT_EQUAL_STRING("draft", e.text().c_str());
 }
 
+static void test_history_skips_pending_entries(void) {
+    History& h = History::instance();
+    h.add("alpha");
+    h.add("beta");
+    LineEditor e;
+    e.attach_history(&h);
+    e.skip_history({"beta"});
+    e.insert("draft");
+    e.apply("input.history_prev");
+    TEST_ASSERT_EQUAL_STRING("alpha", e.text().c_str());
+    e.apply("input.history_next");
+    TEST_ASSERT_EQUAL_STRING("draft", e.text().c_str());
+}
+
 static void test_search(void) {
     History& h = History::instance();
     h.add("one");
@@ -182,6 +196,7 @@ int main(void) {
     RUN_TEST(test_wide_cluster_motion);
     RUN_TEST(test_transpose);
     RUN_TEST(test_history_navigation);
+    RUN_TEST(test_history_skips_pending_entries);
     RUN_TEST(test_search);
     RUN_TEST(test_search_accepts_on_other_action);
     RUN_TEST(test_word_motion_on_long_token_is_linear);

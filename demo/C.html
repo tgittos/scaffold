@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daily Grind — Tue → Fri</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#1a1411;--ink:#efe6da;--crema:#d9a066;--mute:#8c7d6f;--line:#3a2f28}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.6 "IBM Plex Sans",sans-serif}
+.wrap{max-width:1240px;margin:0 auto;padding:0 40px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:26px 0;font:500 14px "IBM Plex Mono",monospace}
+nav a{color:var(--ink);text-decoration:none;margin-left:28px}nav .cta{border:1px solid var(--crema);color:var(--crema);padding:9px 16px}
+.hero{display:grid;grid-template-columns:1.1fr 1fr;gap:56px;padding:60px 0 90px;align-items:center}
+.hero h1{font:600 76px/1 "IBM Plex Sans";letter-spacing:-.03em;margin:0 0 24px}.hero h1 em{font-style:normal;color:var(--crema)}
+.hero p{color:#c9bcae;font-size:20px;max-width:520px}
+.btn{display:inline-block;background:var(--crema);color:#1a1411;padding:16px 24px;font-weight:600;text-decoration:none;margin-top:16px}
+.hero img{width:100%;display:block}
+.mono{font-family:"IBM Plex Mono",monospace}
+.tl{border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:200px 1fr 1fr;gap:40px;padding:44px 0;border-bottom:1px solid var(--line);align-items:start}
+.row .d{font:500 15px "IBM Plex Mono";color:var(--crema);letter-spacing:.06em}
+.row .t{font:400 88px/1 "IBM Plex Mono";letter-spacing:-.04em}
+.row h3{font-size:24px;margin:0 0 8px;font-weight:600}.row p{margin:0;color:#b8aa9b}
+.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin:100px 0}
+.plan{background:var(--bg);padding:36px}.plan .p{font:400 56px "IBM Plex Mono";letter-spacing:-.04em}
+.plan small{color:var(--mute)}
+footer{padding:30px 0 50px;color:var(--mute);font:400 13px "IBM Plex Mono"}
+@media(max-width:700px){.wrap{padding:0 20px}nav a:not(.cta){display:none}.hero{grid-template-columns:1fr;padding:24px 0 56px;gap:32px}.hero h1{font-size:44px}.row{grid-template-columns:1fr;gap:10px;padding:32px 0}.row .t{font-size:60px}.plans{grid-template-columns:1fr;margin:64px 0}}
+</style></head><body><div class="wrap">
+<nav><b class="mono">daily_grind</b><div><a href="#">schedule</a><a href="#">beans</a><a href="#">plans</a><a class="cta" href="#">subscribe</a></div></nav>
+<section class="hero"><div>
+ <div class="mono" style="color:var(--mute);font-size:14px;margin-bottom:18px">// roasted to order, every week</div>
+ <h1>Roasted Tuesday.<br>In your cup <em>Friday.</em></h1>
+ <p>Most supermarket coffee was roasted months before you open it. Ours was roasted three days earlier, and the date is printed on the bag.</p>
+ <a class="btn" href="#">Get Friday's bag — $16</a>
+</div><img src="img/pour.png" alt="Pour-over coffee"></section>
+<section class="tl">
+ <div class="row"><div class="d">TUE</div><div class="t">05:40</div><div><h3>The roaster fires up</h3><p>This week it's a washed Huila from Finca El Mirador. We roast only what's been ordered, in 12 kg batches.</p></div></div>
+ <div class="row"><div class="d">TUE</div><div class="t">14:00</div><div><h3>Rested, bagged, dated</h3><p>The beans degas overnight in valve bags, and each bag is stamped with its roast date.</p></div></div>
+ <div class="row"><div class="d">WED</div><div class="t">09:15</div><div><h3>Out the door</h3><p>Carbon-neutral ground shipping to anywhere in the contiguous US.</p></div></div>
+ <div class="row"><div class="d">FRI</div><div class="t">07:00</div><div><h3>On your step</h3><p>It's three days off roast, which is when the flavour opens up.</p></div></div>
+</section>
+<section class="plans">
+ <div class="plan"><div class="mono" style="color:var(--crema)">solo</div><div class="p">$16</div><small>1 × 250g every two weeks</small></div>
+ <div class="plan"><div class="mono" style="color:var(--crema)">pair</div><div class="p">$28</div><small>2 × 250g every two weeks</small></div>
+ <div class="plan"><div class="mono" style="color:var(--crema)">house</div><div class="p">$60</div><small>1 kg every week</small></div>
+</section>
+<footer>daily_grind · oakland, ca · skip, pause, cancel any time</footer>
+</div></body></html>

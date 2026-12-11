@@ -43,19 +43,34 @@ const char* kToolCall =
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
     "data: [DONE]\n\n";
 
+const char* kBackgroundCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"shell_background\",\"arguments\":\"{\\\"command\\\":\\\"echo bg-done-42\\\"}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
 /* Replies with `reply` after `delay_ms`; with `tool_first`, the first request
- * gets a tool call and only the follow-up round is delayed. */
+ * gets `first_call` (a vector_db tool call by default) and only the later
+ * rounds are delayed. `third_body` records the third request. */
 struct Script {
     std::string reply = "Hello there";
     int delay_ms = 0;
     bool tool_first = false;
+    const char* first_call = kToolCall;
     std::atomic<int> calls{0};
+    std::atomic<bool> third_has_result{false};
 };
 
-char* respond(const char*, void* data) {
+char* respond(const char* body, void* data) {
     Script* s = static_cast<Script*>(data);
     const int n = s->calls++;
-    if (s->tool_first && n == 0) return strdup(kToolCall);
+    if (s->tool_first && n == 0) return strdup(s->first_call);
+    if (n == 2 && body != nullptr && strstr(body, "bg-done-42") && strstr(body, "Background task")) {
+        s->third_has_result = true;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(s->delay_ms));
     return strdup(sse_text(s->reply).c_str());
 }
@@ -238,6 +253,19 @@ static void test_tool_then_reply(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 6000), t.screen().c_str());
 }
 
+/* The task exits while the round after its tool call is still in flight, so
+ * its completion arrives mid-turn and must start a turn once this one ends. */
+static void test_background_task_completion_after_turn(void) {
+    Tty& t = open_tty(1500, true, "Started");
+    g_script->first_call = kBackgroundCall;
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Started", 6000), t.screen().c_str());
+    for (int i = 0; i < 100 && g_script->calls.load() < 3; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(3, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->third_has_result.load(), "third request lacks the task result");
+}
+
 static void test_slash_command_output_above_prompt(void) {
     Tty& t = open_tty();
     TEST_ASSERT_TRUE(t.wait_for(">"));
@@ -323,7 +351,7 @@ static void test_steering_runs_next_when_turn_ends_first(void) {
 
 /* The follow-up round is already in flight when the line is typed, so
  * Ctrl+C finds it undelivered and puts it back in the prompt. */
-static void test_cancel_returns_steering_to_prompt(void) {
+static void test_ctrl_c_returns_steering_then_cancels(void) {
     Tty& t = open_tty(2000, true);
     TEST_ASSERT_TRUE(t.wait_for(">"));
     t.type("go\r");
@@ -332,9 +360,12 @@ static void test_cancel_returns_steering_to_prompt(void) {
     t.type("fix it\r");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> fix it  · steering"), t.screen().c_str());
     t.type("\x03");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
-    t.pump(300);
+    for (int i = 0; i < 40 && t.prompt_row() != "> fix it"; i++) t.pump(50);
     TEST_ASSERT_EQUAL_STRING_MESSAGE("> fix it", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("· steering"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Cancelled"), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
     TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
 }
 
@@ -369,6 +400,27 @@ static void test_multiline_paste_is_one_message(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
     t.pump(300);
     TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+}
+
+static void test_shift_enter_inserts_newline(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>1u") != std::string::npos, "kitty keyboard protocol not requested");
+    t.type("one\x1b[13;2utwo");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("  two"), t.screen().c_str());
+    TEST_ASSERT_EQUAL(0, g_script->calls.load());
+}
+
+/* A terminal speaking the kitty protocol sends Ctrl+C as CSI 99;5u, which
+ * the terminal driver does not turn into SIGINT. */
+static void test_csi_u_ctrl_c_clears_input(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("abc");
+    TEST_ASSERT_TRUE(t.wait_for("> abc"));
+    t.type("\x1b[99;5u");
+    t.pump(300);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(">", t.prompt_row().c_str(), t.screen().c_str());
 }
 
 static void test_idle_ctrl_c_clears_input(void) {
@@ -426,6 +478,7 @@ int main(void) {
     RUN_TEST(test_typing_during_reply_survives);
     RUN_TEST(test_footer_after_recap);
     RUN_TEST(test_tool_then_reply);
+    RUN_TEST(test_background_task_completion_after_turn);
     RUN_TEST(test_cancel_mid_follow_up_round);
     RUN_TEST(test_slash_command_output_above_prompt);
     RUN_TEST(test_mode_choice);
@@ -433,10 +486,12 @@ int main(void) {
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
-    RUN_TEST(test_cancel_returns_steering_to_prompt);
+    RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_hangup_ends_repl);
     RUN_TEST(test_multiline_paste_is_one_message);
+    RUN_TEST(test_shift_enter_inserts_newline);
+    RUN_TEST(test_csi_u_ctrl_c_clears_input);
     RUN_TEST(test_idle_ctrl_c_clears_input);
     RUN_TEST(test_resize_mid_stream);
     return UNITY_END();

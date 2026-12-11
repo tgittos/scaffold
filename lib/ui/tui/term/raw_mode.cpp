@@ -10,6 +10,13 @@ namespace {
  * so pasted line breaks stay text instead of arriving as Enter. */
 constexpr char kPasteOn[] = "\x1b[?2004h";
 constexpr char kPasteOff[] = "\x1b[?2004l";
+/* Kitty keyboard protocol, flag 1 (disambiguate): modified Enter arrives as
+ * CSI 13;<mods>u, so Shift+Enter differs from Enter. Terminals without the
+ * protocol ignore both sequences. Ctrl+letter keys then arrive as CSI u too
+ * instead of being turned into signals by the terminal driver; Root raises
+ * those signals itself. */
+constexpr char kKeysOn[] = "\x1b[>1u";
+constexpr char kKeysOff[] = "\x1b[<u";
 
 void write_all(int fd, const char* s, size_t n) {
     while (n > 0) {
@@ -36,6 +43,7 @@ std::optional<RawMode> RawMode::enter(int fd) {
 #endif
     if (tcsetattr(fd, TCSANOW, &raw) != 0) return std::nullopt;
     write_all(fd, kPasteOn, sizeof(kPasteOn) - 1);
+    write_all(fd, kKeysOn, sizeof(kKeysOn) - 1);
     return RawMode(fd, saved);
 }
 
@@ -43,6 +51,7 @@ RawMode::RawMode(RawMode&& other) noexcept : fd_(other.fd_), saved_(other.saved_
 
 RawMode::~RawMode() {
     if (fd_ < 0) return;
+    write_all(fd_, kKeysOff, sizeof(kKeysOff) - 1);
     write_all(fd_, kPasteOff, sizeof(kPasteOff) - 1);
     tcsetattr(fd_, TCSANOW, &saved_);
 }
