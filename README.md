@@ -25,16 +25,19 @@ That last command blocks until the app is actually built: scaffold prints progre
 
 ## See it in action
 
-Here's scaffold designing and building a landing page end to end — no approval prompts, no hand-held steps:
+Two runs, same tool, no approval prompts, no hand-held steps — different kinds of work. In the first, scaffold found and executed a skill that lives in the environment rather than in the binary; in the second, it built a full backend project end to end.
 
-![Scaffold building a landing page for a fictional coffee subscription service](demo/demo.gif)
+**Design and build a landing page** — scaffold found and followed the design-process skill that lives in the environment, and built the page with it:
 
-It diverges into three directions, screenshots each, picks the strongest and builds the final page:
+![Scaffold building a landing page for a fictional coffee subscription service](assets/demo-landing-page.gif)
 
-![Final page, desktop](demo/shots/final-top-desktop.png)
-![Final page, phone](demo/shots/final-top-phone.png)
+The renders are in [`assets/`](assets/) — see `final-top-desktop.png` and `final-top-phone.png` for the desktop and phone views.
 
-The final page is [`demo/final.html`](demo/final.html), the three rejected directions are [`A`](demo/A.html), [`B`](demo/B.html) and [`C`](demo/C.html), and the screenshots and generated imagery are in [`demo/shots/`](demo/shots/) and [`demo/img/`](demo/img/). The [`demo/`](demo/) directory is self-contained — `demo.sh` re-runs the whole recording.
+**Build a backend REST API** — scaffold built a real, runnable backend end to end:
+
+![Scaffold building a backend REST API](assets/demo-backend-api.gif)
+
+The built API passed 37 integration tests against a real SQLite database.
 
 ---
 
