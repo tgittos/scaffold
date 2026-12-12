@@ -25,11 +25,21 @@ That last command blocks until the app is actually built: scaffold prints progre
 
 ## See it in action
 
-Here's scaffold designing and building a landing page end to end — no approval prompts, no hand-held steps:
+Two runs, same tool, different kinds of work — no approval prompts, no hand-held steps:
+
+**Design and build a landing page** — scaffold diverges into three directions, screenshots each, picks the strongest and builds the final page:
 
 ![Scaffold building a landing page for a fictional coffee subscription service](demo/demo.gif)
 
-It diverges into three directions, screenshots each, picks the strongest and builds the final page. The final page, the three rejected directions ([`A`](demo/A.html), [`B`](demo/B.html), [`C`](demo/C.html)) and all the screenshots and generated imagery are in [`demo/`](demo/) — see [`demo/shots/`](demo/shots/) for the renders. The [`demo/`](demo/) directory is self-contained — `demo.sh` re-runs the whole recording.
+The final page, the three rejected directions ([`A`](demo/A.html), [`B`](demo/B.html), [`C`](demo/C.html)) and all the screenshots and generated imagery are in [`demo/`](demo/) — see [`demo/shots/`](demo/shots/) for the renders.
+
+**Build a backend REST API** — Express + SQLite, JWT auth, bcrypt hashing, per-user ownership, integration tests and seed data:
+
+![Scaffold building a backend REST API](demo-backend/demo.gif)
+
+The built [`Taskflow`](demo-backend/app/README.md) API is in [`demo-backend/app/`](demo-backend/app/) — `npm test` passes 37 tests against a real SQLite database.
+
+Both directories are self-contained — `demo.sh` / `demo-backend/demo.sh` re-run the whole recording.
 
 ---
 
