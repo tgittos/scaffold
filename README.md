@@ -29,12 +29,7 @@ Here's scaffold designing and building a landing page end to end — no approval
 
 ![Scaffold building a landing page for a fictional coffee subscription service](demo/demo.gif)
 
-It diverges into three directions, screenshots each, picks the strongest and builds the final page:
-
-![Final page, desktop](demo/shots/final-top-desktop.png)
-![Final page, phone](demo/shots/final-top-phone.png)
-
-The final page is [`demo/final.html`](demo/final.html), the three rejected directions are [`A`](demo/A.html), [`B`](demo/B.html) and [`C`](demo/C.html), and the screenshots and generated imagery are in [`demo/shots/`](demo/shots/) and [`demo/img/`](demo/img/). The [`demo/`](demo/) directory is self-contained — `demo.sh` re-runs the whole recording.
+It diverges into three directions, screenshots each, picks the strongest and builds the final page. The final page, the three rejected directions ([`A`](demo/A.html), [`B`](demo/B.html), [`C`](demo/C.html)) and all the screenshots and generated imagery are in [`demo/`](demo/) — see [`demo/shots/`](demo/shots/) for the renders. The [`demo/`](demo/) directory is self-contained — `demo.sh` re-runs the whole recording.
 
 ---
 
