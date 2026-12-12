@@ -29,17 +29,15 @@ Two runs, same tool, no approval prompts, no hand-held steps — different kinds
 
 **Design and build a landing page** — scaffold found and followed the design-process skill that lives in the environment, and built the page with it:
 
-![Scaffold building a landing page for a fictional coffee subscription service](demo/demo.gif)
+![Scaffold building a landing page for a fictional coffee subscription service](assets/demo-landing-page.gif)
 
-The built page and the renders are in [`demo/`](demo/) — see [`demo/shots/`](demo/shots/) for the desktop and phone views.
+The renders are in [`assets/`](assets/) — see `final-top-desktop.png` and `final-top-phone.png` for the desktop and phone views.
 
 **Build a backend REST API** — scaffold built a real, runnable backend end to end:
 
-![Scaffold building a backend REST API](demo-backend/demo.gif)
+![Scaffold building a backend REST API](assets/demo-backend-api.gif)
 
-The built [`Taskflow`](demo-backend/app/README.md) API is in [`demo-backend/app/`](demo-backend/app/) — `npm test` passes 37 tests against a real SQLite database.
-
-Both directories are self-contained — `demo.sh` / `demo-backend/demo.sh` re-run the whole recording.
+The built API passed 37 integration tests against a real SQLite database.
 
 ---
 
