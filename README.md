@@ -25,15 +25,15 @@ That last command blocks until the app is actually built: scaffold prints progre
 
 ## See it in action
 
-Two runs, same tool, different kinds of work — no approval prompts, no hand-held steps:
+Two runs, same tool, no approval prompts, no hand-held steps — different kinds of work. In the first, scaffold found and executed a skill that lives in the environment rather than in the binary; in the second, it built a full backend project end to end.
 
-**Design and build a landing page** — scaffold diverges into three directions, screenshots each, picks the strongest and builds the final page:
+**Design and build a landing page** — scaffold found and followed the design-process skill that lives in the environment, and built the page with it:
 
 ![Scaffold building a landing page for a fictional coffee subscription service](demo/demo.gif)
 
-The final page, the three rejected directions ([`A`](demo/A.html), [`B`](demo/B.html), [`C`](demo/C.html)) and all the screenshots and generated imagery are in [`demo/`](demo/) — see [`demo/shots/`](demo/shots/) for the renders.
+The built page and the renders are in [`demo/`](demo/) — see [`demo/shots/`](demo/shots/) for the desktop and phone views.
 
-**Build a backend REST API** — Express + SQLite, JWT auth, bcrypt hashing, per-user ownership, integration tests and seed data:
+**Build a backend REST API** — scaffold built a real, runnable backend end to end:
 
 ![Scaffold building a backend REST API](demo-backend/demo.gif)
 
