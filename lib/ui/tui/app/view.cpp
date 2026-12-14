@@ -289,6 +289,7 @@ Element App(const AppProps& p, Hooks& h) {
         rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
                            {TextInput({.prompt = "> ",
                                        .history_skip = std::move(pending),
+                                       .completions = p.completions,
                                        .on_submit = p.on_submit,
                                        .on_change = p.on_change,
                                        .on_eof = p.on_eof})}, "prompt"));

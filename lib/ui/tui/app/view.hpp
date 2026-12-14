@@ -2,6 +2,9 @@
 
 #include <string>
 
+#include <vector>
+
+#include "../components/select_list.hpp"
 #include "../core/hooks.hpp"
 #include "state.hpp"
 
@@ -14,6 +17,7 @@ struct AppProps {
     Callback<void()> on_eof;
     Callback<void(std::string)> on_choose;  // a Choice item was picked: its value
     Callback<void()> on_choose_cancel;
+    std::vector<SelectItem> completions;  // slash commands listed under the prompt
     bool operator==(const AppProps&) const = default;
 };
 
