@@ -203,6 +203,17 @@ Plugins:
   code-metrics  RUNNING  PID 54322  tools: 1
 ```
 
+### `/clear` -- New session
+
+Start a new conversation session without restarting. `/new` is an alias.
+
+```
+> /clear
+Started a new session (5cc8221d-2348-4fa7-a2ef-0fd99317f150); dropped 12 messages.
+```
+
+The in-memory history and rolling summary are emptied, and the next message gets repository context again. Typed during a running turn, it runs after the turn ends. Stored history is kept: the next start of scaffold replays the last 10 answered turns, cleared ones included.
+
 ## Image attachments
 
 Attach images to your messages using the `@` prefix:

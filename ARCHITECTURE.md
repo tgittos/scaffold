@@ -1029,6 +1029,7 @@ graph TB
 | `/mode` | `[mode_name]` | Switch behavioral prompt modes |
 | `/goals` | `[subcommand]` | List GOAP goals, show details + action tree |
 | `/plugins` | - | Show loaded plugins (name, version, PID, hooks, tools) |
+| `/clear`, `/new` | - | Start a new session: re-points the conversation tracker session id and resets in-memory history, the rolling summary and first-turn context; `session_id` (the messaging agent id) is unchanged and stored history is kept |
 
 ## Embedding Provider Abstraction
 

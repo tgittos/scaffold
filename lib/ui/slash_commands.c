@@ -8,10 +8,15 @@
 #include "mcp_commands.h"
 #include "goal_commands.h"
 #include "terminal.h"
+#include "status_line.h"
 #include "../agent/session.h"
+#include "../session/conversation_tracker.h"
+#include "../session/rolling_summary.h"
+#include "../util/uuid_utils.h"
 #include "tui/app/ui.h"
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <assert.h>
 
 #define MAX_SLASH_COMMANDS 16
@@ -42,6 +47,8 @@ const SlashCommandInfo SLASH_COMMAND_TABLE[] = {
     {"goals",   "View GOAP goals and actions", false},
     {"plugins", "Show loaded plugins", false},
     {"mcp",     "Show MCP server status", false},
+    {"clear",   "Start a new session", true},
+    {"new",     "Start a new session (alias for /clear)", true},
 };
 const size_t SLASH_COMMAND_COUNT =
     sizeof(SLASH_COMMAND_TABLE) / sizeof(SLASH_COMMAND_TABLE[0]);
@@ -159,6 +166,31 @@ static int handle_plugins(const char *args, AgentSession *session) {
     return 0;
 }
 
+static int handle_clear(const char *args, AgentSession *session) {
+    (void)args;
+    if (!session) {
+        return -1;
+    }
+    SessionData *data = &session->session_data;
+    const size_t dropped = data->conversation.count;
+
+    char id[40];
+    if (uuid_generate_v4(id) != 0) {
+        snprintf(id, sizeof(id), "fallback-%ld", (long)time(NULL));
+    }
+    conversation_tracker_set_session_id(id);
+    cleanup_conversation_history(&data->conversation);
+    init_conversation_history(&data->conversation);
+    rolling_summary_cleanup(&data->rolling_summary);
+    rolling_summary_init(&data->rolling_summary);
+    session->first_turn_context_injected = 0;
+    status_line_invalidate_context();
+
+    ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
+    ui_printf(UI_OUT, "Started a new session (%s); dropped %zu messages.\n", id, dropped);
+    return 0;
+}
+
 /*
  * Handlers paired with SLASH_COMMAND_TABLE by index.
  * Must stay in sync with SLASH_COMMAND_TABLE order.
@@ -174,6 +206,8 @@ static const SlashCommandHandler g_builtin_handlers[] = {
     process_goals_command,
     handle_plugins,
     process_mcp_command,
+    handle_clear,
+    handle_clear,
 };
 
 _Static_assert(
