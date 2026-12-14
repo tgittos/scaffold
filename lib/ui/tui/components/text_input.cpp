@@ -1,6 +1,7 @@
 #include "text_input.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 #include "../core/hooks.hpp"
@@ -75,8 +76,44 @@ Wrapped wrap_value(const std::string& text, size_t cursor, int avail, const std:
     return w;
 }
 
+/* The text after a leading '/', when the draft is a single slash token. */
+std::optional<std::string> slash_token(const std::string& text) {
+    if (text.empty() || text[0] != '/') return std::nullopt;
+    if (text.find_first_of(" \t\n") != std::string::npos) return std::nullopt;
+    return text.substr(1);
+}
+
+struct Completion {
+    SelectModel model;
+    std::optional<std::string> token;
+    bool dismissed = false;
+
+    void refilter() {
+        model.set_filter(token.value_or(""));
+        const auto& vis = model.visible();
+        for (size_t i = 0; i < vis.size(); i++) {
+            if (model.items()[vis[i]].label == model.filter()) {
+                model.move(static_cast<int>(i));
+                break;
+            }
+        }
+    }
+    void track(const std::string& text) {
+        std::optional<std::string> t = slash_token(text);
+        if (t == token) return;
+        token = std::move(t);
+        dismissed = false;
+        refilter();
+    }
+};
+
 Element text_input_render(const TextInputProps& p, Hooks& h) {
     LineEditor& ed = h.use_ref(LineEditor{});
+    Completion& comp = h.use_ref(Completion{SelectModel(p.completions, false), std::nullopt, false});
+    if (comp.model.items() != p.completions) {
+        comp.model.set_items(p.completions);
+        comp.refilter();
+    }
     auto [version, set_version] = h.use_state_fn(0);
     ed.attach_history(p.use_history ? &History::instance() : nullptr);
     ed.skip_history(p.history_skip);
@@ -84,7 +121,8 @@ Element text_input_render(const TextInputProps& p, Hooks& h) {
     const Rect rect = h.use_layout_rect();
     const int width = rect.w > 0 ? rect.w : h.use_terminal_size().w;
 
-    auto changed = [&ed, set_version, on_change = p.on_change](const std::string& before) {
+    auto changed = [&ed, &comp, set_version, on_change = p.on_change](const std::string& before) {
+        comp.track(ed.text());
         if (ed.text() != before) on_change(ed.text());
         set_version([](const int& v) { return v + 1; });
     };
@@ -110,8 +148,30 @@ Element text_input_render(const TextInputProps& p, Hooks& h) {
         },
         focus.focused);
 
-    h.use_action("input", [&ed, changed, p](std::string_view a) {
+    auto listing = [&ed, &comp, has = !p.completions.empty()] {
+        return has && comp.token && ed.cursor() == ed.text().size() && !ed.searching() && !comp.dismissed &&
+               !comp.model.visible().empty();
+    };
+
+    h.use_action("input", [&ed, &comp, changed, listing, set_version, p](std::string_view a) {
         const std::string before = ed.text();
+        const bool history = a == "input.history_prev" || a == "input.history_next";
+        if (listing()) {
+            if (a == "input.complete") {
+                const auto& m = comp.model;
+                ed.set("/" + m.items()[m.visible()[m.highlighted()]].label);
+                changed(before);
+                comp.dismissed = true;
+                return true;
+            }
+            if (a == "input.dismiss" || history) {
+                if (history) comp.model.move(a == "input.history_prev" ? -1 : 1);
+                else comp.dismissed = true;
+                set_version([](const int& v) { return v + 1; });
+                return true;
+            }
+        }
+        if (a == "input.complete" || a == "input.dismiss") return false;
         if (a == "input.delete_or_eof" && before.empty() && !ed.searching()) {
             p.on_eof();
             return true;
@@ -127,6 +187,7 @@ Element text_input_render(const TextInputProps& p, Hooks& h) {
             return true;
         }
         changed(before);
+        if (history) comp.dismissed = true;
         return true;
     });
 
@@ -143,6 +204,26 @@ Element text_input_render(const TextInputProps& p, Hooks& h) {
     rows.push_back(Text({}, {Text({.color = "prompt"}, prompt), std::move(first)}));
     const std::string indent(static_cast<size_t>(pw), ' ');
     for (size_t i = 1; i < w.rows.size(); i++) rows.push_back(Text({}, indent + w.rows[i]));
+
+    if (listing()) {
+        const auto& m = comp.model;
+        const int avail = std::max(1, width - 2);
+        /* At most half the terminal, so the prompt row stays on screen. */
+        const int n = static_cast<int>(m.visible().size());
+        const int shown = std::max(1, h.use_terminal_size().h / 2);
+        const int hi = static_cast<int>(m.highlighted());
+        const int start = std::clamp(hi - shown / 2, 0, std::max(0, n - shown));
+        for (int row = start; row < std::min(n, start + shown); row++) {
+            const size_t i = static_cast<size_t>(row);
+            const SelectItem& it = m.items()[m.visible()[i]];
+            const std::string label = truncate("/" + it.label, avail);
+            const int rest = avail - cell_width(label);
+            std::vector<Element> spans = {i == m.highlighted() ? Text({.color = "accent"}, "❯ ") : Text({}, "  "),
+                                          Text({}, label)};
+            if (!it.hint.empty() && rest > 2) spans.push_back(Text({.dim = true}, truncate("  " + it.hint, rest)));
+            rows.push_back(Text({}, std::move(spans)));
+        }
+    }
 
     if (focus.focused) h.use_cursor(Point{pw + w.cursor.x, w.cursor.y});
     else h.use_cursor(std::nullopt);
