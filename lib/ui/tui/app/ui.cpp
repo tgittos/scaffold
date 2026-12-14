@@ -16,6 +16,7 @@
 
 extern "C" {
 #include "../../../ipc/pipe_notifier.h"
+#include "../../slash_commands.h"
 #include "../../terminal_width.h"
 #include "../../../util/app_home.h"
 #include "../../../util/config.h"
@@ -196,6 +197,13 @@ void close_choice(bool picked, const std::string& value) {
     else if (cancel) cancel();
 }
 
+std::vector<tui::SelectItem> slash_completions() {
+    std::vector<tui::SelectItem> items;
+    for (size_t i = 0; i < SLASH_COMMAND_COUNT; i++)
+        items.push_back({.label = SLASH_COMMAND_TABLE[i].name, .hint = SLASH_COMMAND_TABLE[i].description});
+    return items;
+}
+
 std::unique_ptr<Tty> open_tty() {
     auto t = std::make_unique<Tty>();
     const char* color = config_get_string("color");
@@ -231,7 +239,8 @@ std::unique_ptr<Tty> open_tty() {
                                                           .on_change = on_change,
                                                           .on_eof = on_eof,
                                                           .on_choose = on_choose,
-                                                          .on_choose_cancel = on_choose_cancel}));
+                                                          .on_choose_cancel = on_choose_cancel,
+                                                          .completions = slash_completions()}));
     return t;
 }
 

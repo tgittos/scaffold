@@ -330,6 +330,46 @@ static void test_choice_picks_and_cancels(void) {
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.screen().c_str(), ">"), r.screen().c_str());
 }
 
+static const std::vector<SelectItem> kSlash = {{.label = "help", .hint = "Show help"},
+                                               {.label = "model", .hint = "Switch models"}};
+
+static void test_prompt_lists_completions_above_status(void) {
+    test::Replay r(Text({}, ""), {60, 10});
+    Store<AppState> store(r.root().scheduler(), with_status());
+    register_text_input_bindings(r.root().keymap());
+    r.render(create(App, AppProps{.store = &store, .completions = kSlash}));
+    r.keys("/");
+    const std::vector<std::string> l = lines(r.screen());
+    TEST_ASSERT_EQUAL_MESSAGE(4, l.size(), r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("> /", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("❯ /help  Show help", l[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("  /model  Switch models", l[2].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
+}
+
+static void test_completions_fit_short_terminal(void) {
+    test::Replay r(Text({}, ""), {60, 6});
+    Store<AppState> store(r.root().scheduler(), with_status());
+    register_text_input_bindings(r.root().keymap());
+    std::vector<SelectItem> many;
+    for (const char* name : {"a1", "a2", "a3", "a4", "a5", "a6"}) many.push_back({.label = name});
+    r.render(create(App, AppProps{.store = &store, .completions = many}));
+    r.keys("/");
+    const std::string got = r.screen();
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(got.c_str(), "> /"), got.c_str());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(got.c_str(), "gpt-x"), got.c_str());
+}
+
+static void test_choice_shows_no_completions(void) {
+    test::Replay r(Text({}, ""), {60, 10});
+    Store<AppState> store(r.root().scheduler(), with_choice());
+    register_text_input_bindings(r.root().keymap());
+    register_select_bindings(r.root().keymap());
+    r.render(create(App, AppProps{.store = &store, .completions = kSlash}));
+    r.keys("/");
+    TEST_ASSERT_NULL_MESSAGE(strstr(r.screen().c_str(), "Show help"), r.screen().c_str());
+}
+
 static Color user_bg(void) { return *theme_default().token("user_message_bg").bg; }
 
 /* Every row of a user message, wrapped and blank ones included, carries the
@@ -399,6 +439,9 @@ static void test_thinking_is_dim(void) {
 
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_prompt_lists_completions_above_status);
+    RUN_TEST(test_completions_fit_short_terminal);
+    RUN_TEST(test_choice_shows_no_completions);
     RUN_TEST(test_user_message_band_spans_rows);
     RUN_TEST(test_user_message_band_reaches_terminal);
     RUN_TEST(test_thinking_is_dim);
