@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <ctype.h>
+#include <limits.h>
 #include <cJSON.h>
 
 PTRARRAY_DEFINE(DocumentArray, document_t)
@@ -405,6 +406,26 @@ static void import_legacy_index(document_store_t* store, const char* index_name,
     free(ids);
 }
 
+/* rmdir only succeeds on empty directories, so a metadata file is never lost. */
+static void remove_empty_legacy_metadata_dir(void) {
+    char* root = app_home_path("metadata");
+    if (root == NULL) return;
+
+    DIR* dir = opendir(root);
+    if (dir != NULL) {
+        struct dirent* entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_name[0] == '.') continue;
+            char path[PATH_MAX];
+            snprintf(path, sizeof(path), "%s/%s", root, entry->d_name);
+            rmdir(path);
+        }
+        closedir(dir);
+        rmdir(root);
+    }
+    free(root);
+}
+
 static void import_legacy_documents(document_store_t* store) {
     char* root = app_home_path("documents");
     if (root == NULL) return;
@@ -448,6 +469,7 @@ document_store_t* document_store_create(sqlite_dal_t* dal) {
     store->vector_db = vector_db_service_get_database(services_get_vector_db(g_services));
 
     import_legacy_documents(store);
+    remove_empty_legacy_metadata_dir();
     return store;
 }
 

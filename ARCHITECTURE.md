@@ -64,7 +64,6 @@ graph TB
     MemoryCommands --> VectorDBService
 
     VectorDBService --> DocumentStore[Document Store<br/>document_store.c/h]
-    VectorDBService --> MetadataStore[Metadata Store<br/>metadata_store.c/h]
     VectorDBService --> VectorDB[Vector Database<br/>vector_db.c/h]
     VectorDB --> HNSWLib[HNSWLIB Library<br/>hnswlib_wrapper.h]
 
@@ -145,7 +144,6 @@ graph TB
     ConfigSystem --> ConfigFile[Config File<br/>scaffold.config.json]
     VectorDBService --> VectorStorage[Vector Storage<br/>~/.local/scaffold/]
     DocumentStore --> DocStorage[Documents table<br/>~/.local/scaffold/scaffold.db]
-    MetadataStore --> MetaStorage[Metadata JSON<br/>~/.local/scaffold/metadata/]
 
     %% Styling
     classDef coreLayer fill:#e1f5fe
@@ -166,8 +164,8 @@ graph TB
     class ConversationTracker,TokenManager,ConversationCompactor sessionLayer
     class HTTPClient,APICommon networkLayer
     class OutputFormatter,PromptLoader,JSONEscape,DebugOutput,ToolResultBuilder,CommonUtils,ContextRetriever utilsLayer
-    class VectorDBService,VectorDB,EmbeddingsService,EmbeddingProvider,EmbedProviderRegistry,OpenAIEmbed,LocalEmbed,PDFExtractor,DocumentChunker,DocumentStore,MetadataStore vectorLayer
-    class cURL,mbedTLS,FileSystem,PromptFile,ConfigFile,VectorStorage,DocStorage,MetaStorage,HNSWLib,PDFio,pthread,CPP,cJSON externalLayer
+    class VectorDBService,VectorDB,EmbeddingsService,EmbeddingProvider,EmbedProviderRegistry,OpenAIEmbed,LocalEmbed,PDFExtractor,DocumentChunker,DocumentStore vectorLayer
+    class cURL,mbedTLS,FileSystem,PromptFile,ConfigFile,VectorStorage,DocStorage,HNSWLib,PDFio,pthread,CPP,cJSON externalLayer
     class MCPClient,MCPServers mcpLayer
 ```
 
@@ -994,10 +992,10 @@ graph TB
     MemoryCommands --> MemStats[/memory stats<br/>Index statistics]
     MemoryCommands --> MemSessions[/memory sessions<br/>List, delete, prune sessions]
 
-    MemList --> MetadataStore[Metadata Store]
-    MemSearch --> MetadataStore
-    MemShow --> MetadataStore
-    MemEdit --> MetadataStore
+    MemList --> DocumentStore[Document Store]
+    MemSearch --> DocumentStore
+    MemShow --> DocumentStore
+    MemEdit --> DocumentStore
     MemEdit --> VectorDB[Vector DB Service]
     MemEdit --> EmbeddingsService[Embeddings Service]
     MemIndices --> VectorDB
@@ -1009,7 +1007,7 @@ graph TB
 
     class CLI,CommandParser cli
     class MemoryCommands,MemList,MemSearch,MemShow,MemEdit,MemIndices,MemStats commands
-    class MetadataStore,VectorDB,EmbeddingsService services
+    class DocumentStore,VectorDB,EmbeddingsService services
 ```
 
 ### Available Slash Commands
@@ -1017,10 +1015,10 @@ graph TB
 |---------|-----------|-------------|
 | `/help` | - | Show available slash commands |
 | `/memory help` | - | Display help message |
-| `/memory list` | `[index_name]` | List chunks from index (default: current project memory index) |
-| `/memory search` | `<query>` | Search chunks by content/metadata |
-| `/memory show` | `<chunk_id>` | Display full details of a chunk |
-| `/memory edit` | `<chunk_id> <field> <value>` | Edit chunk metadata |
+| `/memory list` | `[index_name]` | List documents in an index, newest first (default: current project memory index) |
+| `/memory search` | `<query>` | Hybrid search of the project's memories |
+| `/memory show` | `<id>` | Display a memory, looked up in the project's memories, then the user's |
+| `/memory edit` | `<id> <field> <value>` | Replace a memory's `type`, `source`, `importance` or `content`; a content edit is re-embedded and refused when embedding fails |
 | `/memory indices` | - | List all available indices with stats |
 | `/memory stats` | `[index_name]` | Show statistics for index |
 | `/memory sessions` | `[delete <id> [--confirm] \| prune <days> [--include-legacy] [--confirm]]` | List, delete or prune the project's conversation sessions through the `vector_db` session operations |
@@ -1082,14 +1080,12 @@ graph TB
     subgraph Service Layer
         VectorDBService[Vector DB Service<br/>Singleton]
         DocumentStore[Document Store<br/>document_store.c/h]
-        MetadataStore[Metadata Store<br/>metadata_store.c/h]
     end
 
     subgraph Storage Layer
         VectorDB[Vector Database<br/>vector_db.c/h]
         HNSWLib[HNSWLIB<br/>hnswlib_wrapper.h]
         DocJSON[Documents table<br/>~/.local/scaffold/scaffold.db]
-        MetaJSON[Metadata JSON<br/>~/.local/scaffold/metadata/]
         IndexFiles[Index Files<br/>~/.local/scaffold/*.index]
     end
 
@@ -1098,11 +1094,9 @@ graph TB
     ConvTracker --> DocumentStore
 
     VectorDBService --> DocumentStore
-    VectorDBService --> MetadataStore
     VectorDBService --> VectorDB
 
     DocumentStore --> DocJSON
-    MetadataStore --> MetaJSON
     VectorDB --> HNSWLib
     HNSWLib --> IndexFiles
 
@@ -1111,8 +1105,8 @@ graph TB
     classDef storage fill:#efebe9
 
     class MemoryTool,PDFTool,ConvTracker app
-    class VectorDBService,DocumentStore,MetadataStore service
-    class VectorDB,HNSWLib,DocJSON,MetaJSON,IndexFiles storage
+    class VectorDBService,DocumentStore service
+    class VectorDB,HNSWLib,DocJSON,IndexFiles storage
 ```
 
 ### Storage Locations
@@ -1121,7 +1115,6 @@ graph TB
 | Vector Indices | `~/.local/scaffold/*.index` | HNSWLIB binary |
 | Index Metadata | `~/.local/scaffold/*.meta` | JSON |
 | Documents | `~/.local/scaffold/scaffold.db` (`documents`, `document_indexes`, `documents_fts`) | SQLite + FTS5 |
-| Chunk Metadata | `~/.local/scaffold/metadata/{index}/chunk_{id}.json` | JSON |
 
 ### Document Store
 `document_store` (`lib/db/document_store.c`) keeps documents in the shared `scaffold.db` handle that `services_create_default()` opens. `documents` holds one row per document, keyed by `(index_name, id)`, with `content`, `type`, `source`, `timestamp`, `session_id`, `metadata_json` and `has_vector`. `documents_fts` is an external-content FTS5 table (default `unicode61` tokenizer) that insert, delete and content-update triggers keep in sync. The HNSW index is derived: its labels are document ids.
@@ -1290,7 +1283,6 @@ lib/
 │   ├── vector_db.c/h       # Low-level HNSWLIB wrapper
 │   ├── vector_db_service.c/h # Thread-safe singleton service
 │   ├── document_store.c/h  # High-level document storage
-│   ├── metadata_store.c/h  # Chunk metadata storage
 │   ├── task_store.c/h      # SQLite-based persistent task storage
 │   ├── goal_store.c/h      # GOAP goal persistence (scaffold orchestration), plan_document column, schema migration
 │   ├── action_store.c/h    # GOAP action persistence with hierarchy, readiness queries, and work_item_id correlation
