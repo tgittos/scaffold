@@ -973,6 +973,35 @@ void test_get_documents_preserves_id_order_and_reports_missing(void) {
     cJSON_Delete(json);
 }
 
+void test_history_operations_default_to_project_conversations(void) {
+    conversation_tracker_set_services(test_services);
+    write_conversation("sess-a", "deploy failed with EAGAIN", "retry the deploy");
+    conversation_tracker_set_session_id(NULL);
+
+    int success = 0;
+    cJSON* json = run_tool(execute_vector_db_search_by_time_tool_call, "{\"limit\": 1}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    cJSON* newest = cJSON_GetArrayItem(cJSON_GetObjectItem(json, "results"), 0);
+    TEST_ASSERT_EQUAL_STRING("retry the deploy", cJSON_GetStringValue(cJSON_GetObjectItem(newest, "content")));
+    const int id = (int)number_of(newest, "id");
+    cJSON_Delete(json);
+
+    json = run_tool(execute_vector_db_search_text_tool_call,
+                    "{\"query\": \"EAGAIN\", \"mode\": \"fts\"}", &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_TRUE(cJSON_GetArraySize(cJSON_GetObjectItem(json, "results")) > 0);
+    cJSON_Delete(json);
+
+    char args[64];
+    snprintf(args, sizeof(args), "{\"ids\": [%d]}", id);
+    json = run_tool(execute_vector_db_get_documents_tool_call, args, &success);
+    TEST_ASSERT_EQUAL_INT(1, success);
+    TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(cJSON_GetObjectItem(json, "documents")));
+    cJSON_Delete(json);
+
+    conversation_tracker_set_services(NULL);
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -1000,6 +1029,7 @@ int main(void) {
     RUN_TEST(test_memory_sessions_command_uses_the_same_gates);
     RUN_TEST(test_search_by_time_and_search_text_filter_by_session);
     RUN_TEST(test_get_documents_preserves_id_order_and_reports_missing);
+    RUN_TEST(test_history_operations_default_to_project_conversations);
     
     return UNITY_END();
 }

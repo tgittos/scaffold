@@ -25,6 +25,7 @@ Near the per-turn iteration cap or the context window, the harness adds a line s
 
 # Memory
 The conversation is recorded to an external memory, and memories relevant to the user's message are retrieved into your context automatically. Use the memory tools to save or search explicitly.
+For what was said recently or in an earlier session ("last time", "what did I say"), read the history in time order: `vector_db` `list_sessions` to find the session, then `search_by_time` with its `session_id`. Keyword search misses messages that don't repeat the question's words.
 
 # Modes
 switch_mode loads instructions for a kind of task: plan, explore, debug, review, or default. Modes reset to default at session start, and the user can switch with /mode.
