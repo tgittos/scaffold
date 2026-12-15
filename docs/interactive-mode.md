@@ -174,7 +174,7 @@ Switched to debug mode
 | `plan` | Breaks tasks into steps, identifies files to change, calls out risks, asks clarifying questions |
 | `explore` | Reads broadly, traces call chains, reports findings with file:line references, does NOT modify files |
 | `debug` | Reproduces problems first, forms and tests hypotheses, checks error messages, fixes root causes |
-| `review` | Checks for memory leaks, null derefs, buffer overflows, error handling gaps, thread safety, logic errors |
+| `review` | Reads the code around a change (callers, callees, writers of the data it reads), checks it against AGENTS.md, verifies each candidate issue itself and reports only confirmed ones, ranked by severity |
 
 ### `/mcp` -- MCP servers
 
