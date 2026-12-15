@@ -90,7 +90,7 @@ static const char *SEARCH_TEXT_MODES[] = {"hybrid", "fts", "vector", NULL};
 
 static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
     {"operation", "string", "Operation to perform: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, delete_session, prune_sessions, get_documents", VECTOR_DB_OPERATIONS, 1},
-    {"index_name", "string", "Name of the index (list_sessions default: this project's conversation index)", NULL, 0},
+    {"index_name", "string", "Name of the index (search_text, search_by_time, get_documents, list_sessions default: this project's conversation index)", NULL, 0},
     {"dimension", "number", "Dimension of vectors (create_index)", NULL, 0},
     {"max_elements", "number", "Maximum number of elements (create_index, default: 10000)", NULL, 0},
     {"M", "number", "M parameter for HNSW algorithm (create_index, default: 16)", NULL, 0},
@@ -108,8 +108,8 @@ static const ParamDef VECTOR_DB_DISPATCH_PARAMS[] = {
     {"pdf_path", "string", "Path to PDF file (add_pdf_document)", NULL, 0},
     {"max_chunk_size", "number", "Maximum chunk size (add_chunked_text, add_pdf_document)", NULL, 0},
     {"overlap_size", "number", "Overlap between chunks (add_chunked_text, add_pdf_document)", NULL, 0},
-    {"start_time", "number", "Start timestamp (search_by_time)", NULL, 0},
-    {"end_time", "number", "End timestamp (search_by_time)", NULL, 0},
+    {"start_time", "number", "Unix start timestamp (search_by_time, optional, default: no lower bound). search_by_time returns documents newest first: use it, not search_text, for what was said recently or last time", NULL, 0},
+    {"end_time", "number", "Unix end timestamp (search_by_time, optional, default: now)", NULL, 0},
     {"limit", "number", "Maximum results (search_by_time, default: 100; list_sessions, default: 20)", NULL, 0},
     {"session_id", "string", "A session as reported by list_sessions; 'legacy' selects documents with no session (search_by_time, search_text: filter; delete_session: the session to delete from this project's conversations)", NULL, 0},
     {"older_than_days", "number", "Sessions last active more than this many days ago (prune_sessions)", NULL, 0},
@@ -842,13 +842,18 @@ static int parse_search_mode(const char *mode, search_mode_t *out) {
     return 0;
 }
 
+static char *extract_conversation_index_param(const char *arguments) {
+    char *index_name = extract_string_param(arguments, "index_name");
+    return index_name != NULL ? index_name : safe_strdup(conversation_tracker_index_name());
+}
+
 int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResult *result) {
     if (tool_call == NULL || result == NULL) return -1;
     
     result->tool_call_id = safe_strdup(tool_call->id);
     if (result->tool_call_id == NULL) return -1;
     
-    char *index_name = extract_string_param(tool_call->arguments, "index_name");
+    char *index_name = extract_conversation_index_param(tool_call->arguments);
     char *query_text = extract_string_param(tool_call->arguments, "query");
     char *mode_name = extract_string_param(tool_call->arguments, "mode");
     char *session_id = extract_string_param(tool_call->arguments, "session_id");
@@ -857,7 +862,7 @@ int execute_vector_db_search_text_tool_call(const ToolCall *tool_call, ToolResul
     const char *error = NULL;
 
     if (index_name == NULL || query_text == NULL) {
-        error = "{\"success\": false, \"error\": \"Missing required parameters\"}";
+        error = "{\"success\": false, \"error\": \"Missing required query\"}";
     } else if (parse_search_mode(mode_name, &mode) != 0) {
         error = "{\"success\": false, \"error\": \"Invalid mode: use 'hybrid', 'fts' or 'vector'\"}";
     } else if (mode == SEARCH_MODE_VECTOR &&
@@ -903,14 +908,14 @@ int execute_vector_db_search_by_time_tool_call(const ToolCall *tool_call, ToolRe
     result->tool_call_id = safe_strdup(tool_call->id);
     if (result->tool_call_id == NULL) return -1;
 
-    char *index_name = extract_string_param(tool_call->arguments, "index_name");
+    char *index_name = extract_conversation_index_param(tool_call->arguments);
     double start_time = extract_number_param(tool_call->arguments, "start_time", 0);
     double end_time = extract_number_param(tool_call->arguments, "end_time", time(NULL));
     double limit = extract_number_param(tool_call->arguments, "limit", 100);
     char *session_id = extract_string_param(tool_call->arguments, "session_id");
 
     if (index_name == NULL) {
-        result->result = safe_strdup("{\"success\": false, \"error\": \"Missing required index_name\"}");
+        result->result = safe_strdup("{\"success\": false, \"error\": \"Memory allocation failed\"}");
         result->success = 0;
         free(session_id);
         return 0;
@@ -1123,7 +1128,8 @@ int execute_vector_db_get_documents_tool_call(const ToolCall *tool_call, ToolRes
     result->success = 0;
 
     cJSON *args = cJSON_Parse(tool_call->arguments);
-    const char *index_name = cJSON_GetStringValue(cJSON_GetObjectItem(args, "index_name"));
+    const char *requested = cJSON_GetStringValue(cJSON_GetObjectItem(args, "index_name"));
+    const char *index_name = requested != NULL ? requested : conversation_tracker_index_name();
     const cJSON *ids = cJSON_GetObjectItem(args, "ids");
     const cJSON *item = NULL;
     bool ids_valid = cJSON_IsArray(ids);
@@ -1131,8 +1137,8 @@ int execute_vector_db_get_documents_tool_call(const ToolCall *tool_call, ToolRes
         size_t id = 0;
         if (!parse_document_id(item, &id)) ids_valid = false;
     }
-    if (index_name == NULL || !ids_valid) {
-        result->result = safe_strdup("{\"success\": false, \"error\": \"get_documents needs index_name and ids, an array of non-negative integer ids\"}");
+    if (!ids_valid) {
+        result->result = safe_strdup("{\"success\": false, \"error\": \"get_documents needs ids, an array of non-negative integer ids\"}");
         cJSON_Delete(args);
         return 0;
     }
