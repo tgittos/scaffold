@@ -121,8 +121,8 @@ Chunks in 'memory_scaffold_3f9a6c1e8b2d7a40':
 Subcommands:
 - `/memory list [index]` -- List memory chunks
 - `/memory search <query>` -- Semantic search across memories
-- `/memory show <id>` -- Show full chunk details with metadata
-- `/memory edit <id> <field> <value>` -- Edit chunk metadata (fields: `type`, `source`, `importance`, `content`)
+- `/memory show <id>` -- Show a memory with its metadata
+- `/memory edit <id> <field> <value>` -- Edit a memory (fields: `type`, `source`, `importance`, `content`)
 - `/memory indices` -- List all vector indices with capacity stats
 - `/memory stats [index]` -- Show index statistics
 - `/memory sessions [delete <id> [--confirm] | prune <days> [--include-legacy] [--confirm]]` -- List, delete or prune this project's conversation sessions

@@ -139,7 +139,6 @@ LIB_DB_SOURCES := \
     $(LIBDIR)/db/sqlite_dal.c \
     $(LIBDIR)/db/vector_db.c \
     $(LIBDIR)/db/vector_db_service.c \
-    $(LIBDIR)/db/metadata_store.c \
     $(LIBDIR)/db/document_store.c \
     $(LIBDIR)/db/task_store.c \
     $(LIBDIR)/db/goal_store.c \
