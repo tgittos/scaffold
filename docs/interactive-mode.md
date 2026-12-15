@@ -172,8 +172,8 @@ Switched to debug mode
 |------|----------|
 | `default` | General-purpose -- no behavioral overlay |
 | `plan` | Breaks tasks into steps, identifies files to change, calls out risks, asks clarifying questions |
-| `explore` | Reads broadly, traces call chains, reports findings with file:line references, does NOT modify files |
-| `debug` | Reproduces problems first, forms and tests hypotheses, checks error messages, fixes root causes |
+| `explore` | Reads broadly, traces call chains, searches more than one way before calling something absent, reports findings with file:line references, does NOT modify files |
+| `debug` | Reproduces problems first, checks every caller of the code it changes, fixes root causes, reruns the reproduction to confirm the fix |
 | `review` | Reads the code around a change (callers, callees, writers of the data it reads), checks it against AGENTS.md, verifies each candidate issue itself and reports only confirmed ones, ranked by severity |
 
 ### `/mcp` -- MCP servers

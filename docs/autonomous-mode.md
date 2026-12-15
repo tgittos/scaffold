@@ -79,8 +79,8 @@ Six built-in roles shape how workers approach their tasks:
 | Role | Behavior |
 |------|----------|
 | `implementation` | Build and modify code. Read existing patterns first. Ensure memory safety. Test changes. No TODOs or placeholders. |
-| `testing` | Write and run tests. Cover happy path, edge cases, and error conditions. Follow existing test patterns. |
-| `code_review` | Review for quality, security, and correctness. Check memory safety, injection vulnerabilities, error handling. Read-only. |
+| `testing` | Write and run tests. Cover happy path, edge cases, and error conditions. Follow existing test patterns. Run the full suite and report its pass/fail counts. |
+| `code_review` | Review for quality, security, and correctness. Read beyond the diff, verify each candidate issue, and report only confirmed defects with the line that proves each. Read-only. |
 | `architecture_review` | Evaluate module boundaries, dependencies, coupling. Check for circular dependencies and abstraction leaks. Read-only. |
 | `design_review` | Assess UX/UI decisions, API surface design, data model choices. Check for consistency and completeness. Read-only. |
 | `pm_review` | Verify implementation matches requirements. Check edge cases, error states, and acceptance criteria. Read-only. |
