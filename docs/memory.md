@@ -9,7 +9,7 @@ When scaffold remembers something, it:
 1. Stores the content and metadata in `~/.local/scaffold/scaffold.db`, where an FTS5 index makes it keyword-searchable
 2. When embeddings are configured, generates a vector embedding of the content (via OpenAI's embedding API or a local embedding service) and adds it to an HNSWLIB vector index
 
-When scaffold needs to recall information, it runs a hybrid search: a keyword search ranked by BM25 and, when embeddings are configured, a semantic search over the embeddings. The two rankings are merged with reciprocal rank fusion, so a memory that matches both ways ranks first. Exact tokens such as identifiers and error codes (`vector_db_get_vector`, `EAGAIN`) match through the keyword search. Without embeddings, memory still works: `remember` stores the text without a vector and recall uses the keyword search alone.
+When scaffold needs to recall information, it runs a hybrid search: a keyword search ranked by BM25 and, when embeddings are configured, a semantic search over the embeddings. The two rankings are merged with reciprocal rank fusion, so a memory that matches both ways ranks first. Exact tokens such as identifiers and error codes (`vector_db_get_vector`, `EAGAIN`) match through the keyword search. Without embeddings, memory still works: `remember` stores the text without a vector and recall uses the keyword search alone. The semantic leg drops hits whose cosine distance (1 - cosine similarity) exceeds 0.5, so an unrelated query's semantic leg returns nothing rather than the nearest neighbour. In hybrid mode the keyword leg is unaffected: an exact token match is always kept.
 
 ## Scopes
 

@@ -69,6 +69,12 @@ static int64_t add_doc(const char* index_name, const char* content, int seed) {
                               "test", "unit_test", NULL, NULL);
 }
 
+static int64_t add_doc_with_embedding(const char* index_name, const char* content,
+                                      const float* embedding) {
+    return document_store_add(g_store, index_name, content, embedding, DIM,
+                              "test", "unit_test", NULL, NULL);
+}
+
 static int64_t query_int(const char* sql, const char* text, int64_t param) {
     sqlite3* db = sqlite_dal_get_db(g_dal);
     sqlite3_stmt* stmt = NULL;
@@ -151,6 +157,81 @@ void test_document_store_search(void) {
         TEST_ASSERT_NOT_NULL(results->results.data[i].document);
         TEST_ASSERT_NOT_NULL(strstr(results->results.data[i].document->content, "Document"));
     }
+    document_store_free_results(results);
+}
+
+/* Orthogonal query: [1,0,0,...]. Three documents at known cosine distances. */
+void test_search_drops_hits_beyond_the_relevance_floor(void) {
+    const char* index_name = "floor_test_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+
+    float query[DIM] = {0};
+    query[0] = 1.0f;
+
+    float near[DIM] = {0}, medium[DIM] = {0}, far[DIM] = {0};
+    near[0] = 1.0f;
+    medium[0] = 0.7f;
+    medium[1] = 0.714f;
+    far[1] = 1.0f;
+
+    TEST_ASSERT_EQUAL_INT64(0, add_doc_with_embedding(index_name, "near document", near));
+    TEST_ASSERT_EQUAL_INT64(1, add_doc_with_embedding(index_name, "medium document", medium));
+    TEST_ASSERT_EQUAL_INT64(2, add_doc_with_embedding(index_name, "far document", far));
+
+    document_search_results_t* results = document_store_search(g_store, index_name,
+                                                              query, DIM, 10, NULL);
+    TEST_ASSERT_NOT_NULL(results);
+    /* Only the near (distance 0) and medium (~0.3) documents survive the floor. */
+    TEST_ASSERT_EQUAL_UINT(2, results->results.count);
+    TEST_ASSERT_EQUAL_INT64(0, (int64_t)results->results.data[0].document->id);
+    TEST_ASSERT_EQUAL_STRING("near document", results->results.data[0].document->content);
+    TEST_ASSERT_EQUAL_INT64(1, (int64_t)results->results.data[1].document->id);
+    TEST_ASSERT_EQUAL_STRING("medium document", results->results.data[1].document->content);
+    document_store_free_results(results);
+}
+
+/* The floor keeps a hit just inside it and drops one just outside: the check
+ * is strictly greater-than, so a hit at or below 0.5 survives. */
+void test_search_drops_only_hits_strictly_above_the_floor(void) {
+    const char* index_name = "floor_boundary_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+
+    float query[DIM] = {0};
+    query[0] = 1.0f;
+
+    float inside[DIM] = {0}, outside[DIM] = {0};
+    inside[0] = 0.51f;
+    inside[1] = 0.860174f;   /* distance ~0.49 */
+    outside[0] = 0.49f;
+    outside[1] = 0.871722f;  /* distance ~0.51 */
+
+    TEST_ASSERT_EQUAL_INT64(0, add_doc_with_embedding(index_name, "just inside the floor", inside));
+    TEST_ASSERT_EQUAL_INT64(1, add_doc_with_embedding(index_name, "just outside the floor", outside));
+
+    document_search_results_t* results = document_store_search(g_store, index_name,
+                                                              query, DIM, 10, NULL);
+    TEST_ASSERT_NOT_NULL(results);
+    TEST_ASSERT_EQUAL_UINT(1, results->results.count);
+    TEST_ASSERT_EQUAL_STRING("just inside the floor", results->results.data[0].document->content);
+    document_store_free_results(results);
+}
+
+/* Nothing within the floor: an empty result set, not an error. */
+void test_search_returns_empty_when_nothing_is_within_the_floor(void) {
+    const char* index_name = "floor_empty_index";
+    TEST_ASSERT_EQUAL_INT(0, document_store_ensure_index(g_store, index_name, DIM, 1000));
+
+    float doc[DIM] = {0};
+    doc[0] = 1.0f;
+    TEST_ASSERT_EQUAL_INT64(0, add_doc_with_embedding(index_name, "document", doc));
+
+    float query[DIM] = {0};
+    query[1] = 1.0f;  /* orthogonal to the document: distance 1.0 */
+
+    document_search_results_t* results = document_store_search(g_store, index_name,
+                                                              query, DIM, 10, NULL);
+    TEST_ASSERT_NOT_NULL(results);
+    TEST_ASSERT_EQUAL_UINT(0, results->results.count);
     document_store_free_results(results);
 }
 
@@ -774,6 +855,9 @@ int main(void) {
     RUN_TEST(test_document_store_services_accessor);
     RUN_TEST(test_document_store_add_and_get);
     RUN_TEST(test_document_store_search);
+    RUN_TEST(test_search_drops_hits_beyond_the_relevance_floor);
+    RUN_TEST(test_search_drops_only_hits_strictly_above_the_floor);
+    RUN_TEST(test_search_returns_empty_when_nothing_is_within_the_floor);
     RUN_TEST(test_search_by_time_returns_newest_first_within_range_and_limit);
     RUN_TEST(test_document_store_update);
     RUN_TEST(test_document_store_delete);
