@@ -11,6 +11,7 @@
 typedef struct {
     int preserve_recent_messages;
     int background_threshold;  // Token count that triggers background trimming
+    int summarize;             // compact_conversation(): summarize trimmed messages first
 } CompactionConfig;
 
 typedef struct {

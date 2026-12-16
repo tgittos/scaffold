@@ -389,6 +389,7 @@ int session_compact_for_overflow(AgentSession* session) {
 
     CompactionConfig config;
     compaction_config_init(&config);
+    config.summarize = 1;
     int target = (int)(session->session_data.config.context_window * COMPACTION_TARGET_THRESHOLD);
 
     CompactionResult result;

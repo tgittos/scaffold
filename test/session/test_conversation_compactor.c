@@ -203,6 +203,60 @@ void test_compact_to_recent_keeps_tool_call_with_its_results(void) {
     free_session_data(&data);
 }
 
+static int g_summary_calls;
+
+static char *count_summary_call(const char *request_body, void *user_data) {
+    (void)request_body; (void)user_data;
+    g_summary_calls++;
+    return strdup("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"SUMMARY\"}}]}");
+}
+
+void test_compact_summary_input_bounded_by_target(void) {
+    MockAPIServer server;
+    memset(&server, 0, sizeof(server));
+    MockAPIResponse response = {
+        .endpoint = "/v1/chat/completions",
+        .method = "POST",
+        .response_code = 200,
+        .callback = count_summary_call,
+    };
+    server.port = SUMMARY_PORT;
+    server.responses = &response;
+    server.response_count = 1;
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
+    TEST_ASSERT_EQUAL_INT(0, llm_client_init());
+    g_summary_calls = 0;
+
+    SessionData data = make_session_data(0);
+    data.config.context_window = 10000;
+    data.config.api_url = (char *)SUMMARY_URL;
+    data.config.api_key = (char *)"key";
+    data.config.model = (char *)"test-model";
+    char filler[12001];
+    memset(filler, 'x', 12000);
+    filler[12000] = '\0';
+    for (int i = 0; i < 11; i++) {
+        append_conversation_message(&data.conversation, i % 2 ? "assistant" : "user", filler);
+    }
+    CompactionConfig config;
+    compaction_config_init(&config);
+    config.summarize = 1;
+    CompactionResult result;
+
+    int rc = compact_conversation(&data, &config, 3500, &result);
+    mock_api_server_stop(&server);
+    llm_client_cleanup();
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, rc);
+    TEST_ASSERT_EQUAL_INT(1, g_summary_calls);
+    TEST_ASSERT_EQUAL_INT(1, result.summarized);
+    TEST_ASSERT_EQUAL_INT(1, data.rolling_summary.messages_summarized);
+    TEST_ASSERT_TRUE(result.messages_trimmed > 1);
+    TEST_ASSERT_EQUAL_STRING("SUMMARY", data.rolling_summary.summary_text);
+    free_session_data(&data);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_compaction_config_init);
@@ -214,5 +268,6 @@ int main(void) {
     RUN_TEST(test_compact_to_recent_trims_when_summary_fails);
     RUN_TEST(test_compact_to_recent_nothing_older_than_recent);
     RUN_TEST(test_compact_to_recent_keeps_tool_call_with_its_results);
+    RUN_TEST(test_compact_summary_input_bounded_by_target);
     return UNITY_END();
 }
