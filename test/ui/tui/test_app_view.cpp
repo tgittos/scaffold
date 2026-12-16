@@ -54,6 +54,8 @@ static void test_footer_text(void) {
     TEST_ASSERT_EQUAL_STRING("● Working...", footer_left(st, true).c_str());
     st.agents = {{"build the thing", 4}};
     TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)       520 tokens", footer_left(st, false).c_str());
+    st.agents = {{"review", 134}, {"fix", 3600}};
+    TEST_ASSERT_EQUAL_STRING("  2 agents: review (2m14s), fix (60m00s)       520 tokens", footer_left(st, false).c_str());
     TEST_ASSERT_EQUAL_STRING("", footer_right(Status{}).c_str());
 }
 

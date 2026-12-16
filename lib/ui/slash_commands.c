@@ -12,6 +12,8 @@
 #include "../agent/session.h"
 #include "../session/conversation_tracker.h"
 #include "../session/rolling_summary.h"
+#include "../session/conversation_compactor.h"
+#include "../session/token_manager.h"
 #include "../util/uuid_utils.h"
 #include "tui/app/ui.h"
 #include <stdio.h>
@@ -49,6 +51,7 @@ const SlashCommandInfo SLASH_COMMAND_TABLE[] = {
     {"mcp",     "Show MCP server status", false},
     {"clear",   "Start a new session", true},
     {"new",     "Start a new session (alias for /clear)", true},
+    {"compact", "Summarize older messages and drop them", true},
 };
 const size_t SLASH_COMMAND_COUNT =
     sizeof(SLASH_COMMAND_TABLE) / sizeof(SLASH_COMMAND_TABLE[0]);
@@ -191,6 +194,38 @@ static int handle_clear(const char *args, AgentSession *session) {
     return 0;
 }
 
+static int conversation_tokens(const SessionData *data) {
+    TokenConfig config;
+    token_config_init(&config, data->config.context_window);
+    int tokens = data->rolling_summary.estimated_tokens;
+    for (size_t i = 0; i < data->conversation.count; i++) {
+        tokens += estimate_token_count(data->conversation.data[i].content, &config);
+    }
+    return tokens;
+}
+
+static int handle_compact(const char *args, AgentSession *session) {
+    (void)args;
+    if (!session) {
+        return -1;
+    }
+    SessionData *data = &session->session_data;
+    const int before = conversation_tokens(data);
+
+    CompactionConfig config;
+    compaction_config_init(&config);
+    CompactionResult result;
+    if (compact_conversation_to_recent(data, &config, &result) != COMPACT_SUCCESS_TRIMMED) {
+        ui_printf(UI_OUT, "Nothing to compact: all %zu messages are recent.\n", data->conversation.count);
+        return 0;
+    }
+    status_line_invalidate_context();
+    ui_printf(UI_OUT, result.summarized ? "Compacted %d messages into the summary: ~%d -> ~%d tokens.\n"
+                                        : "Summary failed; dropped %d messages: ~%d -> ~%d tokens.\n",
+              result.messages_trimmed, before, conversation_tokens(data));
+    return 0;
+}
+
 /*
  * Handlers paired with SLASH_COMMAND_TABLE by index.
  * Must stay in sync with SLASH_COMMAND_TABLE order.
@@ -208,6 +243,7 @@ static const SlashCommandHandler g_builtin_handlers[] = {
     process_mcp_command,
     handle_clear,
     handle_clear,
+    handle_compact,
 };
 
 _Static_assert(

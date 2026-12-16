@@ -279,6 +279,69 @@ void test_new_is_alias_for_clear(void) {
     free_session(session);
 }
 
+static void run_captured(AgentSession *session, const char *line, int *rc,
+                         char *out, size_t out_size) {
+    char path[] = "/tmp/test_slash_stdout.XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+
+    *rc = slash_command_run_turn(session, (void *)line);
+
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+
+    FILE *in = fopen(path, "r");
+    TEST_ASSERT_NOT_NULL(in);
+    size_t n = fread(out, 1, out_size - 1, in);
+    out[n] = '\0';
+    fclose(in);
+    remove(path);
+}
+
+void test_compact_is_turn_command(void) {
+    slash_commands_init(NULL);
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/compact"));
+}
+
+void test_compact_trims_conversation(void) {
+    slash_commands_init(NULL);
+    AgentSession *session = make_session();
+    for (int i = 0; i < 20; i++) {
+        append_conversation_message(&session->session_data.conversation,
+                                    i % 2 ? "assistant" : "user",
+                                    "0123456789012345678901234567890123456789");
+    }
+
+    int rc = -1;
+    char captured[512] = {0};
+    run_captured(session, "/compact", &rc, captured, sizeof(captured));
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_size_t(10, session->session_data.conversation.count);
+    TEST_ASSERT_NOT_NULL(strstr(captured, "Summary failed; dropped 10 messages"));
+    free_session(session);
+}
+
+void test_compact_small_conversation_is_noop(void) {
+    slash_commands_init(NULL);
+    AgentSession *session = make_session();
+    seed_session(session);
+
+    int rc = -1;
+    char captured[512] = {0};
+    run_captured(session, "/compact", &rc, captured, sizeof(captured));
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_size_t(2, session->session_data.conversation.count);
+    TEST_ASSERT_NOT_NULL(strstr(captured, "Nothing to compact"));
+    free_session(session);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -302,6 +365,9 @@ int main(void) {
     RUN_TEST(test_clear_resets_session);
     RUN_TEST(test_clear_empty_session_reports_zero);
     RUN_TEST(test_new_is_alias_for_clear);
+    RUN_TEST(test_compact_is_turn_command);
+    RUN_TEST(test_compact_trims_conversation);
+    RUN_TEST(test_compact_small_conversation_is_noop);
 
     return UNITY_END();
 }
