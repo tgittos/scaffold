@@ -24,6 +24,7 @@ public:
     Point cursor() const { return cursor_; }
     bool cursor_visible() const { return cursor_visible_; }
     bool alt_screen() const { return alt_; }
+    bool mouse() const { return mouse_; }  // SGR mouse reporting (?1000;1006)
     Style style_at(int x, int y) const;
     const std::vector<std::string>& errors() const { return errors_; }
 
@@ -54,6 +55,7 @@ private:
     bool pending_wrap_ = false;
     bool cursor_visible_ = true;
     bool alt_ = false;
+    bool mouse_ = false;
 };
 
 }  // namespace tui::test

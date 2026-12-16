@@ -37,6 +37,9 @@ public:
 
     /* Terminal input bytes: decoded and dispatched; call pump() to render. */
     void feed_input(std::string_view bytes);
+    /* Repaints every cell on the next pump; fullscreen re-enters the
+     * alternate screen first, for a terminal that was handed back. */
+    void redraw();
     Keymap& keymap() { return tree_.keymap(); }
     FocusManager& focus() { return tree_.focus(); }
 

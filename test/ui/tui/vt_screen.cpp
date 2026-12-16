@@ -137,7 +137,9 @@ void VtScreen::private_mode(std::string_view params, char final) {
             alt_ = false;
             cursor_ = saved_main_cursor_;
         }
-    } else if (params != "2026" && params != "2004" && params != "1004" && params != "1000;1006") {
+    } else if (params == "1000;1006") {
+        mouse_ = on;
+    } else if (params != "2026" && params != "2004" && params != "1004") {
         errors_.push_back("unsupported private mode ?" + std::string(params));
     }
 }

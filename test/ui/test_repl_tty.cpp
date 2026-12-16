@@ -383,6 +383,7 @@ static void test_one_shot_leaves_terminal_cooked(void) {
 static void test_one_shot_renders_no_prompt_or_cursor(void) {
     Tty& t = open_tty(1000, false, "Hello there", "REPL_TTY_ONESHOT");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Working"), t.screen().c_str());
+    TEST_ASSERT_FALSE_MESSAGE(t.vt.alt_screen(), "one-shot entered the alternate screen");
     TEST_ASSERT_EQUAL_STRING_MESSAGE("", t.prompt_row().c_str(), t.screen().c_str());
     TEST_ASSERT_FALSE_MESSAGE(t.vt.cursor_visible(), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
@@ -452,6 +453,58 @@ static void test_idle_ctrl_c_clears_input(void) {
     TEST_ASSERT_EQUAL(0, g_script->calls.load());
 }
 
+/* The REPL owns the alternate screen with mouse reporting, and gives both
+ * back on exit. */
+static void test_alternate_screen_until_exit(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_TRUE(t.vt.alt_screen());
+    TEST_ASSERT_TRUE(t.vt.mouse());
+    t.type("exit\r");
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(t.pid, &status, WNOHANG) == 0; i++) t.pump(30);
+    t.pid = -1;
+    t.pump(100);
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status), "REPL did not exit");
+    TEST_ASSERT_FALSE(t.vt.alt_screen());
+    TEST_ASSERT_FALSE(t.vt.mouse());
+    TEST_ASSERT_TRUE(t.vt.cursor_visible());
+}
+
+/* Ctrl+Z hands the main screen back before stopping and re-enters on resume.
+ * The test child's process group is orphaned, so the stop itself is
+ * discarded and the REPL resumes at once. */
+static void test_ctrl_z_leaves_and_reenters_screen(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    const size_t before = t.raw.size();
+    t.type("\x1b[122;5u");
+    t.pump(500);
+    const size_t off = t.raw.find("\x1b[?1000;1006l\x1b[?1049l", before);
+    TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, "screen not handed back");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1000;1006h", off) != std::string::npos, "screen not re-entered");
+    TEST_ASSERT_TRUE(t.vt.alt_screen());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom();
+}
+
+/* Scrolled up, a pill offers the way back; Ctrl+End takes it. */
+static void test_page_up_shows_jump_pill(void) {
+    std::string reply;
+    for (int i = 1; i <= 30; i++) reply += "line " + std::to_string(i) + "\\n\\n";
+    Tty& t = open_tty(0, false, reply.c_str());
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("first\r");
+    TEST_ASSERT_TRUE(t.wait_for("line 30"));
+    t.type("\x1b[5~");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Jump to latest message"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("line 30") == std::string::npos, t.screen().c_str());
+    t.type("\x1b[1;5F");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("line 30"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Jump to latest message") == std::string::npos, t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom();
+}
+
 static void test_resize_mid_stream(void) {
     std::string reply;
     for (int i = 1; i <= 30; i++) reply += "line " + std::to_string(i) + "\\n\\n";
@@ -460,8 +513,7 @@ static void test_resize_mid_stream(void) {
     t.type("first\r");
     TEST_ASSERT_TRUE(t.wait_for("line 30"));
     t.pump(200);
-    TEST_ASSERT_TRUE_MESSAGE(!t.vt.scrollback().empty(), t.screen().c_str());
-    const std::vector<std::string> before = t.vt.scrollback();
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.alt_screen(), t.screen().c_str());
     t.type("second\r");
     t.pump(200);
     winsize ws{24, 60, 0, 0};
@@ -474,7 +526,7 @@ static void test_resize_mid_stream(void) {
         for (unsigned char c : t.vt.row(y)) cells += (c & 0xC0) != 0x80;
         TEST_ASSERT_TRUE_MESSAGE(cells <= 60, t.vt.row(y).c_str());
     }
-    for (size_t i = 0; i < before.size(); i++) TEST_ASSERT_EQUAL_STRING(before[i].c_str(), t.vt.scrollback()[i].c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.scrollback().empty(), t.screen().c_str());
     /* The footer is repainted at the new width: its right side ends at 60. */
     const int y = t.last_row();
     const std::string footer = t.vt.row(y);
@@ -511,5 +563,8 @@ int main(void) {
     RUN_TEST(test_csi_u_ctrl_c_clears_input);
     RUN_TEST(test_idle_ctrl_c_clears_input);
     RUN_TEST(test_resize_mid_stream);
+    RUN_TEST(test_alternate_screen_until_exit);
+    RUN_TEST(test_ctrl_z_leaves_and_reenters_screen);
+    RUN_TEST(test_page_up_shows_jump_pill);
     return UNITY_END();
 }
