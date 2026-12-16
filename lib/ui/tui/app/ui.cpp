@@ -467,9 +467,10 @@ void ui_status_last_response(int tokens) { dispatch(ev::StatusPatch{.last_respon
 
 void ui_status_mode(int mode) { dispatch(ev::StatusPatch{.mode = mode}); }
 
-void ui_status_agents(int count, const char* const* tasks, const int* elapsed_secs) {
-    std::vector<std::pair<std::string, int>> agents;
-    for (int i = 0; i < count && tasks; i++) agents.emplace_back(str(tasks[i]), elapsed_secs ? elapsed_secs[i] : 0);
+void ui_status_agents(int count, const char* const* tasks, const int* elapsed_secs, const int* shell) {
+    std::vector<RunningWork> agents;
+    for (int i = 0; i < count && tasks; i++)
+        agents.push_back({str(tasks[i]), elapsed_secs ? elapsed_secs[i] : 0, shell && shell[i]});
     dispatch(ev::StatusPatch{.agents = std::move(agents)});
 }
 

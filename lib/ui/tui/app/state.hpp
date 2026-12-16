@@ -34,6 +34,13 @@ struct ToolActivity {
     bool operator==(const ToolActivity&) const = default;
 };
 
+/* A running subagent, or a background shell task when shell is set. */
+struct RunningWork {
+    std::string task;
+    int elapsed = 0;  // seconds
+    bool shell = false;
+};
+
 struct Status {
     std::string model;
     int context_window = 0;
@@ -41,7 +48,7 @@ struct Status {
     int completion_tokens = 0;
     int last_response_tokens = 0;
     int mode = 0;
-    std::vector<std::pair<std::string, int>> agents;  // task, elapsed seconds
+    std::vector<RunningWork> agents;
     bool context_known = false;
 };
 
@@ -84,7 +91,7 @@ struct Notice { Level level = Level::Info; std::string text; };
 struct StatusPatch {
     std::optional<std::string> model;
     std::optional<int> context_window, prompt_tokens, completion_tokens, last_response_tokens, mode;
-    std::optional<std::vector<std::pair<std::string, int>>> agents;
+    std::optional<std::vector<RunningWork>> agents;
     bool invalidate_context = false;
 };
 struct Print { bool is_err = false; std::string text; };  // one or more complete lines
