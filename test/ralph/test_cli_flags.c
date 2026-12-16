@@ -131,6 +131,20 @@ void test_help_lists_model_flag(void) {
     TEST_ASSERT_NOT_NULL(strstr(output, "--model <name>"));
 }
 
+void test_help_lists_mode_flag(void) {
+    char *output = run_command("./out/scaffold --help 2>&1");
+    TEST_ASSERT_NOT_NULL(output);
+    TEST_ASSERT_NOT_NULL(strstr(output, "--mode <name>"));
+}
+
+void test_unknown_mode_errors(void) {
+    char *output = run_command("./out/scaffold --mode bogus 2>&1");
+    TEST_ASSERT_NOT_NULL(output);
+    TEST_ASSERT_NOT_NULL(strstr(output, "unknown mode 'bogus'"));
+    int ret = system("./out/scaffold --mode bogus > /dev/null 2>&1");
+    TEST_ASSERT_EQUAL_INT(2, WEXITSTATUS(ret));
+}
+
 void test_help_lists_slash_commands(void) {
     char *output = run_command("./out/scaffold --help 2>&1");
     TEST_ASSERT_NOT_NULL(output);
@@ -255,6 +269,8 @@ int main(void) {
     RUN_TEST(test_phase_flag_accepted_and_ignored);
     RUN_TEST(test_phase_flag_missing_value_errors);
     RUN_TEST(test_help_lists_model_flag);
+    RUN_TEST(test_help_lists_mode_flag);
+    RUN_TEST(test_unknown_mode_errors);
     RUN_TEST(test_help_lists_slash_commands);
     RUN_TEST(test_help_tagline);
     RUN_TEST(test_empty_stdin_errors);

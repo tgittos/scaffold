@@ -5,6 +5,7 @@
 #include "../util/config.h"
 #include "../ipc/message_store.h"
 #include "messaging_tool.h"
+#include "../agent/prompt_mode.h"
 #include "../ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <errno.h>
@@ -259,7 +260,7 @@ static int prefork_setup(SubagentManager *manager, char id_out[SUBAGENT_ID_LENGT
  * Spawn a new subagent to execute a task.
  * Forks a new process running ralph in subagent mode.
  */
-int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, char *subagent_id_out) {
+int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, const char *mode, char *subagent_id_out) {
     if (manager == NULL || task == NULL || subagent_id_out == NULL) return -1;
 
     char id[SUBAGENT_ID_LENGTH + 1];
@@ -284,7 +285,7 @@ int subagent_spawn(SubagentManager *manager, const char *task, const char *conte
         close(stdout_pipefd[0]);
         child_setup_ipc(stdout_pipefd[1]);
 
-        char *args[9];
+        char *args[11];
         int ai = 0;
         args[ai++] = ralph_path;
         args[ai++] = "--subagent";
@@ -297,6 +298,10 @@ int subagent_spawn(SubagentManager *manager, const char *task, const char *conte
         if (model != NULL && strlen(model) > 0) {
             args[ai++] = "--model";
             args[ai++] = (char*)model;
+        }
+        if (mode != NULL && strlen(mode) > 0) {
+            args[ai++] = "--mode";
+            args[ai++] = (char*)mode;
         }
         args[ai] = NULL;
 
@@ -561,7 +566,7 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
     g_subagent_manager = manager;
     manager->services = registry->services;
 
-    ToolParameter parameters[3];
+    ToolParameter parameters[4];
     memset(parameters, 0, sizeof(parameters));
 
     parameters[0].name = strdup("task");
@@ -585,7 +590,14 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
     parameters[2].enum_count = 0;
     parameters[2].required = 0;
 
-    for (int i = 0; i < 3; i++) {
+    parameters[3].name = strdup("mode");
+    parameters[3].type = strdup("string");
+    parameters[3].description = strdup("Mode the subagent starts in: default, plan, explore, debug or review. Omit for default.");
+    parameters[3].enum_values = NULL;
+    parameters[3].enum_count = 0;
+    parameters[3].required = 0;
+
+    for (int i = 0; i < 4; i++) {
         if (parameters[i].name == NULL ||
             parameters[i].type == NULL ||
             parameters[i].description == NULL) {
@@ -604,9 +616,9 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
                               "Results are delivered as a message when complete — do not poll. "
                               "Use for parallelizable work like searching code, running tests, or independent subtasks. "
                               "Keep task descriptions self-contained since the subagent has no access to your conversation.",
-                              parameters, 3, execute_subagent_tool_call);
+                              parameters, 4, execute_subagent_tool_call);
 
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         free(parameters[i].name);
         free(parameters[i].type);
         free(parameters[i].description);
@@ -715,6 +727,17 @@ int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result) {
 
     char *context = extract_json_string_value(tool_call->arguments, "context");
     char *model_raw = extract_json_string_value(tool_call->arguments, "model");
+    char *mode = extract_json_string_value(tool_call->arguments, "mode");
+    PromptMode prompt_mode;
+    if (mode != NULL && strlen(mode) > 0 && prompt_mode_from_name(mode, &prompt_mode) != 0) {
+        free(task);
+        free(context);
+        free(model_raw);
+        free(mode);
+        result->result = strdup("{\"error\": \"Unknown mode. Valid modes: default, plan, explore, debug, review\"}");
+        result->success = 0;
+        return 0;
+    }
 
     const char *resolved_model = NULL;
     if (model_raw && strlen(model_raw) > 0) {
@@ -724,11 +747,12 @@ int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result) {
     }
 
     char subagent_id[SUBAGENT_ID_LENGTH + 1];
-    int spawn_result = subagent_spawn(g_subagent_manager, task, context, resolved_model, subagent_id);
+    int spawn_result = subagent_spawn(g_subagent_manager, task, context, resolved_model, mode, subagent_id);
 
     free(task);
     free(context);
     free(model_raw);
+    free(mode);
 
     if (spawn_result != 0) {
         if ((int)g_subagent_manager->subagents.count >= g_subagent_manager->max_subagents) {

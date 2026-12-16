@@ -78,6 +78,7 @@ set -a && source .env && set +a && out/scaffold --debug "your message"
 | `--no-stream` | Disable response streaming |
 | `--json` | Enable JSON output mode (structured JSONL on stdout) |
 | `--model <name>` | Select model (e.g. `gpt-4o`) |
+| `--mode <name>` | Start in a mode: `default`, `plan`, `explore`, `debug`, `review` |
 | `--context-window <n>` | Override context window size (tokens) |
 | `-p`, `--prompt <text>` | Use custom system prompt (skips default, skills, AGENTS.md) |
 | `--home <path>` | Override home directory (default: `~/.local/scaffold`) |

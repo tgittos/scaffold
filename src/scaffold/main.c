@@ -12,6 +12,7 @@
 #include <limits.h>
 #include "../../lib/agent/agent.h"
 #include "../../lib/agent/change_report.h"
+#include "../../lib/agent/prompt_mode.h"
 #include "../../lib/util/project_scope.h"
 #include "../../lib/util/process_spawn.h"
 #include "../../lib/ui/json_output.h"
@@ -68,6 +69,7 @@ static void print_help(const char *program_name) {
     ui_printf(UI_OUT, "  --json                       Enable JSON output mode\n");
     ui_printf(UI_OUT, "  --model <name>               Select model (e.g. gpt-4o)\n");
     ui_printf(UI_OUT, "  --context-window <n>         Override context window size (tokens)\n");
+    ui_printf(UI_OUT, "  --mode <name>                Start in a mode: default, plan, explore, debug, review\n");
     ui_printf(UI_OUT, "  --home <path>                Override home directory (default: ~/.local/scaffold)\n");
     ui_printf(UI_OUT, "  -p, --prompt <text>          Use custom system prompt (skips default, skills, AGENTS.md)\n");
     ui_printf(UI_OUT, "  --system-prompt-file <path>  Load system prompt from file (read then deleted)\n");
@@ -376,6 +378,7 @@ int main(int argc, char *argv[]) {
     int supervisor_mode = 0;
     char *supervisor_goal_id = NULL;
     char *model_override = NULL;
+    PromptMode prompt_mode = PROMPT_MODE_DEFAULT;
     int context_window_override = 0;
     char *system_prompt_override = NULL;
     char *system_prompt_file = NULL;
@@ -438,6 +441,15 @@ int main(int argc, char *argv[]) {
                 return 2;
             }
             model_override = argv[++i];
+        } else if (strcmp(argv[i], "--mode") == 0) {
+            if (i + 1 >= argc) {
+                ui_printf(UI_ERR, "Error: --mode requires a value\n");
+                return 2;
+            }
+            if (prompt_mode_from_name(argv[++i], &prompt_mode) != 0) {
+                ui_printf(UI_ERR, "Error: unknown mode '%s'. Modes: default, plan, explore, debug, review\n", argv[i]);
+                return 2;
+            }
         } else if (strcmp(argv[i], "--context-window") == 0) {
             if (i + 1 >= argc) {
                 ui_printf(UI_ERR, "Error: --context-window requires a value\n");
@@ -572,6 +584,7 @@ int main(int argc, char *argv[]) {
     }
 
     config.model_override = model_override;
+    config.prompt_mode = prompt_mode;
     config.context_window_override = context_window_override;
     config.system_prompt_override = system_prompt_override;
 

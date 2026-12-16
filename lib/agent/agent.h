@@ -113,6 +113,9 @@ typedef struct AgentConfig {
     /** Model override (tier name or raw model ID) from --model flag */
     const char* model_override;
 
+    /** Mode the session starts in, from --mode flag */
+    PromptMode prompt_mode;
+
     /** Context window override from --context-window flag (0 = auto-detect) */
     int context_window_override;
 

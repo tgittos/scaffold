@@ -134,6 +134,8 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     if (session_init(&agent->session) != 0) {
         return -1;
     }
+    agent->session.current_mode = agent->config.prompt_mode;
+    status_line_set_mode(agent->config.prompt_mode);
 
     agent->session.model_override = agent->config.model_override;
     agent->session.context_window_override = agent->config.context_window_override;
