@@ -23,6 +23,12 @@ static std::string view(const AppState& st, int cols = 60, int rows = 20) {
     return render_to_string(create(App, AppProps{.store = &store}), cols, rows);
 }
 
+static std::string view_non_interactive(const AppState& st, int cols = 60, int rows = 20) {
+    Scheduler sched([] { return int64_t{0}; });
+    Store<AppState> store(sched, st);
+    return render_to_string(create(App, AppProps{.store = &store, .interactive = false}), cols, rows);
+}
+
 static std::vector<std::string> lines(const std::string& s) {
     std::vector<std::string> out;
     std::istringstream in(s);
@@ -66,6 +72,24 @@ static void test_idle_prompt_and_footer(void) {
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
+}
+
+static void test_non_interactive_renders_no_prompt(void) {
+    /* Idle: no prompt, footer still renders. */
+    const std::vector<std::string> idle = lines(view_non_interactive(with_status()));
+    for (const std::string& row : idle) TEST_ASSERT_TRUE(row != ">");
+    TEST_ASSERT_NOT_NULL(strstr(idle.back().c_str(), "gpt-x"));
+    /* Busy: the user message and activity row still render, still no prompt. */
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
+    const std::vector<std::string> busy = lines(view_non_interactive(s));
+    TEST_ASSERT_EQUAL_STRING("> q", busy[0].c_str());
+    bool saw_working = false;
+    for (const std::string& row : busy) {
+        TEST_ASSERT_TRUE(row != ">");
+        if (row.find("Working") != std::string::npos) saw_working = true;
+    }
+    TEST_ASSERT_TRUE(saw_working);
 }
 
 static void test_streaming_tail(void) {
@@ -451,6 +475,7 @@ int main(void) {
     RUN_TEST(test_table_item_snapshot);
     RUN_TEST(test_footer_text);
     RUN_TEST(test_idle_prompt_and_footer);
+    RUN_TEST(test_non_interactive_renders_no_prompt);
     RUN_TEST(test_streaming_tail);
     RUN_TEST(test_busy_footer_gap_below_any_row);
     RUN_TEST(test_tool_row);

@@ -18,11 +18,15 @@ struct AppProps {
     Callback<void(std::string)> on_choose;  // a Choice item was picked: its value
     Callback<void()> on_choose_cancel;
     std::vector<SelectItem> completions;  // slash commands listed under the prompt
+    /* False for runs that never read the terminal (one-shot mode): no prompt,
+     * no choice list, no cursor. */
+    bool interactive = true;
     bool operator==(const AppProps&) const = default;
 };
 
 /* The interactive screen: committed transcript (Static), the streaming tail,
- * running tools, queued input, the status footer and the prompt. */
+ * running tools, queued input, the status footer and (when interactive) the
+ * prompt. */
 Element App(const AppProps& p, Hooks& h);
 
 /* Blank rows between consecutive transcript items. */
