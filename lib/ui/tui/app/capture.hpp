@@ -34,4 +34,9 @@ private:
     std::thread reader_;
 };
 
+/* While fd >= 0 a fatal signal first takes the terminal on fd off the
+ * alternate screen, so the crash report lands on the main screen. Pass -1 to
+ * stop. */
+void restore_screen_on_crash(int fd);
+
 }  // namespace tui::app

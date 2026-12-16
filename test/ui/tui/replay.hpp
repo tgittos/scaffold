@@ -14,10 +14,10 @@ namespace tui::test {
 class Replay {
 public:
     Replay(Element root, Size size, const Theme& theme = theme_default(),
-           TermStyleCaps caps = {ColorDepth::Ansi16, true})
+           TermStyleCaps caps = {ColorDepth::Ansi16, true}, Mode mode = Mode::Inline)
         : backend_(size, caps),
           screen_(size.w, size.h),
-          root_(backend_, {.theme = theme, .clock = [this] { return now_; }}) {
+          root_(backend_, {.mode = mode, .theme = theme, .clock = [this] { return now_; }}) {
         root_.render(std::move(root));
         root_.pump();
     }
@@ -32,6 +32,12 @@ public:
     }
     void render(Element e) {
         root_.render(std::move(e));
+        root_.pump();
+    }
+    void resize(Size s) {
+        screen();
+        backend_.set_size(s);
+        screen_.resize(s.w, s.h);
         root_.pump();
     }
 

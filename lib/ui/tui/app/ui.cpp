@@ -1,6 +1,8 @@
 #include "ui.h"
 
 #include <chrono>
+#include <cerrno>
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -39,6 +41,48 @@ namespace {
 
 using namespace tui::app;
 
+/* Ctrl+Z on the alternate screen: hand the main screen back, stop, then
+ * have the next pump re-enter and repaint. Async-signal-safe calls only. */
+volatile sig_atomic_t g_screen_fd = -1;
+volatile sig_atomic_t g_resumed = 0;
+struct sigaction g_prev_tstp;
+
+void on_tstp(int) {
+    const int saved_errno = errno;
+    if (g_screen_fd >= 0) (void)!write(g_screen_fd, tui::kFullscreenOff, sizeof(tui::kFullscreenOff) - 1);
+    struct sigaction dfl = {}, mine = {};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(SIGTSTP, &dfl, &mine);
+    sigset_t tstp;
+    sigemptyset(&tstp);
+    sigaddset(&tstp, SIGTSTP);
+    pthread_sigmask(SIG_UNBLOCK, &tstp, nullptr);
+    raise(SIGTSTP);  // stops here until SIGCONT
+    sigaction(SIGTSTP, &mine, nullptr);
+    g_resumed = 1;
+    ui_resize_pending();
+    errno = saved_errno;
+}
+
+void claim_screen_signals(int fd) {
+    g_screen_fd = fd;
+    tui::app::restore_screen_on_crash(fd);
+    struct sigaction sa = {};
+    sa.sa_handler = on_tstp;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGTSTP, &sa, &g_prev_tstp);
+    /* A parent that ignores job control keeps it ignored. */
+    if (g_prev_tstp.sa_handler == SIG_IGN) sigaction(SIGTSTP, &g_prev_tstp, nullptr);
+}
+
+void release_screen_signals() {
+    sigaction(SIGTSTP, &g_prev_tstp, nullptr);
+    tui::app::restore_screen_on_crash(-1);
+    g_screen_fd = -1;
+}
+
 /* The terminal sink: a Root rendering App over the terminal. Only the UI
  * thread (the REPL's loop, or the pump thread in one-shot mode) touches the
  * Root; other threads post events to the store and wake that thread. */
@@ -56,9 +100,11 @@ struct Tty {
     std::function<void()> choose_cancel;      // run when the open Choice is dismissed
     std::string draft;                        // the prompt's text, UI thread only
     bool interactive = true;                  // false: no prompt, choice list or cursor
+    bool fullscreen = false;                  // the REPL: the alternate screen, owned by the app
 
     ~Tty() {
         root.reset();
+        if (fullscreen) release_screen_signals();
         if (wake.read_fd >= 0) pipe_notifier_destroy(&wake);
     }
 };
@@ -219,11 +265,16 @@ std::unique_ptr<Tty> open_tty(bool interactive) {
     const char* theme = config_get_string("theme");
     const char* home = app_home_get();
     tui::RootOptions options;
+    /* Only the REPL reads the terminal, so only it can scroll an app-owned
+     * transcript; one-shot output stays in the terminal's scrollback. */
+    t->fullscreen = interactive;
+    if (t->fullscreen) options.mode = tui::Mode::Fullscreen;
     if (theme) options.theme = tui::app::load_theme(theme, home ? home : "");
     t->root = std::make_unique<tui::Root>(*t->backend, std::move(options));
     t->store = std::make_unique<tui::Store<AppState>>(t->root->scheduler(), AppState{});
     tui::register_text_input_bindings(t->root->keymap());
     tui::register_select_bindings(t->root->keymap());
+    tui::app::register_transcript_bindings(t->root->keymap());
     if (const char* keys = config_get_json("keybindings")) tui::app::apply_keybindings(t->root->keymap(), keys);
     /* Submitted lines go to the REPL as malloc'd strings it frees. */
     auto on_submit = [](std::string line) {
@@ -247,13 +298,19 @@ std::unique_ptr<Tty> open_tty(bool interactive) {
                                                            .on_choose = on_choose,
                                                            .on_choose_cancel = on_choose_cancel,
                                                            .completions = slash_completions(),
-                                                           .interactive = interactive}));
+                                                           .interactive = interactive,
+                                                           .fullscreen = t->fullscreen}));
+    if (t->fullscreen) claim_screen_signals(t->backend->fd());
     return t;
 }
 
 void pump_tty(Tty& t) {
     char c;
     while (pipe_notifier_recv(&t.wake, &c) == 1) {
+    }
+    if (g_resumed) {
+        g_resumed = 0;
+        t.root->redraw();
     }
     t.root->pump();
 }

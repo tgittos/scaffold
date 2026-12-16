@@ -96,6 +96,11 @@ void Root::feed_input(std::string_view bytes) {
     dispatch_events();
 }
 
+void Root::redraw() {
+    if (options_.mode == Mode::Fullscreen && entered_) fullscreen_.enter();
+    needs_frame_ = true;
+}
+
 void Root::pump() {
     resize(backend_.size());
     decoder_.tick(sched_.now());
