@@ -18,6 +18,7 @@ void compaction_config_init(CompactionConfig* config) {
     config->preserve_recent_messages = DEFAULT_PRESERVE_RECENT_MESSAGES;
     /* Default 8K context; callers with larger windows should reconfigure */
     config->background_threshold = (int)(8192 * COMPACTION_TRIGGER_THRESHOLD);
+    config->summarize = 0;
 }
 
 int should_background_compact(const ConversationHistory* conversation,
@@ -63,6 +64,21 @@ static int estimate_messages_to_trim(const ConversationHistory* conversation,
         i++;
     }
     return (int)i;
+}
+
+/* Length of the longest prefix of the first `count` messages whose content
+ * fits in `budget` tokens. */
+static int messages_within_tokens(const ConversationHistory* conversation,
+                                  const TokenConfig* token_config,
+                                  int count, int budget) {
+    int tokens = 0;
+    int fit = 0;
+    while (fit < count && (size_t)fit < conversation->count) {
+        tokens += estimate_token_count(conversation->data[fit].content, token_config);
+        if (tokens > budget) break;
+        fit++;
+    }
+    return fit;
 }
 
 static int summarize_oldest(SessionData* session, int count) {
@@ -191,6 +207,15 @@ int compact_conversation(SessionData* session,
     rolling_summary_track_files(&session->rolling_summary, session->conversation.data,
                                 messages_to_trim);
 
+    /* The summary request must fit in the window it is relieving, so only the
+     * oldest messages that fit in the target are summarized. */
+    int summarized = 0;
+    if (config->summarize) {
+        int fit = messages_within_tokens(&session->conversation, &token_config,
+                                         messages_to_trim, target_token_count);
+        summarized = fit > 0 && summarize_oldest(session, fit) == 0;
+    }
+
     int messages_trimmed = trim_conversation_for_tokens(&session->conversation, &token_config, target_token_count, session->config.system_prompt);
 
     if (messages_trimmed > 0) {
@@ -199,6 +224,7 @@ int compact_conversation(SessionData* session,
         result->messages_trimmed = messages_trimmed;
         result->messages_after_trimming = session->conversation.count;
         result->tokens_saved = tokens_saved;
+        result->summarized = summarized;
 
         LOG_DEBUG("Emergency trimming complete: removed %d messages (saved ~%d tokens)",
                     messages_trimmed, tokens_saved);
