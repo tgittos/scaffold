@@ -399,11 +399,6 @@ int agent_run(Agent* agent) {
 
         case AGENT_MODE_INTERACTIVE:
         default: {
-            if (!agent->config.json_mode) {
-                ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
-                ui_printf(UI_OUT, "Type /help for commands | quit, exit, Ctrl+D to end\n\n");
-            }
-
             /* Clear stale supervisor PIDs from previous sessions */
             {
                 goal_store_t *gs = services_get_goal_store(agent->services);
@@ -414,6 +409,10 @@ int agent_run(Agent* agent) {
             }
 
             ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
+            if (!agent->config.json_mode) {
+                ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
+                ui_printf(UI_OUT, "Type /help for commands | quit, exit, Ctrl+D to end\n\n");
+            }
             status_line_init();
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);

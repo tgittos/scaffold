@@ -494,9 +494,9 @@ static void test_ctrl_z_leaves_and_reenters_screen(void) {
     const size_t before = t.raw.size();
     t.type("\x1b[122;5u");
     t.pump(500);
-    const size_t off = t.raw.find("\x1b[?1000;1006l\x1b[?1049l", before);
+    const size_t off = t.raw.find("\x1b[?1002;1006l\x1b[?1049l", before);
     TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, "screen not handed back");
-    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1000;1006h", off) != std::string::npos, "screen not re-entered");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1002;1006h", off) != std::string::npos, "screen not re-entered");
     TEST_ASSERT_TRUE(t.vt.alt_screen());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
     t.assert_prompt_and_footer_at_bottom();

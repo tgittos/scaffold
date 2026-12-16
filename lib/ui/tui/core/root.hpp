@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <utility>
 
 #include "../input/decoder.hpp"
 #include "../render/fullscreen_renderer.hpp"
@@ -18,9 +19,11 @@ struct RootOptions {
     Clock clock;  // monotonic ms; defaults to steady_clock
 };
 
-/* Drives one element tree onto a backend: each pump drains posted work and
- * due timers, re-renders, lays out, paints, writes one frame and then runs
- * effects. Destruction restores the terminal. */
+/* Drives one element tree onto a backend. In fullscreen, a left-button drag
+ * highlights cells and the release copies their text to the clipboard (OSC 52,
+ * and pbcopy where it exists), since mouse reporting stops the terminal from
+ * selecting. Each pump drains posted work and due timers, re-renders, lays
+ * out, paints, writes one frame and then runs effects. Destruction restores the terminal. */
 class Root {
 public:
     Root(Backend& backend, RootOptions options);
@@ -46,6 +49,7 @@ public:
 private:
     void frame();
     void dispatch_events();
+    bool select(const InputEvent& e);
     CellBuffer commit_statics(int width);
 
     Backend& backend_;
@@ -58,6 +62,11 @@ private:
     Size size_;
     bool needs_frame_ = true;
     bool entered_ = false;
+    /* Fullscreen text selection, in screen cells: a left-button drag from
+     * press_ selects through sel_, and the release copies it. */
+    std::optional<Point> press_;
+    std::optional<std::pair<Point, Point>> sel_;
+    CellBuffer painted_;
 };
 
 }  // namespace tui
