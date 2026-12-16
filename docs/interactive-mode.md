@@ -214,6 +214,12 @@ Started a new session (5cc8221d-2348-4fa7-a2ef-0fd99317f150); dropped 12 message
 
 The in-memory history and rolling summary are emptied, and the next message gets repository context again. Typed during a running turn, it runs after the turn ends. Stored history is kept: the next start of scaffold replays the last 10 answered turns, cleared ones included.
 
+### `/compact` -- Summarize the conversation
+
+Summarize every message older than the 10 most recent into the rolling summary, then drop them from the in-memory history. This makes one model call. It prints `Compacted N messages into the summary: ~B -> ~A tokens.`, with estimated conversation-plus-summary tokens before and after. If the summary call fails, the messages are still dropped and the line starts `Summary failed; dropped N messages`.
+
+A conversation of 10 messages or fewer prints `Nothing to compact`. Typed during a running turn, it runs after the turn ends. Stored history is untouched.
+
 ## Image attachments
 
 Attach images to your messages using the `@` prefix:

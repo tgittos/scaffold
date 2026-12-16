@@ -65,6 +65,36 @@ static int estimate_messages_to_trim(const ConversationHistory* conversation,
     return messages_to_trim;
 }
 
+static int summarize_oldest(SessionData* session, int count) {
+    if (session->config.api_url == NULL || session->config.model == NULL) {
+        return -1;
+    }
+    LOG_INFO("Generating rolling summary for %d messages before trimming", count);
+
+    char* new_summary = NULL;
+    if (generate_rolling_summary(session->config.api_url, session->config.api_key,
+                                 session->config.api_type, session->config.model,
+                                 session->conversation.data, count,
+                                 session->rolling_summary.summary_text, &new_summary) != 0 ||
+        new_summary == NULL) {
+        LOG_ERROR("Failed to generate rolling summary, proceeding with trim anyway");
+        return -1;
+    }
+
+    free(session->rolling_summary.summary_text);
+    session->rolling_summary.summary_text = new_summary;
+    session->rolling_summary.messages_summarized += count;
+
+    TokenConfig token_config;
+    token_config_init(&token_config, session->config.context_window);
+    session->rolling_summary.estimated_tokens = estimate_token_count(new_summary, &token_config);
+
+    LOG_DEBUG("Rolling summary updated (%d total messages summarized, ~%d tokens)",
+              session->rolling_summary.messages_summarized,
+              session->rolling_summary.estimated_tokens);
+    return 0;
+}
+
 int background_compact_conversation(SessionData* session,
                                    const CompactionConfig* config,
                                    CompactionResult* result) {
@@ -103,39 +133,9 @@ int background_compact_conversation(SessionData* session,
     rolling_summary_track_files(&session->rolling_summary,
                                 session->conversation.data, messages_to_trim);
 
-    if (messages_to_trim >= MIN_MESSAGES_FOR_SUMMARY &&
-        session->config.api_url != NULL &&
-        session->config.model != NULL) {
-        LOG_INFO("Generating rolling summary for %d messages before trimming", messages_to_trim);
-
-        char* new_summary = NULL;
-        int summary_result = generate_rolling_summary(
-            session->config.api_url,
-            session->config.api_key,
-            session->config.api_type,
-            session->config.model,
-            session->conversation.data,
-            messages_to_trim,
-            session->rolling_summary.summary_text,
-            &new_summary
-        );
-
-        if (summary_result == 0 && new_summary != NULL) {
-            free(session->rolling_summary.summary_text);
-            session->rolling_summary.summary_text = new_summary;
-            session->rolling_summary.messages_summarized += messages_to_trim;
-
-            TokenConfig sum_token_config;
-            token_config_init(&sum_token_config, session->config.context_window);
-            session->rolling_summary.estimated_tokens =
-                estimate_token_count(new_summary, &sum_token_config);
-
-            LOG_DEBUG("Rolling summary updated (%d total messages summarized, ~%d tokens)",
-                        session->rolling_summary.messages_summarized,
-                        session->rolling_summary.estimated_tokens);
-        } else {
-            LOG_ERROR("Failed to generate rolling summary, proceeding with trim anyway");
-        }
+    int summarized = 0;
+    if (messages_to_trim >= MIN_MESSAGES_FOR_SUMMARY) {
+        summarized = summarize_oldest(session, messages_to_trim) == 0;
     }
 
     int messages_trimmed = trim_conversation_for_tokens(&session->conversation, &token_config, target_tokens, session->config.system_prompt);
@@ -146,6 +146,7 @@ int background_compact_conversation(SessionData* session,
         result->messages_trimmed = messages_trimmed;
         result->messages_after_trimming = session->conversation.count;
         result->tokens_saved = tokens_saved;
+        result->summarized = summarized;
 
         LOG_DEBUG("Background trimming complete: removed %d messages (saved ~%d tokens)",
                     messages_trimmed, tokens_saved);
@@ -210,6 +211,42 @@ int compact_conversation(SessionData* session,
     }
 
     return COMPACT_SUCCESS_NO_WORK;
+}
+
+int compact_conversation_to_recent(SessionData* session,
+                                   const CompactionConfig* config,
+                                   CompactionResult* result) {
+    if (session == NULL || config == NULL || result == NULL) {
+        return COMPACT_ERROR;
+    }
+    memset(result, 0, sizeof(CompactionResult));
+
+    ConversationHistory* conversation = &session->conversation;
+    int drop = (int)conversation->count - config->preserve_recent_messages;
+    while (drop > 0 && conversation->data[drop].role != NULL &&
+           strcmp(conversation->data[drop].role, "tool") == 0) {
+        drop--;
+    }
+    if (drop <= 0) {
+        return COMPACT_SUCCESS_NO_WORK;
+    }
+
+    rolling_summary_track_files(&session->rolling_summary, conversation->data, drop);
+    result->summarized = summarize_oldest(session, drop) == 0;
+
+    for (int i = 0; i < drop; i++) {
+        free(conversation->data[i].role);
+        free(conversation->data[i].content);
+        free(conversation->data[i].tool_call_id);
+        free(conversation->data[i].tool_name);
+    }
+    memmove(conversation->data, conversation->data + drop,
+            (conversation->count - (size_t)drop) * sizeof(ConversationMessage));
+    conversation->count -= (size_t)drop;
+
+    result->messages_trimmed = drop;
+    result->messages_after_trimming = (int)conversation->count;
+    return COMPACT_SUCCESS_TRIMMED;
 }
 
 void cleanup_compaction_result(CompactionResult* result) {

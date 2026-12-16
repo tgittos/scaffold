@@ -953,7 +953,7 @@ Context detection prevents supervisors from running out of context window space:
 - **Signal**: `SESSION_CONTEXT_FULL` (-3) propagated through the call chain: `manage_conversation_tokens` -> `session_process_message`/`session_continue` -> `iterative_loop_run` -> `tool_executor_run_workflow` -> `process_notifications` -> `supervisor_run`
 - **Exit**: Supervisor exits with `SUPERVISOR_EXIT_CONTEXT`, allowing the orchestrator to respawn it with a fresh context
 - **Reactive overflow**: token estimates can undercount, so a request can still overflow. When the provider rejects it (`api_is_context_overflow()` matches the error body or in-band stream error) or it stops on `length`/`max_tokens`/`model_context_window_exceeded` with no text and no tool calls, `api_round_trip_execute()` and `streaming_send_request()` call `session_compact_for_overflow()` (`compact_conversation()` to `COMPACTION_TARGET_THRESHOLD` of the window) and resend once with a recomputed response budget. Nothing is resent when compaction trims nothing; a second failure is reported as usual. Every request path (first turn, `session_continue`, tool loop; buffered and streaming) goes through one of these two functions.
-- **Touched files**: both compaction paths record the files read and modified by tool calls in the trimmed messages in `RollingSummary.files_read`/`files_modified` (newline-separated, deduplicated, cumulative); the prompt's summary section lists them even when no summary text was generated.
+- **Touched files**: every compaction path record the files read and modified by tool calls in the trimmed messages in `RollingSummary.files_read`/`files_modified` (newline-separated, deduplicated, cumulative); the prompt's summary section lists them even when no summary text was generated.
 
 ### Near-Limit Notice and Reasoning Effort
 
@@ -1033,6 +1033,7 @@ graph TB
 | `/goals` | `[subcommand]` | List GOAP goals, show details + action tree |
 | `/plugins` | - | Show loaded plugins (name, version, PID, hooks, tools) |
 | `/clear`, `/new` | - | Start a new session: re-points the conversation tracker session id and resets in-memory history, the rolling summary and first-turn context; `session_id` (the messaging agent id) is unchanged and stored history is kept |
+| `/compact` | - | Summarize every in-memory message older than the 10 most recent into the rolling summary and drop them (`compact_conversation_to_recent()`); a failed summary still drops them; reports estimated tokens (conversation plus summary) before and after |
 
 ## Embedding Provider Abstraction
 
