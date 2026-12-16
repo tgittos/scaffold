@@ -208,6 +208,8 @@ int agent_run(Agent* agent) {
                 return -1;
             }
             agent->session.polling_config.auto_poll_enabled = 0;
+            /* The terminal is never read: no prompt, no cursor, no choices. */
+            ui_set_interactive(0);
             ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
             if (ui_sink() == UI_SINK_TTY) ui_start_thread();
             status_line_init();

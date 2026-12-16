@@ -21,6 +21,11 @@ typedef enum { UI_OUT, UI_ERR } UiStream;
  * neither JSON mode nor a child process; otherwise PLAIN. In JSON mode the
  * plain sink writes to stderr so stdout stays JSONL. */
 int ui_init(UiSinkKind kind, int json_mode, int child_process);
+/* Sets whether the terminal sink renders the prompt and its cursor. One-shot
+ * runs pass 0: the terminal is never read, so an empty, uneditable prompt is
+ * just noise. Must be called before ui_init; consumed and reset there, and
+ * only takes effect for the terminal sink. */
+void ui_set_interactive(int interactive);
 void ui_shutdown(void);
 UiSinkKind ui_sink(void);
 
@@ -78,7 +83,8 @@ typedef struct {
  * is `initial` highlighted. Picking one closes the list and runs
  * on_choose(value, ctx) on the UI thread; Esc or Ctrl-C closes it without a
  * call. Without the terminal sink it shows nothing and returns -1, and the
- * caller prints its options instead. */
+ * caller prints its options instead; a non-interactive terminal sink (one-shot
+ * mode) refuses the same way. */
 int ui_choose(const char *title, const UiChoice *choices, int count, const char *initial,
               void (*on_choose)(const char *value, void *ctx), void *ctx);
 

@@ -378,6 +378,22 @@ static void test_one_shot_leaves_terminal_cooked(void) {
     TEST_ASSERT_EQUAL_MESSAGE(0, WEXITSTATUS(status), "stdin left in raw mode");
 }
 
+/* One-shot mode never reads the terminal, so it must not render the prompt,
+ * its cursor or an empty prompt left behind at the end. */
+static void test_one_shot_renders_no_prompt_or_cursor(void) {
+    Tty& t = open_tty(1000, false, "Hello there", "REPL_TTY_ONESHOT");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Working"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_FALSE_MESSAGE(t.vt.cursor_visible(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", t.prompt_row().c_str(), t.screen().c_str());
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(t.pid, &status, WNOHANG) == 0; i++) t.pump(30);
+    t.pid = -1;
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status), "one-shot child did not exit");
+    TEST_ASSERT_EQUAL_MESSAGE(0, WEXITSTATUS(status), "one-shot child failed (stdin left raw?)");
+}
+
 static void test_hangup_ends_repl(void) {
     Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_IGNORE_HUP");
     TEST_ASSERT_TRUE(t.wait_for(">"));
@@ -488,6 +504,7 @@ int main(void) {
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
     RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
+    RUN_TEST(test_one_shot_renders_no_prompt_or_cursor);
     RUN_TEST(test_hangup_ends_repl);
     RUN_TEST(test_multiline_paste_is_one_message);
     RUN_TEST(test_shift_enter_inserts_newline);
