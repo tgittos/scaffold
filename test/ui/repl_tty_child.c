@@ -3,13 +3,18 @@
 #include "agent/agent.h"
 #include "agent/repl.h"
 #include "agent/session.h"
+#include "tools/background_task.h"
+#include "tools/tool_param_dsl.h"
+#include "tools/tool_result_builder.h"
 #include "services/services.h"
 #include "ui/slash_commands.h"
 #include "ui/status_line.h"
 #include "ui/tui/app/ui.h"
 #include "util/app_home.h"
+#include "util/common_utils.h"
 #include "util/config.h"
 
+#include <limits.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +39,35 @@ static void setup_session(AgentSession* session) {
     config_set("api_max_retries", "0");
 }
 
+/* The Python shell tool is not linked here; this stands in for its
+ * run_in_background path and ignores the flag. */
+static int fake_shell(const ToolCall* tool_call, ToolResult* result) {
+    tool_result_builder_t* builder = tool_result_builder_create(tool_call->id);
+    char* command = extract_string_param(tool_call->arguments, "command");
+    char id[BACKGROUND_TASK_ID_MAX];
+    char path[PATH_MAX];
+    const char* error = NULL;
+    if (command != NULL && background_task_start(command, NULL, id, path, &error) == 0) {
+        tool_result_builder_set_success(builder, "{\"task_id\": \"%s\"}", id);
+    } else {
+        tool_result_builder_set_error(builder, "%s", error ? error : "missing command");
+    }
+    free(command);
+    ToolResult* tmp = tool_result_builder_finalize(builder);
+    *result = *tmp;
+    free(tmp);
+    return 0;
+}
+
+static const ParamDef FAKE_SHELL_PARAMS[] = {
+    {.name = "command", .type = "string", .description = "Command", .required = 1},
+};
+
+static const ToolDef FAKE_SHELL = {
+    .name = "shell", .description = "Run a command", .params = FAKE_SHELL_PARAMS, .param_count = 1,
+    .execute = fake_shell,
+};
+
 static void swallow_sigint(int sig) { (void)sig; }
 
 /* One-shot runs never read the terminal, so it must stay cooked. */
@@ -56,6 +90,7 @@ int repl_tty_child_main(void) {
     if (getenv("REPL_TTY_IGNORE_HUP")) signal(SIGHUP, SIG_IGN);
     AgentSession session = {0};
     setup_session(&session);
+    register_tool_from_def(&session.tools, &FAKE_SHELL);
     slash_commands_init(&session);
     ui_init(UI_SINK_AUTO, 0, 0);
     status_line_init();

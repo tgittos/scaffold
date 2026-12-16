@@ -46,7 +46,7 @@ const char* kToolCall =
 const char* kBackgroundCall =
     "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
     "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
-    "\"function\":{\"name\":\"shell_background\",\"arguments\":\"{\\\"command\\\":\\\"echo bg-done-42\\\"}\"}}]},"
+    "\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"echo bg-done-42\\\",\\\"run_in_background\\\":true}\"}}]},"
     "\"finish_reason\":null}]}\n\n"
     "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"

@@ -5,6 +5,8 @@
 #include "lib/tools/tools_system.h"
 #include "lib/agent/tool_batch_executor.h"
 #include "lib/agent/session.h"
+#include "lib/tools/background_task.h"
+#include "services/services.h"
 #include "util/app_home.h"
 #include "util/interrupt.h"
 #include "../test_fs_utils.h"
@@ -314,6 +316,37 @@ void test_shell_reports_progress_lines(void) {
     free(result.tool_call_id);
     free(result.result);
     python_cleanup_tool_files();
+}
+
+static ToolResult run_shell(const char* arguments) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    ToolCall call = {.id = "shell-bg", .name = "shell", .arguments = (char*)arguments};
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+    TEST_ASSERT_NOT_NULL(result.result);
+    return result;
+}
+
+void test_shell_background_refused_without_repl(void) {
+    ToolResult result = run_shell("{\"command\": \"true\", \"run_in_background\": true}");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, result.success, result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "interactive REPL"), result.result);
+    free(result.tool_call_id);
+    free(result.result);
+}
+
+void test_shell_background_returns_task_id(void) {
+    Services* services = services_create_empty();
+    TEST_ASSERT_EQUAL_INT(0, register_background_task_tools(&registry, services));
+    ToolResult result = run_shell("{\"command\": \"sleep 30\", \"run_in_background\": true}");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result.success, result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "\"task_id\": \"task-"), result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, ".log\""), result.result);
+    free(result.tool_call_id);
+    free(result.result);
+    background_tasks_cleanup();
+    services_destroy(services);
 }
 
 // Test that shell tool exit_code propagates to result->success
@@ -1883,6 +1916,8 @@ int main(void) {
     RUN_TEST(test_python_stdlib_json);
     RUN_TEST(test_python_stdlib_math);
     RUN_TEST(test_shell_tool_exit_code_propagates);
+    RUN_TEST(test_shell_background_refused_without_repl);
+    RUN_TEST(test_shell_background_returns_task_id);
     RUN_TEST(test_shell_reports_progress_lines);
     RUN_TEST(test_shell_tool_cancel_kills_process_group);
     RUN_TEST(test_shell_tool_timeout_kills_process_group);
