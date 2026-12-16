@@ -48,6 +48,14 @@ typedef struct document_store document_store_t;
  * no session id. */
 #define DOCUMENT_STORE_LEGACY_SESSION "legacy"
 
+/* Maximum cosine distance for a vector-leg hit in document search. Hits
+ * farther than this are dropped. Tuned on qwen3-embedding-8b against the
+ * memory index (distance = 1 - cosine similarity): clearly-relevant queries
+ * sit at ~0.40-0.46, tangential or unrelated single-word queries at >= 0.59.
+ * 0.5 keeps the relevant band and drops the noise; it is a coarse floor, not
+ * a sharp separator. Applied to cosine indexes only. */
+#define DOCUMENT_STORE_MAX_DISTANCE 0.5f
+
 typedef struct {
     char* name;
     size_t count;
@@ -97,7 +105,9 @@ int64_t document_store_add(document_store_t* store, const char* index_name,
  * The search functions below take an optional session_id filter (NULL for
  * none); DOCUMENT_STORE_LEGACY_SESSION selects rows without a session id.
  * Vector results are filtered after the nearest-neighbour search, so a
- * filtered vector search draws from a pool of max(4k, 20) neighbours.
+ * filtered vector search draws from a pool of max(4k, 20) neighbours. Hits
+ * farther than DOCUMENT_STORE_MAX_DISTANCE are dropped (cosine indexes
+ * only; other metrics have their own scale and are not floored).
  */
 document_search_results_t* document_store_search(document_store_t* store,
                                                 const char* index_name,
@@ -122,8 +132,9 @@ document_search_results_t* document_store_search_fts(document_store_t* store,
  * Reciprocal rank fusion of the full-text leg and, when query_embedding is
  * non-NULL, the vector leg. Each leg contributes 1/(60 + rank) per document
  * (rank from 1) over a pool of max(4k, 20) candidates. Results are ordered by
- * fused score. Returns an empty result set when nothing matches and NULL only
- * on failure.
+ * fused score. After the vector leg is floored, its ranks are re-indexed
+ * over the surviving hits (the best surviving hit is rank 0). Returns an
+ * empty result set when nothing matches and NULL only on failure.
  */
 document_search_results_t* document_store_search_hybrid(document_store_t* store,
                                                         const char* index_name,

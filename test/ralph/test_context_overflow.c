@@ -47,6 +47,10 @@ static const char JSON_LENGTH_EMPTY[] =
     "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\"},"
     "\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1,\"total_tokens\":11}}";
 
+static const char JSON_SUMMARY[] =
+    "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"SUMMARY\"},"
+    "\"finish_reason\":\"stop\"}]}";
+
 #define HISTORY_MESSAGES 11
 #define HISTORY_MESSAGE_CHARS 20000
 
@@ -56,6 +60,8 @@ typedef struct {
     int failure_status;
     const char* first_body;
     const char* success_body;
+    int summary_calls;
+    int summary_status;      /* status for summary requests; 0 means 200 */
 } CallScript;
 
 static MockAPIServer g_server;
@@ -65,8 +71,12 @@ static int g_server_running;
 static int g_session_live;
 
 static char* scripted_callback(const char* request_body, void* user_data) {
-    (void)request_body;
     CallScript* script = (CallScript*)user_data;
+    if (strstr(request_body, "Summarize this conversation segment") != NULL) {
+        script->summary_calls++;
+        g_response.response_code = script->summary_status ? script->summary_status : 200;
+        return strdup(JSON_SUMMARY);
+    }
     int call = ++script->call_count;
     if (call <= script->failures) {
         g_response.response_code = script->failure_status;
@@ -214,6 +224,42 @@ void test_buffered_persistent_overflow_retries_once(void) {
     TEST_ASSERT_EQUAL_INT(2, script.call_count);
 }
 
+static void enable_summaries(void) {
+    free(g_session.session_data.config.api_key);
+    g_session.session_data.config.api_key = strdup("key");
+    g_session.session_data.config.api_type = 0;
+}
+
+void test_overflow_summarizes_dropped_messages(void) {
+    CallScript script = { .failures = 1, .failure_status = 400,
+                          .first_body = OMLX_OVERFLOW, .success_body = SSE_FINAL_TEXT };
+    start_session(&script, 1);
+    enable_summaries();
+
+    TEST_ASSERT_EQUAL_INT(0, session_continue(&g_session));
+
+    TEST_ASSERT_EQUAL_INT(2, script.call_count);
+    TEST_ASSERT_EQUAL_INT(1, script.summary_calls);
+    TEST_ASSERT_EQUAL_STRING("SUMMARY", g_session.session_data.rolling_summary.summary_text);
+    TEST_ASSERT_EQUAL_STRING("All done.", last_message()->content);
+}
+
+void test_overflow_failed_summary_still_trims_and_retries(void) {
+    CallScript script = { .failures = 1, .failure_status = 400,
+                          .first_body = OMLX_OVERFLOW, .success_body = SSE_FINAL_TEXT,
+                          .summary_status = 500 };
+    start_session(&script, 1);
+    enable_summaries();
+
+    TEST_ASSERT_EQUAL_INT(0, session_continue(&g_session));
+
+    TEST_ASSERT_EQUAL_INT(2, script.call_count);
+    TEST_ASSERT_TRUE(script.summary_calls >= 1);
+    TEST_ASSERT_NULL(g_session.session_data.rolling_summary.summary_text);
+    TEST_ASSERT_TRUE(g_session.session_data.conversation.count < HISTORY_MESSAGES);
+    TEST_ASSERT_EQUAL_STRING("All done.", last_message()->content);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_streaming_overflow_compacts_and_retries);
@@ -223,5 +269,7 @@ int main(void) {
     RUN_TEST(test_buffered_overflow_compacts_and_retries);
     RUN_TEST(test_buffered_length_without_output_retries);
     RUN_TEST(test_buffered_persistent_overflow_retries_once);
+    RUN_TEST(test_overflow_summarizes_dropped_messages);
+    RUN_TEST(test_overflow_failed_summary_still_trims_and_retries);
     return UNITY_END();
 }

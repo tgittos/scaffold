@@ -381,13 +381,13 @@ void test_subagent_spawn_null_params(void) {
     char id[SUBAGENT_ID_LENGTH + 1];
 
     // Null manager
-    TEST_ASSERT_EQUAL_INT(-1, subagent_spawn(NULL, "task", NULL, NULL, id));
+    TEST_ASSERT_EQUAL_INT(-1, subagent_spawn(NULL, "task", NULL, NULL, NULL, id));
 
     // Null task
-    TEST_ASSERT_EQUAL_INT(-1, subagent_spawn(&manager, NULL, NULL, NULL, id));
+    TEST_ASSERT_EQUAL_INT(-1, subagent_spawn(&manager, NULL, NULL, NULL, NULL, id));
 
     // Null id output
-    TEST_ASSERT_EQUAL_INT(-1, subagent_spawn(&manager, "task", NULL, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT(-1, subagent_spawn(&manager, "task", NULL, NULL, NULL, NULL));
 
     subagent_manager_cleanup(&manager);
 }
@@ -401,7 +401,7 @@ void test_subagent_spawn_prevents_nesting(void) {
     manager.is_subagent_process = 1;
 
     // Should fail because we're already in a subagent
-    int result = subagent_spawn(&manager, "test task", NULL, NULL, id);
+    int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(-1, result);
     TEST_ASSERT_EQUAL_INT(0, manager.subagents.count);
 
@@ -420,7 +420,7 @@ void test_subagent_spawn_respects_max_limit(void) {
     SubagentArray_push(&manager.subagents, dummy2);
 
     // Try to spawn - should fail
-    int result = subagent_spawn(&manager, "test task", NULL, NULL, id);
+    int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(-1, result);
     TEST_ASSERT_EQUAL_INT(2, (int)manager.subagents.count);  // Count unchanged
 
@@ -437,7 +437,7 @@ void test_subagent_spawn_basic(void) {
     // Spawn a subagent
     // Note: This will fork a process that tries to run ralph --subagent
     // The process will likely fail/exit quickly since --subagent isn't fully implemented
-    int result = subagent_spawn(&manager, "test task", NULL, NULL, id);
+    int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(0, result);
 
     // Verify the subagent was created
@@ -470,7 +470,7 @@ void test_subagent_spawn_with_context(void) {
     memset(id, 0, sizeof(id));
 
     // Spawn a subagent with context
-    int result = subagent_spawn(&manager, "test task", "some context", NULL, id);
+    int result = subagent_spawn(&manager, "test task", "some context", NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(0, result);
 
     // Verify the subagent was created with context
@@ -490,7 +490,7 @@ void test_subagent_spawn_empty_context_treated_as_null(void) {
     memset(id, 0, sizeof(id));
 
     // Spawn with empty context (should be treated as NULL)
-    int result = subagent_spawn(&manager, "test task", "", NULL, id);
+    int result = subagent_spawn(&manager, "test task", "", NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(0, result);
 
     Subagent *sub = &manager.subagents.data[0];
@@ -508,9 +508,9 @@ void test_subagent_spawn_multiple(void) {
     char id3[SUBAGENT_ID_LENGTH + 1];
 
     // Spawn multiple subagents
-    TEST_ASSERT_EQUAL_INT(0, subagent_spawn(&manager, "task 1", NULL, NULL, id1));
-    TEST_ASSERT_EQUAL_INT(0, subagent_spawn(&manager, "task 2", "ctx 2", NULL, id2));
-    TEST_ASSERT_EQUAL_INT(0, subagent_spawn(&manager, "task 3", NULL, NULL, id3));
+    TEST_ASSERT_EQUAL_INT(0, subagent_spawn(&manager, "task 1", NULL, NULL, NULL, id1));
+    TEST_ASSERT_EQUAL_INT(0, subagent_spawn(&manager, "task 2", "ctx 2", NULL, NULL, id2));
+    TEST_ASSERT_EQUAL_INT(0, subagent_spawn(&manager, "task 3", NULL, NULL, NULL, id3));
 
     TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
 
@@ -534,7 +534,7 @@ void test_subagent_spawn_and_poll(void) {
     char id[SUBAGENT_ID_LENGTH + 1];
 
     // Spawn a subagent
-    int result = subagent_spawn(&manager, "test task", NULL, NULL, id);
+    int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(0, result);
 
     // Initial status should be running
@@ -613,7 +613,7 @@ void test_subagent_get_status_running_nowait(void) {
     char *error_str = NULL;
 
     // Spawn a subagent
-    int result = subagent_spawn(&manager, "test task", NULL, NULL, id);
+    int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(0, result);
 
     // Query immediately - should be running
@@ -837,6 +837,27 @@ void test_execute_subagent_tool_call_no_manager(void) {
     free(result.result);
 
     usleep(200000);  // Let spawned process complete
+    cleanup_tool_registry(&registry);
+    subagent_manager_cleanup(&manager);
+}
+
+void test_execute_subagent_tool_call_unknown_mode(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, SUBAGENT_MAX_DEFAULT, SUBAGENT_TIMEOUT_DEFAULT);
+    ToolRegistry registry;
+    init_tool_registry(&registry);
+    register_subagent_tool(&registry, &manager);
+
+    ToolCall tool_call = { .id = "tc1", .name = "subagent",
+                           .arguments = "{\"task\": \"test\", \"mode\": \"bogus\"}" };
+    ToolResult result = { 0 };
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "Unknown mode"));
+    TEST_ASSERT_EQUAL_INT(0, manager.subagents.count);
+
+    free(result.tool_call_id);
+    free(result.result);
     cleanup_tool_registry(&registry);
     subagent_manager_cleanup(&manager);
 }
@@ -1381,6 +1402,7 @@ int main(int argc, char **argv) {
     // execute_subagent_tool_call tests
     RUN_TEST(test_execute_subagent_tool_call_null_params);
     RUN_TEST(test_execute_subagent_tool_call_no_manager);
+    RUN_TEST(test_execute_subagent_tool_call_unknown_mode);
     RUN_TEST(test_execute_subagent_tool_call_missing_task);
     RUN_TEST(test_execute_subagent_tool_call_empty_task);
     RUN_TEST(test_execute_subagent_tool_call_success);

@@ -16,6 +16,7 @@
 
 extern "C" {
 #include "../../../ipc/pipe_notifier.h"
+#include "../../slash_commands.h"
 #include "../../terminal_width.h"
 #include "../../../util/app_home.h"
 #include "../../../util/config.h"
@@ -54,6 +55,7 @@ struct Tty {
     std::function<void(std::string)> choose;  // the open Choice's callback
     std::function<void()> choose_cancel;      // run when the open Choice is dismissed
     std::string draft;                        // the prompt's text, UI thread only
+    bool interactive = true;                  // false: no prompt, choice list or cursor
 
     ~Tty() {
         root.reset();
@@ -83,6 +85,10 @@ Ui& ui() {
     static Ui& u = *new Ui;
     return u;
 }
+
+/* ui_set_interactive()'s hand-off: read by ui_init() before anything can
+ * throw and reset there, so the next init starts interactive again. */
+int s_interactive = 1;
 
 int terminal_width() {
     const char* cols = getenv("COLUMNS");
@@ -196,8 +202,16 @@ void close_choice(bool picked, const std::string& value) {
     else if (cancel) cancel();
 }
 
-std::unique_ptr<Tty> open_tty() {
+std::vector<tui::SelectItem> slash_completions() {
+    std::vector<tui::SelectItem> items;
+    for (size_t i = 0; i < SLASH_COMMAND_COUNT; i++)
+        items.push_back({.label = SLASH_COMMAND_TABLE[i].name, .hint = SLASH_COMMAND_TABLE[i].description});
+    return items;
+}
+
+std::unique_ptr<Tty> open_tty(bool interactive) {
     auto t = std::make_unique<Tty>();
+    t->interactive = interactive;
     const char* color = config_get_string("color");
     const tui::TermEnv env{true, getenv("NO_COLOR"), getenv("TERM"), getenv("COLORTERM"), color ? color : ""};
     t->backend = tui::TtyBackend::open(STDOUT_FILENO, tui::detect_style_caps(env));
@@ -227,11 +241,13 @@ std::unique_ptr<Tty> open_tty() {
     auto on_choose_cancel = [] { close_choice(false, {}); };
     interrupt_set_winch_handler(ui_resize_pending);
     t->root->render(tui::create(App, AppProps{.store = t->store.get(),
-                                                          .on_submit = on_submit,
-                                                          .on_change = on_change,
-                                                          .on_eof = on_eof,
-                                                          .on_choose = on_choose,
-                                                          .on_choose_cancel = on_choose_cancel}));
+                                                           .on_submit = on_submit,
+                                                           .on_change = on_change,
+                                                           .on_eof = on_eof,
+                                                           .on_choose = on_choose,
+                                                           .on_choose_cancel = on_choose_cancel,
+                                                           .completions = slash_completions(),
+                                                           .interactive = interactive}));
     return t;
 }
 
@@ -277,7 +293,10 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
         /* Opened before taking the lock: loading the theme and keybindings
          * may raise notices, which dispatch locks too. */
         std::unique_ptr<Tty> tty;
-        if (kind != UI_SINK_PLAIN && !json_mode && !child_process && wants_tty(kind)) tty = open_tty();
+        /* Consumed before anything can throw, so a later init starts interactive. */
+        const bool interactive = s_interactive != 0;
+        s_interactive = 1;
+        if (kind != UI_SINK_PLAIN && !json_mode && !child_process && wants_tty(kind)) tty = open_tty(interactive);
         std::lock_guard<std::mutex> lock(u.mu);
         u.json = json_mode != 0;
         u.child = child_process != 0;
@@ -296,6 +315,8 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
         return -1;
     }
 }
+
+void ui_set_interactive(int interactive) { s_interactive = interactive != 0 ? 1 : 0; }
 
 void ui_shutdown(void) {
     try {
@@ -509,7 +530,7 @@ int ui_choose_ex(const char* title, const UiChoice* choices, int count, const ch
         for (int i = 0; i < count; i++) c.items.push_back({str(choices[i].label), str(choices[i].value), str(choices[i].hint)});
         {
             std::lock_guard<std::mutex> lock(u.mu);
-            if (!u.active || !u.tty) return -1;
+            if (!u.active || !u.tty || !u.tty->interactive) return -1;
             u.tty->choose = [on_choose, ctx](std::string v) { on_choose(v.c_str(), ctx); };
             u.tty->choose_cancel = on_cancel ? std::function<void()>([on_cancel, ctx] { on_cancel(ctx); }) : nullptr;
         }

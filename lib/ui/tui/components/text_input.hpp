@@ -7,6 +7,7 @@
 #include "../core/element.hpp"
 #include "../input/focus.hpp"
 #include "line_editor.hpp"
+#include "select_list.hpp"
 
 namespace tui {
 
@@ -18,6 +19,9 @@ struct TextInputProps {
     FocusId focus_id = "input";
     bool use_history = true;
     std::vector<std::string> history_skip;  // entries Up/Down step over
+    /* Listed below the prompt while the draft is `/` plus a filter token;
+     * Tab completes the highlighted label and Escape hides the list. */
+    std::vector<SelectItem> completions;
     Callback<void(std::string)> on_submit;
     Callback<void(const std::string&)> on_change;
     Callback<void()> on_eof;

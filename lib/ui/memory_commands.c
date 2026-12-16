@@ -21,10 +21,10 @@
 static void print_help(void) {
     ui_printf(UI_OUT, "\n" TERM_BOLD "Memory Management Commands" TERM_RESET "\n");
     ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
-    ui_printf(UI_OUT, TERM_BOLD "/memory list [index]" TERM_RESET " - List all chunks (optionally from specific index)\n");
-    ui_printf(UI_OUT, TERM_BOLD "/memory search <query>" TERM_RESET " - Search chunks by content or metadata\n");
-    ui_printf(UI_OUT, TERM_BOLD "/memory show <chunk_id>" TERM_RESET " - Show details of a specific chunk\n");
-    ui_printf(UI_OUT, TERM_BOLD "/memory edit <chunk_id> <field> <value>" TERM_RESET " - Edit chunk metadata\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory list [index]" TERM_RESET " - List all memories (optionally from specific index)\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory search <query>" TERM_RESET " - Search memories by content\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory show <id>" TERM_RESET " - Show details of a specific memory\n");
+    ui_printf(UI_OUT, TERM_BOLD "/memory edit <id> <field> <value>" TERM_RESET " - Edit memory metadata\n");
     ui_printf(UI_OUT, TERM_BOLD "/memory indices" TERM_RESET " - List all available indices\n");
     ui_printf(UI_OUT, TERM_BOLD "/memory sessions" TERM_RESET " - List this project's conversation sessions with sizes\n");
     ui_printf(UI_OUT, TERM_BOLD "/memory sessions delete <id> [--confirm]" TERM_RESET " - Delete a session (--confirm for the current one)\n");
@@ -44,10 +44,28 @@ static char* format_timestamp(time_t timestamp) {
     return buffer;
 }
 
-/* One row per chunk: the ID, a Details cell with the type, importance,
- * timestamp and source on their own lines, and the content. Few columns
- * leave the content most of the width. */
-static void print_chunk_table(ChunkMetadata** chunks, size_t count) {
+/* Reads a string key from a document's metadata_json. Writes into buf and
+ * returns it, or NULL when the key is missing/null. */
+static const char* metadata_str(const document_t* doc, const char* key, char* buf, size_t bufsize) {
+    if (doc == NULL || doc->metadata_json == NULL || doc->metadata_json[0] == '\0') {
+        return NULL;
+    }
+    cJSON* obj = cJSON_Parse(doc->metadata_json);
+    if (obj == NULL) return NULL;
+    const char* v = cJSON_GetStringValue(cJSON_GetObjectItem(obj, key));
+    if (v == NULL || v[0] == '\0') {
+        cJSON_Delete(obj);
+        return NULL;
+    }
+    snprintf(buf, bufsize, "%s", v);
+    cJSON_Delete(obj);
+    return buf;
+}
+
+/* One row per memory: the ID, a Details cell with the type, importance,
+ * timestamp and source on their own lines, and the content. */
+static void print_memory_table(document_search_results_t* results) {
+    size_t count = results->results.count;
     static const char* headers[] = {"ID", "Details", "Content"};
     enum { COLS = 3, DETAILS_LEN = 512, CONTENT_LEN = 100 * 4 + 1 };
     const char** cells = calloc(count * COLS, sizeof(*cells));
@@ -58,20 +76,28 @@ static void print_chunk_table(ChunkMetadata** chunks, size_t count) {
         ui_printf(UI_OUT, "❌ Memory allocation failed\n");
     } else {
         for (size_t i = 0; i < count; i++) {
-            const ChunkMetadata* c = chunks[i];
-            snprintf(ids[i], sizeof(ids[i]), "%zu", c->chunk_id);
+            const document_t* d = results->results.data[i].document;
+            snprintf(ids[i], sizeof(ids[i]), "%zu", d->id);
 
-            const char* imp = c->importance;
-            const int shown = imp && strcmp(imp, "normal") != 0;
-            const int urgent = shown && (strcmp(imp, "high") == 0 || strcmp(imp, "critical") == 0);
+            char type[256] = {0}, imp[256] = {0}, source[256] = {0};
+            metadata_str(d, "memory_type", type, sizeof(type));
+            metadata_str(d, "importance", imp, sizeof(imp));
+            metadata_str(d, "source", source, sizeof(source));
+            const char* type_s = type[0] != '\0' ? type : NULL;
+            const char* imp_s = imp[0] != '\0' ? imp : NULL;
+            const char* source_s = source[0] != '\0' ? source : NULL;
+            const bool shown = imp_s != NULL && strcmp(imp_s, "normal") != 0;
+            const bool urgent = shown && (strcmp(imp_s, "high") == 0 || strcmp(imp_s, "critical") == 0);
             char when[32] = "";
             struct tm tm_info;
-            if (localtime_r(&c->timestamp, &tm_info)) strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm_info);
-            snprintf(details[i], sizeof(details[i]), "%s%s%s%s%s\n%s%s%s", c->type ? c->type : "general",
-                     shown ? " " : "", urgent ? TERM_RED : "", shown ? imp : "", urgent ? TERM_RESET : "", when,
-                     c->source ? "\n" : "", c->source ? c->source : "");
+            if (localtime_r(&d->timestamp, &tm_info)) strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm_info);
+            snprintf(details[i], sizeof(details[i]), "%s%s%s%s%s\n%s%s%s",
+                     type_s ? type_s : "general",
+                     shown ? " " : "", urgent ? TERM_RED : "", shown ? imp_s : "", urgent ? TERM_RESET : "",
+                     when,
+                     source_s ? "\n" : "", source_s ? source_s : "");
 
-            if (c->content) ui_text_truncate(contents[i], sizeof(contents[i]), c->content, 100, "...");
+            if (d->content) ui_text_truncate(contents[i], sizeof(contents[i]), d->content, 100, "...");
             const char* row[COLS] = {ids[i], details[i], contents[i]};
             memcpy(&cells[i * COLS], row, sizeof(row));
         }
@@ -83,64 +109,91 @@ static void print_chunk_table(ChunkMetadata** chunks, size_t count) {
     free(contents);
 }
 
-static void print_chunk_details(const ChunkMetadata* chunk) {
-    if (chunk == NULL) return;
+static void print_memory_details(const document_t* doc) {
+    if (doc == NULL) return;
 
-    char* timestamp = format_timestamp(chunk->timestamp);
+    char* timestamp = format_timestamp(doc->timestamp);
+    char type[256] = {0}, source[256] = {0}, importance[256] = {0};
+    metadata_str(doc, "memory_type", type, sizeof(type));
+    metadata_str(doc, "source", source, sizeof(source));
+    metadata_str(doc, "importance", importance, sizeof(importance));
+    const char* type_s = type[0] != '\0' ? type : NULL;
+    const char* source_s = source[0] != '\0' ? source : NULL;
+    const char* importance_s = importance[0] != '\0' ? importance : NULL;
 
     ui_printf(UI_OUT, "\n" TERM_SEP_HEAVY_40 "\n");
-    ui_printf(UI_OUT, TERM_BOLD "Chunk Details" TERM_RESET "\n");
+    ui_printf(UI_OUT, TERM_BOLD "Memory Details" TERM_RESET "\n");
     ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n");
-    ui_printf(UI_OUT, TERM_BOLD "ID:" TERM_RESET "          %zu\n", chunk->chunk_id);
-    ui_printf(UI_OUT, TERM_BOLD "Index:" TERM_RESET "       %s\n", chunk->index_name ? chunk->index_name : "unknown");
-    ui_printf(UI_OUT, TERM_BOLD "Type:" TERM_RESET "        %s\n", chunk->type ? chunk->type : "general");
-    ui_printf(UI_OUT, TERM_BOLD "Source:" TERM_RESET "      %s\n", chunk->source ? chunk->source : "unknown");
-    ui_printf(UI_OUT, TERM_BOLD "Importance:" TERM_RESET "  %s\n", chunk->importance ? chunk->importance : "normal");
+    ui_printf(UI_OUT, TERM_BOLD "ID:" TERM_RESET "          %zu\n", doc->id);
+    ui_printf(UI_OUT, TERM_BOLD "Type:" TERM_RESET "        %s\n", type_s ? type_s : "general");
+    ui_printf(UI_OUT, TERM_BOLD "Source:" TERM_RESET "      %s\n", source_s ? source_s : "unknown");
+    ui_printf(UI_OUT, TERM_BOLD "Importance:" TERM_RESET "  %s\n", importance_s ? importance_s : "normal");
+    if (doc->session_id != NULL) {
+        ui_printf(UI_OUT, TERM_BOLD "Session:" TERM_RESET "     %s\n", doc->session_id);
+    }
 
     if (timestamp) {
         ui_printf(UI_OUT, TERM_BOLD "Timestamp:" TERM_RESET "   %s\n", timestamp);
         free(timestamp);
     }
 
-    if (chunk->custom_metadata) {
-        ui_printf(UI_OUT, TERM_BOLD "Metadata:" TERM_RESET "    %s\n", chunk->custom_metadata);
+    if (doc->metadata_json != NULL && doc->metadata_json[0] != '\0') {
+        ui_printf(UI_OUT, TERM_BOLD "Metadata:" TERM_RESET "    %s\n", doc->metadata_json);
     }
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Content:" TERM_RESET "\n");
     ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
-    if (chunk->content) {
-        ui_printf(UI_OUT, "%s\n", chunk->content);
+    if (doc->content) {
+        ui_printf(UI_OUT, "%s\n", doc->content);
     } else {
         ui_printf(UI_OUT, "(no content)\n");
     }
     ui_printf(UI_OUT, TERM_SEP_HEAVY_40 "\n\n");
 }
 
+/* IDs are unique only within an index: the project's memories are tried before the user's. */
+static document_t* find_document(document_store_t* store, size_t id, const char** out_index) {
+    const char* project = memory_tool_project_index();
+    const char* try[2] = {project[0] != '\0' ? project : NULL, memory_tool_user_index()};
+
+    for (size_t i = 0; i < 2; i++) {
+        if (try[i] == NULL) continue;
+        document_t* doc = document_store_get(store, try[i], id);
+        if (doc != NULL) {
+            if (out_index != NULL) *out_index = try[i];
+            return doc;
+        }
+    }
+    if (out_index != NULL) *out_index = NULL;
+    return NULL;
+}
+
 static int cmd_list(const char* args, Services* svc) {
     const char* index_name = memory_tool_project_index();
-
     if (args && strlen(args) > 0) {
         index_name = args;
     }
-
-    metadata_store_t* store = services_get_metadata_store(svc);
-    if (store == NULL) {
-        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
+    if (index_name[0] == '\0') {
+        ui_printf(UI_OUT, "❌ No project index resolved\n");
         return -1;
     }
 
-    size_t count = 0;
-    ChunkMetadata** chunks = metadata_store_list(store, index_name, &count);
+    document_store_t* store = services_get_document_store(svc);
+    if (store == NULL) {
+        ui_printf(UI_OUT, "❌ Failed to access document store\n");
+        return -1;
+    }
 
-    if (chunks == NULL || count == 0) {
+    document_search_results_t* results = document_store_search_by_time(store, index_name, 0, time(NULL), 0, NULL);
+    if (results == NULL || results->results.count == 0) {
+        document_store_free_results(results);
         ui_printf(UI_OUT, "📭 No memories found in index '%s'\n", index_name);
         return 0;
     }
 
-    ui_printf(UI_OUT, "\n" TERM_BOLD "Memories in '%s' (%zu total)" TERM_RESET "\n", index_name, count);
-    print_chunk_table(chunks, count);
-
-    metadata_store_free_chunks(chunks, count);
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Memories in '%s' (%zu total)" TERM_RESET "\n", index_name, results->results.count);
+    print_memory_table(results);
+    document_store_free_results(results);
     return 0;
 }
 
@@ -151,32 +204,35 @@ static int cmd_search(const char* args, Services* svc) {
         return -1;
     }
 
-    metadata_store_t* store = services_get_metadata_store(svc);
+    document_store_t* store = services_get_document_store(svc);
     if (store == NULL) {
-        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
+        ui_printf(UI_OUT, "❌ Failed to access document store\n");
         return -1;
     }
 
     const char* index_name = memory_tool_project_index();
-    size_t count = 0;
-    ChunkMetadata** chunks = metadata_store_search(store, index_name, args, &count);
+    if (index_name[0] == '\0') {
+        ui_printf(UI_OUT, "❌ No project index resolved\n");
+        return -1;
+    }
 
-    if (chunks == NULL || count == 0) {
+    document_search_results_t* results = vector_db_service_search_text(svc, index_name, args, 20, SEARCH_MODE_HYBRID, NULL);
+    if (results == NULL || results->results.count == 0) {
+        document_store_free_results(results);
         ui_printf(UI_OUT, "🔍 No memories found matching '%s'\n", args);
         return 0;
     }
 
-    ui_printf(UI_OUT, "\n" TERM_BOLD "Search Results for '%s' (%zu matches)" TERM_RESET "\n", args, count);
-    print_chunk_table(chunks, count);
-
-    metadata_store_free_chunks(chunks, count);
+    ui_printf(UI_OUT, "\n" TERM_BOLD "Search Results for '%s' (%zu matches)" TERM_RESET "\n", args, results->results.count);
+    print_memory_table(results);
+    document_store_free_results(results);
     return 0;
 }
 
 static int cmd_show(const char* args, Services* svc) {
     if (args == NULL || strlen(args) == 0) {
-        ui_printf(UI_OUT, "❌ Please provide a chunk ID\n");
-        ui_printf(UI_OUT, "Usage: /memory show <chunk_id>\n");
+        ui_printf(UI_OUT, "❌ Please provide a memory ID\n");
+        ui_printf(UI_OUT, "Usage: /memory show <id>\n");
         return -1;
     }
 
@@ -184,46 +240,32 @@ static int cmd_show(const char* args, Services* svc) {
     errno = 0;
     unsigned long long parsed = strtoull(args, &endptr, 10);
     if (errno == ERANGE || endptr == args || (endptr != NULL && *endptr != '\0' && !isspace(*endptr))) {
-        ui_printf(UI_OUT, "❌ Invalid chunk ID: %s\n", args);
+        ui_printf(UI_OUT, "❌ Invalid memory ID: %s\n", args);
         return -1;
     }
-    size_t chunk_id = (size_t)parsed;
+    size_t id = (size_t)parsed;
 
-    metadata_store_t* store = services_get_metadata_store(svc);
+    document_store_t* store = services_get_document_store(svc);
     if (store == NULL) {
-        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
+        ui_printf(UI_OUT, "❌ Failed to access document store\n");
         return -1;
     }
 
-    //Fall through known indices since chunk IDs aren't globally unique
-    const char* index_name = memory_tool_project_index();
-    ChunkMetadata* chunk = metadata_store_get(store, index_name, chunk_id);
-
-    if (chunk == NULL) {
-        index_name = memory_tool_user_index();
-        chunk = metadata_store_get(store, index_name, chunk_id);
-    }
-
-    if (chunk == NULL) {
-        index_name = "conversation_history";
-        chunk = metadata_store_get(store, index_name, chunk_id);
-    }
-
-    if (chunk == NULL) {
-        ui_printf(UI_OUT, "❌ Chunk #%zu not found\n", chunk_id);
+    document_t* doc = find_document(store, id, NULL);
+    if (doc == NULL) {
+        ui_printf(UI_OUT, "❌ Memory #%zu not found\n", id);
         return -1;
     }
 
-    print_chunk_details(chunk);
-    metadata_store_free_chunk(chunk);
+    print_memory_details(doc);
+    document_store_free_document(doc);
     return 0;
 }
-
 
 static int cmd_edit(const char* args, Services* svc) {
     if (args == NULL || strlen(args) == 0) {
         ui_printf(UI_OUT, "❌ Invalid syntax\n");
-        ui_printf(UI_OUT, "Usage: /memory edit <chunk_id> <field> <value>\n");
+        ui_printf(UI_OUT, "Usage: /memory edit <id> <field> <value>\n");
         ui_printf(UI_OUT, "Fields: type, source, importance, content\n");
         return -1;
     }
@@ -231,13 +273,13 @@ static int cmd_edit(const char* args, Services* svc) {
     char* args_copy = strdup(args);
     if (args_copy == NULL) return -1;
 
-    char* chunk_id_str = strtok(args_copy, " ");
+    char* id_str = strtok(args_copy, " ");
     char* field = strtok(NULL, " ");
     char* value = strtok(NULL, "");
 
-    if (chunk_id_str == NULL || field == NULL || value == NULL) {
+    if (id_str == NULL || field == NULL || value == NULL) {
         ui_printf(UI_OUT, "❌ Invalid syntax\n");
-        ui_printf(UI_OUT, "Usage: /memory edit <chunk_id> <field> <value>\n");
+        ui_printf(UI_OUT, "Usage: /memory edit <id> <field> <value>\n");
         free(args_copy);
         return -1;
     }
@@ -246,114 +288,85 @@ static int cmd_edit(const char* args, Services* svc) {
 
     char* endptr = NULL;
     errno = 0;
-    unsigned long long parsed = strtoull(chunk_id_str, &endptr, 10);
-    if (errno == ERANGE || endptr == chunk_id_str || (endptr != NULL && *endptr != '\0')) {
-        ui_printf(UI_OUT, "❌ Invalid chunk ID: %s\n", chunk_id_str);
+    unsigned long long parsed = strtoull(id_str, &endptr, 10);
+    if (errno == ERANGE || endptr == id_str || (endptr != NULL && *endptr != '\0')) {
+        ui_printf(UI_OUT, "❌ Invalid memory ID: %s\n", id_str);
         free(args_copy);
         return -1;
     }
-    size_t chunk_id = (size_t)parsed;
+    size_t id = (size_t)parsed;
 
-    metadata_store_t* store = services_get_metadata_store(svc);
+    document_store_t* store = services_get_document_store(svc);
     if (store == NULL) {
-        ui_printf(UI_OUT, "❌ Failed to access metadata store\n");
+        ui_printf(UI_OUT, "❌ Failed to access document store\n");
         free(args_copy);
         return -1;
     }
 
-    // Fall through known indices since chunk IDs aren't globally unique
-    const char* index_name = memory_tool_project_index();
-    ChunkMetadata* chunk = metadata_store_get(store, index_name, chunk_id);
-
-    if (chunk == NULL) {
-        index_name = memory_tool_user_index();
-        chunk = metadata_store_get(store, index_name, chunk_id);
-    }
-
-    if (chunk == NULL) {
-        index_name = "conversation_history";
-        chunk = metadata_store_get(store, index_name, chunk_id);
-    }
-
-    if (chunk == NULL) {
-        ui_printf(UI_OUT, "❌ Chunk #%zu not found\n", chunk_id);
+    const char* index_name = NULL;
+    document_t* doc = find_document(store, id, &index_name);
+    if (doc == NULL) {
+        ui_printf(UI_OUT, "❌ Memory #%zu not found\n", id);
         free(args_copy);
         return -1;
     }
 
     bool valid_field = true;
-    char* new_value = NULL;
-    if (strcmp(field, "type") == 0) {
-        new_value = strdup(value);
-        if (new_value == NULL) {
-            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
-            metadata_store_free_chunk(chunk);
-            free(args_copy);
-            return -1;
-        }
-        free(chunk->type);
-        chunk->type = new_value;
-    } else if (strcmp(field, "source") == 0) {
-        new_value = strdup(value);
-        if (new_value == NULL) {
-            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
-            metadata_store_free_chunk(chunk);
-            free(args_copy);
-            return -1;
-        }
-        free(chunk->source);
-        chunk->source = new_value;
-    } else if (strcmp(field, "importance") == 0) {
-        new_value = strdup(value);
-        if (new_value == NULL) {
-            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
-            metadata_store_free_chunk(chunk);
-            free(args_copy);
-            return -1;
-        }
-        free(chunk->importance);
-        chunk->importance = new_value;
-    } else if (strcmp(field, "content") == 0) {
-        new_value = strdup(value);
-        if (new_value == NULL) {
-            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
-            metadata_store_free_chunk(chunk);
-            free(args_copy);
-            return -1;
-        }
-        free(chunk->content);
-        chunk->content = new_value;
+    bool content_changed = false;
 
-        // Content changes require re-embedding to keep vector search consistent
-        embeddings_service_t* embeddings = services_get_embeddings(svc);
-        if (embeddings_service_is_configured(embeddings)) {
-            vector_t* new_vector = embeddings_service_text_to_vector(embeddings, value);
-            if (new_vector == NULL) {
-                ui_printf(UI_OUT, "⚠️  Warning: Failed to create embedding for updated content\n");
-            } else {
-                vector_db_service_t* vdb_service = services_get_vector_db(svc);
-                if (vdb_service == NULL || vector_db_service_update_vector(vdb_service, index_name, new_vector, chunk_id) != 0) {
-                    ui_printf(UI_OUT, "⚠️  Warning: Failed to update vector embedding\n");
-                }
-                embeddings_service_free_vector(new_vector);
+    if (strcmp(field, "type") == 0 || strcmp(field, "source") == 0 || strcmp(field, "importance") == 0) {
+        cJSON* obj = doc->metadata_json != NULL ? cJSON_Parse(doc->metadata_json) : NULL;
+        if (obj == NULL) obj = cJSON_CreateObject();
+        const char* meta_key = strcmp(field, "type") == 0 ? "memory_type" : field;
+        cJSON_DeleteItemFromObject(obj, meta_key);
+        cJSON_AddStringToObject(obj, meta_key, value);
+        char* new_metadata = cJSON_PrintUnformatted(obj);
+        cJSON_Delete(obj);
+
+        if (new_metadata == NULL) {
+            ui_printf(UI_OUT, "❌ Memory allocation failed\n");
+            valid_field = false;
+        } else {
+            if (document_store_update(store, index_name, id, NULL, NULL, 0, new_metadata) != 0) {
+                ui_printf(UI_OUT, "❌ Failed to update memory\n");
+                valid_field = false;
             }
+            free(new_metadata);
         }
+    } else if (strcmp(field, "content") == 0) {
+        content_changed = true;
     } else {
         valid_field = false;
         ui_printf(UI_OUT, "❌ Invalid field '%s'\n", field);
         ui_printf(UI_OUT, "Valid fields: type, source, importance, content\n");
     }
 
-    if (valid_field) {
-        if (metadata_store_update(store, chunk) != 0) {
-            ui_printf(UI_OUT, "❌ Failed to update metadata\n");
-        } else {
-            ui_printf(UI_OUT, "✅ Successfully updated chunk #%zu\n", chunk_id);
-            ui_printf(UI_OUT, "   %s = %s\n", field, value);
+    if (valid_field && content_changed) {
+        embeddings_service_t* embeddings = services_get_embeddings(svc);
+        vector_t* new_vector = NULL;
+        if (embeddings_service_is_configured(embeddings)) {
+            new_vector = embeddings_service_text_to_vector(embeddings, value);
+            if (new_vector == NULL) {
+                ui_printf(UI_OUT, "❌ Failed to create embedding for updated content; memory unchanged\n");
+                valid_field = false;
+            }
         }
+
+        const float* vec_data = new_vector != NULL ? new_vector->data : NULL;
+        size_t vec_dim = new_vector != NULL ? new_vector->dimension : 0;
+        if (valid_field && document_store_update(store, index_name, id, value, vec_data, vec_dim, NULL) != 0) {
+            ui_printf(UI_OUT, "❌ Failed to update memory\n");
+            valid_field = false;
+        }
+        embeddings_service_free_vector(new_vector);
     }
 
-    metadata_store_free_chunk(chunk);
+    if (valid_field) {
+        ui_printf(UI_OUT, "✅ Successfully updated memory #%zu\n", id);
+        ui_printf(UI_OUT, "   %s = %s\n", field, value);
+    }
+
+    document_store_free_document(doc);
     free(args_copy);
     return valid_field ? 0 : -1;
 }
@@ -507,9 +520,12 @@ static int cmd_sessions(const char* args, Services* svc) {
 
 static int cmd_stats(const char* args, Services* svc) {
     const char* index_name = memory_tool_project_index();
-
     if (args && strlen(args) > 0) {
         index_name = args;
+    }
+    if (index_name[0] == '\0') {
+        ui_printf(UI_OUT, "❌ No project index resolved\n");
+        return -1;
     }
 
     vector_db_service_t* vdb_service = services_get_vector_db(svc);
@@ -526,13 +542,20 @@ static int cmd_stats(const char* args, Services* svc) {
     size_t size = vector_db_service_get_index_size(vdb_service, index_name);
     size_t capacity = vector_db_service_get_index_capacity(vdb_service, index_name);
 
-    metadata_store_t* store = services_get_metadata_store(svc);
-    size_t metadata_count = 0;
-    if (store != NULL) {
-        ChunkMetadata** chunks = metadata_store_list(store, index_name, &metadata_count);
-        if (chunks != NULL) {
-            metadata_store_free_chunks(chunks, metadata_count);
+    document_store_t* doc_store = services_get_document_store(svc);
+    size_t doc_count = 0;
+    size_t with_vectors = 0;
+    if (doc_store != NULL) {
+        size_t n = 0;
+        document_index_info_t* infos = document_store_list_indices(doc_store, &n);
+        for (size_t i = 0; i < n; i++) {
+            if (strcmp(infos[i].name, index_name) == 0) {
+                doc_count = infos[i].count;
+                with_vectors = infos[i].with_vectors;
+                break;
+            }
         }
+        document_store_free_index_info(infos, n);
     }
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Statistics for '%s'" TERM_RESET "\n", index_name);
@@ -543,11 +566,7 @@ static int cmd_stats(const char* args, Services* svc) {
         ui_printf(UI_OUT, " (%.1f%% used)", usage);
     }
     ui_printf(UI_OUT, "\n");
-    ui_printf(UI_OUT, "📄 Metadata:     %zu chunks\n", metadata_count);
-
-    if (size != metadata_count) {
-        ui_printf(UI_OUT, "⚠️  Warning:     Vector count doesn't match metadata count\n");
-    }
+    ui_printf(UI_OUT, "📄 Documents:    %zu (%zu with vectors)\n", doc_count, with_vectors);
 
     ui_printf(UI_OUT, "\n");
     return 0;

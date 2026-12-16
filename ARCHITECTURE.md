@@ -64,7 +64,6 @@ graph TB
     MemoryCommands --> VectorDBService
 
     VectorDBService --> DocumentStore[Document Store<br/>document_store.c/h]
-    VectorDBService --> MetadataStore[Metadata Store<br/>metadata_store.c/h]
     VectorDBService --> VectorDB[Vector Database<br/>vector_db.c/h]
     VectorDB --> HNSWLib[HNSWLIB Library<br/>hnswlib_wrapper.h]
 
@@ -145,7 +144,6 @@ graph TB
     ConfigSystem --> ConfigFile[Config File<br/>scaffold.config.json]
     VectorDBService --> VectorStorage[Vector Storage<br/>~/.local/scaffold/]
     DocumentStore --> DocStorage[Documents table<br/>~/.local/scaffold/scaffold.db]
-    MetadataStore --> MetaStorage[Metadata JSON<br/>~/.local/scaffold/metadata/]
 
     %% Styling
     classDef coreLayer fill:#e1f5fe
@@ -166,8 +164,8 @@ graph TB
     class ConversationTracker,TokenManager,ConversationCompactor sessionLayer
     class HTTPClient,APICommon networkLayer
     class OutputFormatter,PromptLoader,JSONEscape,DebugOutput,ToolResultBuilder,CommonUtils,ContextRetriever utilsLayer
-    class VectorDBService,VectorDB,EmbeddingsService,EmbeddingProvider,EmbedProviderRegistry,OpenAIEmbed,LocalEmbed,PDFExtractor,DocumentChunker,DocumentStore,MetadataStore vectorLayer
-    class cURL,mbedTLS,FileSystem,PromptFile,ConfigFile,VectorStorage,DocStorage,MetaStorage,HNSWLib,PDFio,pthread,CPP,cJSON externalLayer
+    class VectorDBService,VectorDB,EmbeddingsService,EmbeddingProvider,EmbedProviderRegistry,OpenAIEmbed,LocalEmbed,PDFExtractor,DocumentChunker,DocumentStore vectorLayer
+    class cURL,mbedTLS,FileSystem,PromptFile,ConfigFile,VectorStorage,DocStorage,HNSWLib,PDFio,pthread,CPP,cJSON externalLayer
     class MCPClient,MCPServers mcpLayer
 ```
 
@@ -785,13 +783,19 @@ graph TB
 - `max_subagents`: Maximum concurrent subagents (default: 5)
 - `subagent_timeout`: Timeout in seconds (default: 1800, max 3600). Read from config at session startup via `subagent_timeout_from_config()`; out-of-range values fall back to `SUBAGENT_TIMEOUT_DEFAULT`.
 
+### Subagent Conversation History
+A subagent's context is its task. `agent_init()` calls `conversation_tracker_set_persistent(0)` for `--subagent` runs, so `load_conversation_history()` returns an empty history and the subagent's messages stay in memory, out of the project's conversation index.
+
 ### Subagent Tool Commands
-- `subagent`: Spawn a new subagent with a task
+- `subagent`: Spawn a new subagent with a task; optional `model` and `mode` are passed to the child as `--model` and `--mode`, and an unknown mode is rejected before spawning
 - `subagent_status`: Query subagent status with optional blocking wait
+
+### Subagent Activity Display
+Each pass of the REPL loop hands the running subagents (task, start time) to `status_line_update_agents()`, which forwards them to `ui_status_agents()` only when the set or the elapsed second changes. While no turn is running, the activity row shows them (`  1 agent: <task> (2m14s)`) until they finish; during a turn it shows `● Working...`.
 
 ## Background Shell Tasks
 
-The REPL registers `shell_background` and `task_stop` (`lib/tools/background_task.c`). `shell_background` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic and Codex request builders. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so they do not get the tools.
+The `shell` tool's `run_in_background` flag calls `_ralph_sys.background_start()`, which runs `background_task_start()` (`lib/tools/background_task.c`); it fails until the REPL calls `register_background_task_tools()`, which registers `task_stop`. `background_task_start()` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic and Codex request builders. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so `run_in_background` returns an error there and `task_stop` is absent.
 
 ## Inter-Agent Messaging System
 
@@ -914,7 +918,9 @@ graph TB
 - **Steering**: at the top of each round, before the token check and the request, `iterative_loop_run()` takes every steering line (joined with blank lines) and appends it as one user message, shown in the transcript with `ui_steered()`. The conversation then ends with the previous batch's tool results, so a tool call is never separated from its result; nothing is injected mid-stream or after Ctrl+C. A turn whose rounds have no tool calls never reaches the loop, so its steering lines wait for the turn to end. Command handlers print through `ui_printf`, so their output joins the transcript like any other. Raw mode, which also turns on bracketed paste so a multi-line paste submits as one message, is entered only while a line handler is installed, so one-shot runs leave the terminal cooked.
 - **Draining the queue**: the `select()` loop adds `async_executor_get_notify_fd()` to its `fd_set`. When readable, `async_executor_process_events()` returns one of `ASYNC_EVENT_COMPLETE`/`ASYNC_EVENT_ERROR`/`ASYNC_EVENT_INTERRUPTED`; `repl_handle_executor_event()` ends the turn it opened with `ui_turn_end()` (error text, or — on cancellation — clears the interrupt flag), then starts the next queued input: all leftover steering lines as one user turn, else the next follow-up, else a turn for agent messages that arrived during the turn (`process_pending_notifications()`). `async_executor_process_events()` takes the executor mutex once after reading the event, so the worker has cleared `running` before a new turn starts. On cancellation nothing starts: undelivered steering lines and follow-ups go back into the prompt, ahead of any text being typed (`ui_input_restore()`).
 - **Terminal UI pump**: the loop also selects on `ui_input_fd()` (stdin, when the terminal sink is active) and `ui_wake_fd()` (signalled whenever any thread posts a UI event), waits at most `ui_timeout_ms()`, and calls `ui_pump()` every iteration. The prompt is the UI's `TextInput`, so typing during a turn keeps its text; without the terminal sink (stdin not a tty, `--json`) the loop reads stdin lines itself. `SIGWINCH` wakes the pump, which re-reads the terminal size. While the terminal sink runs, fd 1 and fd 2 are pipes (`ui_capture_start`): a stray write from a tool, a child process or a library shows up as a transcript line instead of corrupting the screen.
+- **One-shot mode**: a one-shot run (`agent_oneshot_turn()`) installs `interrupt_init()`'s SIGINT handler, replacing the one `Py_Initialize()` installed, so Ctrl+C in the cooked terminal cancels the turn (exit 130); it calls `ui_set_interactive(0)` before `ui_init()` and starts a pump thread (`ui_start_thread()`) instead of the REPL loop. The terminal is never read, so the sink renders no prompt, no choice list and no cursor — the transcript, the streaming answer/thinking tail, running-tool rows, the activity row and the status footer are all rendered — and `ui_choose()`/`ui_choose_ex()` refuse it the same way they refuse the plain sink. `ui_set_interactive()` is consumed and reset by `ui_init()` (before anything can throw), so a later init starts interactive again. `ui_input_clear()`/`ui_input_restore()` and `ui_set_line_handler()` are never called, so raw mode is never entered and the terminal stays cooked.
 - **Theme, colour and keys**: when the terminal sink opens it reads the `color` config into the colour-depth detection, loads the `theme` config (built-in, or `themes/<name>.json` under the scaffold home) into the `Root`, and applies the `keybindings` object over the default bindings (`lib/ui/tui/app/config_bridge.cpp`). It opens before the UI lock is taken, so their warnings print to stderr ahead of the UI.
+- **Slash command completion**: `ui.cpp` builds `AppProps.completions` from `SLASH_COMMAND_TABLE`, and the prompt lists the matching commands while the draft is `/` plus one token. Tab completes the highlighted command while the list is shown and otherwise moves focus; Escape dismisses the list.
 - **Ctrl+C is press-sensitive**: raw mode keeps `ISIG`, so Ctrl+C still raises `SIGINT`; a terminal using the kitty keyboard protocol (which `RawMode` requests) sends it as `CSI 99;5u` instead, and `Root` raises `SIGINT` for it. The app's own handler (`lib/util/interrupt.c`) stays a single async-signal-safe flag; the `select()` loop checks `interrupt_pending()` right after `select()` returns: while lines are queued for a running turn they go back into the prompt and the turn keeps running; otherwise a running turn is cancelled, and an idle prompt is cleared with `ui_input_clear()`.
 - **History persistence**: `ui_history_load()`/`ui_history_save()` (`tui::History` over libhistory's file format) run against `app_home_path("history")` at REPL start/exit, only with the terminal sink.
 
@@ -949,8 +955,8 @@ Context detection prevents supervisors from running out of context window space:
 - **Threshold**: `CONTEXT_FULL_THRESHOLD` (0.92 = 92% of context window)
 - **Signal**: `SESSION_CONTEXT_FULL` (-3) propagated through the call chain: `manage_conversation_tokens` -> `session_process_message`/`session_continue` -> `iterative_loop_run` -> `tool_executor_run_workflow` -> `process_notifications` -> `supervisor_run`
 - **Exit**: Supervisor exits with `SUPERVISOR_EXIT_CONTEXT`, allowing the orchestrator to respawn it with a fresh context
-- **Reactive overflow**: token estimates can undercount, so a request can still overflow. When the provider rejects it (`api_is_context_overflow()` matches the error body or in-band stream error) or it stops on `length`/`max_tokens`/`model_context_window_exceeded` with no text and no tool calls, `api_round_trip_execute()` and `streaming_send_request()` call `session_compact_for_overflow()` (`compact_conversation()` to `COMPACTION_TARGET_THRESHOLD` of the window) and resend once with a recomputed response budget. Nothing is resent when compaction trims nothing; a second failure is reported as usual. Every request path (first turn, `session_continue`, tool loop; buffered and streaming) goes through one of these two functions.
-- **Touched files**: both compaction paths record the files read and modified by tool calls in the trimmed messages in `RollingSummary.files_read`/`files_modified` (newline-separated, deduplicated, cumulative); the prompt's summary section lists them even when no summary text was generated.
+- **Reactive overflow**: token estimates can undercount, so a request can still overflow. When the provider rejects it (`api_is_context_overflow()` matches the error body or in-band stream error) or it stops on `length`/`max_tokens`/`model_context_window_exceeded` with no text and no tool calls, `api_round_trip_execute()` and `streaming_send_request()` call `session_compact_for_overflow()` (`compact_conversation()` to `COMPACTION_TARGET_THRESHOLD` of the window, with `CompactionConfig.summarize` set: the oldest trimmed messages that fit in the target are summarized into the rolling summary first, and the trim goes ahead when the summary call fails) and resend once with a recomputed response budget. Nothing is resent when compaction trims nothing; a second failure is reported as usual. Every request path (first turn, `session_continue`, tool loop; buffered and streaming) goes through one of these two functions.
+- **Touched files**: every compaction path record the files read and modified by tool calls in the trimmed messages in `RollingSummary.files_read`/`files_modified` (newline-separated, deduplicated, cumulative); the prompt's summary section lists them even when no summary text was generated.
 
 ### Near-Limit Notice and Reasoning Effort
 
@@ -993,10 +999,10 @@ graph TB
     MemoryCommands --> MemStats[/memory stats<br/>Index statistics]
     MemoryCommands --> MemSessions[/memory sessions<br/>List, delete, prune sessions]
 
-    MemList --> MetadataStore[Metadata Store]
-    MemSearch --> MetadataStore
-    MemShow --> MetadataStore
-    MemEdit --> MetadataStore
+    MemList --> DocumentStore[Document Store]
+    MemSearch --> DocumentStore
+    MemShow --> DocumentStore
+    MemEdit --> DocumentStore
     MemEdit --> VectorDB[Vector DB Service]
     MemEdit --> EmbeddingsService[Embeddings Service]
     MemIndices --> VectorDB
@@ -1008,7 +1014,7 @@ graph TB
 
     class CLI,CommandParser cli
     class MemoryCommands,MemList,MemSearch,MemShow,MemEdit,MemIndices,MemStats commands
-    class MetadataStore,VectorDB,EmbeddingsService services
+    class DocumentStore,VectorDB,EmbeddingsService services
 ```
 
 ### Available Slash Commands
@@ -1016,10 +1022,10 @@ graph TB
 |---------|-----------|-------------|
 | `/help` | - | Show available slash commands |
 | `/memory help` | - | Display help message |
-| `/memory list` | `[index_name]` | List chunks from index (default: current project memory index) |
-| `/memory search` | `<query>` | Search chunks by content/metadata |
-| `/memory show` | `<chunk_id>` | Display full details of a chunk |
-| `/memory edit` | `<chunk_id> <field> <value>` | Edit chunk metadata |
+| `/memory list` | `[index_name]` | List documents in an index, newest first (default: current project memory index) |
+| `/memory search` | `<query>` | Hybrid search of the project's memories |
+| `/memory show` | `<id>` | Display a memory, looked up in the project's memories, then the user's |
+| `/memory edit` | `<id> <field> <value>` | Replace a memory's `type`, `source`, `importance` or `content`; a content edit is re-embedded and refused when embedding fails |
 | `/memory indices` | - | List all available indices with stats |
 | `/memory stats` | `[index_name]` | Show statistics for index |
 | `/memory sessions` | `[delete <id> [--confirm] \| prune <days> [--include-legacy] [--confirm]]` | List, delete or prune the project's conversation sessions through the `vector_db` session operations |
@@ -1029,6 +1035,8 @@ graph TB
 | `/mode` | `[mode_name]` | Switch behavioral prompt modes |
 | `/goals` | `[subcommand]` | List GOAP goals, show details + action tree |
 | `/plugins` | - | Show loaded plugins (name, version, PID, hooks, tools) |
+| `/clear`, `/new` | - | Start a new session: re-points the conversation tracker session id and resets in-memory history, the rolling summary and first-turn context; `session_id` (the messaging agent id) is unchanged and stored history is kept |
+| `/compact` | - | Summarize every in-memory message older than the 10 most recent into the rolling summary and drop them (`compact_conversation_to_recent()`); a failed summary still drops them; reports estimated tokens (conversation plus summary) before and after |
 
 ## Embedding Provider Abstraction
 
@@ -1080,14 +1088,12 @@ graph TB
     subgraph Service Layer
         VectorDBService[Vector DB Service<br/>Singleton]
         DocumentStore[Document Store<br/>document_store.c/h]
-        MetadataStore[Metadata Store<br/>metadata_store.c/h]
     end
 
     subgraph Storage Layer
         VectorDB[Vector Database<br/>vector_db.c/h]
         HNSWLib[HNSWLIB<br/>hnswlib_wrapper.h]
         DocJSON[Documents table<br/>~/.local/scaffold/scaffold.db]
-        MetaJSON[Metadata JSON<br/>~/.local/scaffold/metadata/]
         IndexFiles[Index Files<br/>~/.local/scaffold/*.index]
     end
 
@@ -1096,11 +1102,9 @@ graph TB
     ConvTracker --> DocumentStore
 
     VectorDBService --> DocumentStore
-    VectorDBService --> MetadataStore
     VectorDBService --> VectorDB
 
     DocumentStore --> DocJSON
-    MetadataStore --> MetaJSON
     VectorDB --> HNSWLib
     HNSWLib --> IndexFiles
 
@@ -1109,8 +1113,8 @@ graph TB
     classDef storage fill:#efebe9
 
     class MemoryTool,PDFTool,ConvTracker app
-    class VectorDBService,DocumentStore,MetadataStore service
-    class VectorDB,HNSWLib,DocJSON,MetaJSON,IndexFiles storage
+    class VectorDBService,DocumentStore service
+    class VectorDB,HNSWLib,DocJSON,IndexFiles storage
 ```
 
 ### Storage Locations
@@ -1119,7 +1123,6 @@ graph TB
 | Vector Indices | `~/.local/scaffold/*.index` | HNSWLIB binary |
 | Index Metadata | `~/.local/scaffold/*.meta` | JSON |
 | Documents | `~/.local/scaffold/scaffold.db` (`documents`, `document_indexes`, `documents_fts`) | SQLite + FTS5 |
-| Chunk Metadata | `~/.local/scaffold/metadata/{index}/chunk_{id}.json` | JSON |
 
 ### Document Store
 `document_store` (`lib/db/document_store.c`) keeps documents in the shared `scaffold.db` handle that `services_create_default()` opens. `documents` holds one row per document, keyed by `(index_name, id)`, with `content`, `type`, `source`, `timestamp`, `session_id`, `metadata_json` and `has_vector`. `documents_fts` is an external-content FTS5 table (default `unicode61` tokenizer) that insert, delete and content-update triggers keep in sync. The HNSW index is derived: its labels are document ids.
@@ -1128,6 +1131,7 @@ graph TB
 - **Writes without vectors**: the row is committed first, then the vector is added. A NULL embedding, an embedding failure or a dimension mismatch leaves the row with `has_vector = 0`. `vector_db_service_add_text()` passes no embedding when embeddings are unavailable.
 - **Full-text search**: `document_store_search_fts()` splits the query on whitespace, quotes each token as an FTS5 phrase (embedded quotes doubled) and ORs the phrases, so any input is a valid query; results are ranked by `bm25()` and scoped to the index.
 - **Hybrid search**: `document_store_search_hybrid()` runs the FTS leg and, when given a query embedding, the vector leg, each over `max(4k, 20)` candidates, and fuses them with reciprocal rank fusion: each leg adds `1/(60 + rank)` (rank from 1). A document found by both legs ranks above one found by either alone. `vector_db_service_search_text()` selects hybrid, FTS-only or vector-only with `search_mode_t`; hybrid without embeddings runs the FTS leg only, vector-only returns NULL.
+- **Relevance floor**: the vector leg drops hits with a cosine distance above `DOCUMENT_STORE_MAX_DISTANCE` (0.5; distance = 1 - cosine similarity), for cosine indexes only. Tuned on qwen3-embedding-8b: clearly-relevant queries sit at ~0.40-0.46, tangential or unrelated single-word queries at >= 0.59. The floor is a coarse cut-off, not a sharp separator: a tangential query can still fall just inside it. The context retriever applies the same cut-off. After the floor, the hybrid fusion leg re-indexes the surviving vector hits (best surviving hit is rank 0), so a hit's fused score is not comparable to its rank in the unfloored pool.
 - **Time search**: `document_store_search_by_time()` is `ORDER BY timestamp DESC, id DESC LIMIT ?` over the `(index_name, timestamp)` index, so the conversation history load reads only its 7-day window.
 - **Sessions**: `session_init()` hands the session UUID to `conversation_tracker_set_session_id()`, and every conversation write stores it in `documents.session_id`. Rows written before session ids existed have NULL and are reported as one `"legacy"` session (`DOCUMENT_STORE_LEGACY_SESSION`). Every search takes an optional `session_id` filter in which `"legacy"` selects the NULL rows. FTS and time search filter in SQL; vector hits are filtered after the HNSW search, which then draws `max(4k, 20)` neighbours, so a session holding a small share of a large index can return fewer than `k`. `document_store_list_sessions()` groups an index by session over the `(index_name, session_id, timestamp)` index, most recently active first, with message count, content bytes, rows with a vector, first and last timestamp and `substr(content, 1, 200)` of the first `user` message (SQLite counts characters, so the preview never splits a UTF-8 sequence).
 - **Memory provenance**: `conversation_tracker` keeps the ids `vector_db_service_add_text()` returned for the current turn: a stored `user` message starts a turn, and each stored `assistant` message replaces the turn's assistant id. `conversation_tracker_current_turn_refs()` returns both (-1 when absent); `conversation_tracker_set_services()` clears them. `remember` writes `metadata_json.session_id` and `derived_from: [{"index": <conversation index>, "id": <id>}]` (the turn's user and assistant messages, then any `source_message_ids`, deduplicated; omitted when empty) and sets the memory row's `session_id`. Each `source_message_ids` entry must be a non-negative integer present in `conversation_tracker_index_name()`, otherwise `remember` fails and stores nothing. `recall_memories` passes the metadata through and adds `"source_missing": true` when any reference no longer resolves, or `"provenance": "none"` when `derived_from` is absent or empty. Nothing expires a memory automatically; the agent fetches the sources with `vector_db get_documents` and calls `forget_memory`.
@@ -1217,11 +1221,11 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`orchestrator`**: Orchestrator lifecycle management (operation: list_goals, goal_status, start_goal, pause_goal, cancel_goal)
 
 ### Mode Tools (1 tool)
-- **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default)
+- **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default); `--mode <name>` sets the mode a session starts in
 - **`report_problem`**: Record a problem with the task or environment (`problem`, optional `details`). Appends one JSON line (`timestamp`, `session_id`, `cwd`, `problem`, `details`) to `<app home>/problems.jsonl` and shows a warning notice; a write failure is a tool error
 
 ### Vector Database Tool (1 dispatch tool)
-- **`vector_db`**: Vector database operations (operation: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, delete_session, prune_sessions, get_documents); `search_text` takes `mode`: `hybrid` (default), `fts` or `vector`; `search_text` and `search_by_time` take an optional `session_id`. `list_indices` returns `{name, kind, current_project, count, with_vectors, first_timestamp, last_timestamp}` per index (timestamps `null` when empty); `current_project` marks `conversation_tracker_index_name()` and `memory_tool_project_index()`. `list_sessions` takes `index_name` (default: the project's conversation index) and `limit` (default 20) and returns `{session_id, first_timestamp, last_timestamp, message_count, preview}` per session. `get_documents` takes `index_name` and `ids` and returns `{success, index_name, documents, missing}`: `documents` holds the found rows in the order the ids were given, `missing` the ids with no row, in the same order
+- **`vector_db`**: Vector database operations (operation: create_index, delete_index, list_indices, add_vector, update_vector, delete_vector, get_vector, search, add_text, add_chunked_text, add_pdf_document, search_text, search_by_time, list_sessions, delete_session, prune_sessions, get_documents); `search_text` takes `mode`: `hybrid` (default), `fts` or `vector`; `search_text` and `search_by_time` take an optional `session_id`; `search_text`, `search_by_time`, `get_documents` and `list_sessions` default `index_name` to `conversation_tracker_index_name()`, and `search_by_time` defaults `start_time` to 0 and `end_time` to now. `list_indices` returns `{name, kind, current_project, count, with_vectors, first_timestamp, last_timestamp}` per index (timestamps `null` when empty); `current_project` marks `conversation_tracker_index_name()` and `memory_tool_project_index()`. `list_sessions` takes `index_name` and `limit` (default 20) and returns `{session_id, first_timestamp, last_timestamp, message_count, preview}` per session. `get_documents` takes `ids` and returns `{success, index_name, documents, missing}`: `documents` holds the found rows in the order the ids were given, `missing` the ids with no row, in the same order
 
 ## Storage and Persistence
 
@@ -1288,7 +1292,6 @@ lib/
 │   ├── vector_db.c/h       # Low-level HNSWLIB wrapper
 │   ├── vector_db_service.c/h # Thread-safe singleton service
 │   ├── document_store.c/h  # High-level document storage
-│   ├── metadata_store.c/h  # Chunk metadata storage
 │   ├── task_store.c/h      # SQLite-based persistent task storage
 │   ├── goal_store.c/h      # GOAP goal persistence (scaffold orchestration), plan_document column, schema migration
 │   ├── action_store.c/h    # GOAP action persistence with hierarchy, readiness queries, and work_item_id correlation

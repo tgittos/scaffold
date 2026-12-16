@@ -12,17 +12,18 @@ boundary. This is by design for an agent development tool.
 
 
 def shell(command: str, working_dir: str = None, timeout: int = 30,
-          capture_stderr: bool = True) -> dict:
-    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
+          capture_stderr: bool = True, run_in_background: bool = False) -> dict:
+    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
     Args:
         command: Shell command to execute
         working_dir: Working directory for command execution (optional)
         timeout: Maximum execution time in seconds (default: 30, capped by the shell_max_timeout config, default 300)
         capture_stderr: Whether to capture stderr separately (default: True)
+        run_in_background: Run detached and return a task_id at once; timeout and capture_stderr are ignored (default: False; interactive REPL only)
 
     Returns:
-        Dictionary with stdout, stderr, exit_code, execution_time, timed_out, and cancelled
+        Dictionary with stdout, stderr, exit_code, execution_time, timed_out, and cancelled; with run_in_background, task_id and output_path
     """
     import os
     import signal
@@ -82,6 +83,14 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
                 "cancelled": False
             }
         working_dir = str(wd)
+
+    if run_in_background:
+        try:
+            task = _ralph_sys.background_start(command, working_dir)
+        except RuntimeError as e:
+            return {"error": str(e), "exit_code": -1}
+        task["note"] = "Running in the background. A task_completion message arrives when it exits; do not poll."
+        return task
 
     start = time.time()
     timed_out = False

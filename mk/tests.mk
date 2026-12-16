@@ -367,7 +367,7 @@ $(eval $(call def_test_lib,vector_db_tool,tools/test_vector_db_tool,$(MOCK_EMBED
 $(eval $(call def_test_lib,memory_tool,tools/test_memory_tool,$(MOCK_EMBEDDINGS_SOURCES)))
 $(eval $(call def_test_lib,memory_mgmt,test_memory_management,))
 $(eval $(call def_test_lib,token_manager,session/test_token_manager,))
-$(eval $(call def_test_lib,conversation_compactor,session/test_conversation_compactor,))
+$(eval $(call def_test_lib,conversation_compactor,session/test_conversation_compactor,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,rolling_summary,session/test_rolling_summary,))
 $(eval $(call def_test_lib,embeddings_service,llm/test_embeddings_service,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,embeddings_service_reinit,llm/test_embeddings_service_reinit,$(TESTDIR)/mock_api_server.c))

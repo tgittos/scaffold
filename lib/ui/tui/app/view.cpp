@@ -114,6 +114,13 @@ std::string tokens(int n) {
     return buf;
 }
 
+std::string elapsed(int secs) {
+    if (secs < 60) return std::to_string(secs) + "s";
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%dm%02ds", secs / 60, secs % 60);
+    return buf;
+}
+
 struct ToolRowProps {
     ToolActivity tool;
     bool operator==(const ToolRowProps&) const = default;
@@ -184,7 +191,7 @@ std::string footer_left(const Status& s, bool busy) {
         std::string line = "  " + std::to_string(n) + (n > 1 ? " agents: " : " agent: ");
         for (size_t i = 0; i < n && i < 3; i++) {
             if (i > 0) line += ", ";
-            line += truncate(s.agents[i].first, 20, Truncate::End, "...") + " (" + std::to_string(s.agents[i].second) + "s)";
+            line += truncate(s.agents[i].first, 20, Truncate::End, "...") + " (" + elapsed(s.agents[i].second) + ")";
         }
         if (n > 3) line += ", +" + std::to_string(n - 3) + " more";
         if (session > 0) line += "       " + tokens(session) + " tokens";
@@ -264,34 +271,39 @@ Element App(const AppProps& p, Hooks& h) {
     for (const std::string& q : s.queued)
         rows.push_back(with_margin(user_line(q, {.dim = true}, "queued"), pending_margin()));
     const int input_margin = has_activity || above || !first_pending ? 1 : 0;
-    /* Keyed: the rows above come and go, and the prompt must keep its text. */
-    if (s.choice) {
-        /* The first line of the title is the heading; further lines are detail. */
-        const std::string& title = s.choice->title;
-        const size_t nl = title.find('\n');
-        rows.push_back(with_margin(Text({.bold = true}, title.substr(0, nl)), input_margin));
-        for (size_t at = nl; at != std::string::npos;) {
-            const size_t next = title.find('\n', at + 1);
-            rows.push_back(Text({.dim = true}, title.substr(at + 1, next == std::string::npos ? next : next - at - 1)));
-            at = next;
+    /* Non-interactive runs never read the terminal, so no prompt, no choice
+     * list and no cursor: just the transcript and the status footer. */
+    if (p.interactive) {
+        /* Keyed: the rows above come and go, and the prompt must keep its text. */
+        if (s.choice) {
+            /* The first line of the title is the heading; further lines are detail. */
+            const std::string& title = s.choice->title;
+            const size_t nl = title.find('\n');
+            rows.push_back(with_margin(Text({.bold = true}, title.substr(0, nl)), input_margin));
+            for (size_t at = nl; at != std::string::npos;) {
+                const size_t next = title.find('\n', at + 1);
+                rows.push_back(Text({.dim = true}, title.substr(at + 1, next == std::string::npos ? next : next - at - 1)));
+                at = next;
+            }
+            rows.push_back(SelectList({.items = s.choice->items,
+                                       .initial = s.choice->initial,
+                                       .focus_id = "choice",
+                                       .on_select = [cb = p.on_choose](std::vector<std::string> v) {
+                                           if (cb && !v.empty()) cb(v.front());
+                                       },
+                                       .on_cancel = p.on_choose_cancel},
+                                      "choice"));
+        } else {
+            std::vector<std::string> pending = s.steering;
+            pending.insert(pending.end(), s.queued.begin(), s.queued.end());
+            rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
+                               {TextInput({.prompt = "> ",
+                                           .history_skip = std::move(pending),
+                                           .completions = p.completions,
+                                           .on_submit = p.on_submit,
+                                           .on_change = p.on_change,
+                                           .on_eof = p.on_eof})}, "prompt"));
         }
-        rows.push_back(SelectList({.items = s.choice->items,
-                                   .initial = s.choice->initial,
-                                   .focus_id = "choice",
-                                   .on_select = [cb = p.on_choose](std::vector<std::string> v) {
-                                       if (cb && !v.empty()) cb(v.front());
-                                   },
-                                   .on_cancel = p.on_choose_cancel},
-                                  "choice"));
-    } else {
-        std::vector<std::string> pending = s.steering;
-        pending.insert(pending.end(), s.queued.begin(), s.queued.end());
-        rows.push_back(Box({.direction = FlexDirection::Column, .margin_top = input_margin},
-                           {TextInput({.prompt = "> ",
-                                       .history_skip = std::move(pending),
-                                       .on_submit = p.on_submit,
-                                       .on_change = p.on_change,
-                                       .on_eof = p.on_eof})}, "prompt"));
     }
     rows.push_back(status_row(s));
     return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));

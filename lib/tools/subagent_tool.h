@@ -67,7 +67,7 @@ void subagent_manager_set_services(SubagentManager *manager, Services *services)
 void subagent_manager_cleanup(SubagentManager *manager);
 
 /** subagent_id_out must be at least SUBAGENT_ID_LENGTH + 1 bytes. model may be NULL to inherit parent's model. */
-int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, char *subagent_id_out);
+int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, const char *mode, char *subagent_id_out);
 
 /** Spawn a subagent with a custom argv. The child execv's args[0] with args. task_desc populates the Subagent.task field for completion notifications. */
 int subagent_spawn_with_args(SubagentManager *manager, char *args[],

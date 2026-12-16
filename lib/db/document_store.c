@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <ctype.h>
+#include <limits.h>
 #include <cJSON.h>
 
 PTRARRAY_DEFINE(DocumentArray, document_t)
@@ -405,6 +406,26 @@ static void import_legacy_index(document_store_t* store, const char* index_name,
     free(ids);
 }
 
+/* rmdir only succeeds on empty directories, so a metadata file is never lost. */
+static void remove_empty_legacy_metadata_dir(void) {
+    char* root = app_home_path("metadata");
+    if (root == NULL) return;
+
+    DIR* dir = opendir(root);
+    if (dir != NULL) {
+        struct dirent* entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_name[0] == '.') continue;
+            char path[PATH_MAX];
+            snprintf(path, sizeof(path), "%s/%s", root, entry->d_name);
+            rmdir(path);
+        }
+        closedir(dir);
+        rmdir(root);
+    }
+    free(root);
+}
+
 static void import_legacy_documents(document_store_t* store) {
     char* root = app_home_path("documents");
     if (root == NULL) return;
@@ -448,6 +469,7 @@ document_store_t* document_store_create(sqlite_dal_t* dal) {
     store->vector_db = vector_db_service_get_database(services_get_vector_db(g_services));
 
     import_legacy_documents(store);
+    remove_empty_legacy_metadata_dir();
     return store;
 }
 
@@ -577,6 +599,11 @@ document_search_results_t* document_store_search(document_store_t* store,
     search_results_t* vector_results = vector_db_search(store->vector_db, index_name, &query, neighbours);
     if (vector_results == NULL) return NULL;
 
+    /* The floor is calibrated for cosine distances; only apply it to cosine
+     * indexes. Other metrics (l2, ip) have their own scale. */
+    const char* metric = vector_db_get_index_metric(store->vector_db, index_name);
+    bool floor_applies = metric != NULL && strcmp(metric, "cosine") == 0;
+
     document_search_results_t* results = calloc(1, sizeof(document_search_results_t));
     if (results == NULL ||
         DocumentResultArray_init_capacity(&results->results, vector_results->count) != 0) {
@@ -586,9 +613,13 @@ document_search_results_t* document_store_search(document_store_t* store,
     }
 
     for (size_t i = 0; i < vector_results->count && results->results.count < k; i++) {
+        float distance = vector_results->results[i].distance;
+        /* Relevance floor: the vector leg returns neighbours best-first, but
+         * drop anything above the floor rather than rely on that ordering. */
+        if (floor_applies && distance > DOCUMENT_STORE_MAX_DISTANCE) continue;
         document_result_t result = {
             .document = load_document(store, index_name, vector_results->results[i].label),
-            .distance = vector_results->results[i].distance,
+            .distance = distance,
         };
         if (result.document != NULL && !session_matches(result.document, session_id)) {
             document_store_free_document(result.document);

@@ -2,6 +2,7 @@
 #include "replay.hpp"
 #include "ui/tui/components/text_input.hpp"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -109,6 +110,105 @@ static void test_large_paste_never_submits(void) {
     TEST_ASSERT_EQUAL_STRING("  x\n  x\n  x", r.screen().c_str());
 }
 
+static const std::vector<SelectItem> kCommands = {
+    {.label = "help", .hint = "Show help"},
+    {.label = "model", .hint = "Switch models"},
+    {.label = "mode", .hint = "Switch mode"},
+};
+
+#define MAKE_COMPLETIONS(...)                                                       \
+    test::Replay r(TextInput({.completions = kCommands, __VA_ARGS__}), {30, 6}); \
+    register_text_input_bindings(r.root().keymap())
+
+static void test_completions_filter_by_token(void) {
+    MAKE_COMPLETIONS();
+    r.keys("/");
+    TEST_ASSERT_EQUAL_STRING("> /\n❯ /help  Show help\n  /model  Switch models\n  /mode  Switch mode",
+                             r.screen().c_str());
+    TEST_ASSERT_FALSE(r.vt().style_at(2, 1).dim);
+    TEST_ASSERT_TRUE(r.vt().style_at(9, 1).dim);
+    r.keys("h");
+    TEST_ASSERT_EQUAL_STRING("> /h\n❯ /help  Show help", r.screen().c_str());
+    r.keys("\x08zzz");
+    TEST_ASSERT_EQUAL_STRING("> /zzz", r.screen().c_str());
+}
+
+static void test_tab_completes_highlighted(void) {
+    MAKE_COMPLETIONS();
+    r.keys("/mo\x1b[B\t");
+    TEST_ASSERT_EQUAL_STRING("> /mode", r.screen().c_str());
+    TEST_ASSERT_EQUAL(7, r.vt().cursor().x);
+    r.keys("\t");
+    TEST_ASSERT_EQUAL_STRING("> /mode", r.screen().c_str());
+}
+
+static void test_exact_match_is_highlighted(void) {
+    MAKE_COMPLETIONS();
+    r.keys("/mode");
+    TEST_ASSERT_EQUAL_STRING("> /mode\n  /model  Switch models\n❯ /mode  Switch mode", r.screen().c_str());
+    r.keys("\t");
+    TEST_ASSERT_EQUAL_STRING("> /mode", r.screen().c_str());
+}
+
+static void test_up_down_move_highlight_not_history(void) {
+    History::instance().add("earlier");
+    MAKE_COMPLETIONS();
+    r.keys("/\x1b[B\x1b[B\x1b[A");
+    TEST_ASSERT_EQUAL_STRING("> /\n  /help  Show help\n❯ /model  Switch models\n  /mode  Switch mode",
+                             r.screen().c_str());
+}
+
+static void test_recalled_slash_line_shows_no_list(void) {
+    History::instance().add("first");
+    History::instance().add("/help");
+    MAKE_COMPLETIONS();
+    r.keys("\x1b[A");
+    TEST_ASSERT_EQUAL_STRING("> /help", r.screen().c_str());
+    r.keys("\x1b[A");
+    TEST_ASSERT_EQUAL_STRING("> first", r.screen().c_str());
+}
+
+static void test_escape_dismisses_until_next_edit(void) {
+    MAKE_COMPLETIONS();
+    r.keys("/m\x1b");
+    r.advance(500);
+    TEST_ASSERT_EQUAL_STRING("> /m", r.screen().c_str());
+    r.keys("o");
+    TEST_ASSERT_EQUAL_STRING("> /mo\n❯ /model  Switch models\n  /mode  Switch mode", r.screen().c_str());
+}
+
+static void test_no_list_when_searching_or_cursor_not_at_end(void) {
+    History::instance().add("/help");
+    MAKE_COMPLETIONS();
+    r.keys("/h\x1b[D");
+    TEST_ASSERT_EQUAL_STRING("> /h", r.screen().c_str());
+    r.keys("\x05\x12");
+    TEST_ASSERT_NULL(strstr(r.screen().c_str(), "Show help"));
+}
+
+static void test_tab_and_up_without_list(void) {
+    History::instance().add("earlier");
+    MAKE_COMPLETIONS();
+    r.keys("hi\t");
+    TEST_ASSERT_EQUAL_STRING("> hi", r.screen().c_str());
+    r.keys("\x1b[A");
+    TEST_ASSERT_EQUAL_STRING("> earlier", r.screen().c_str());
+}
+
+static void test_enter_submits_draft_as_typed(void) {
+    std::vector<std::string> got;
+    MAKE_COMPLETIONS(.on_submit = [&](std::string s) { got.push_back(std::move(s)); });
+    r.keys("/he\r");
+    TEST_ASSERT_EQUAL(1, got.size());
+    TEST_ASSERT_EQUAL_STRING("/he", got[0].c_str());
+}
+
+static void test_no_completions_renders_plain(void) {
+    MAKE({});
+    r.keys("/");
+    TEST_ASSERT_EQUAL_STRING("> /", r.screen().c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_submit_clears_and_records_history);
@@ -121,5 +221,15 @@ int main(void) {
     RUN_TEST(test_alt_enter_inserts_newline);
     RUN_TEST(test_paste_normalizes_cr_and_tabs);
     RUN_TEST(test_large_paste_never_submits);
+    RUN_TEST(test_completions_filter_by_token);
+    RUN_TEST(test_tab_completes_highlighted);
+    RUN_TEST(test_exact_match_is_highlighted);
+    RUN_TEST(test_up_down_move_highlight_not_history);
+    RUN_TEST(test_recalled_slash_line_shows_no_list);
+    RUN_TEST(test_escape_dismisses_until_next_edit);
+    RUN_TEST(test_no_list_when_searching_or_cursor_not_at_end);
+    RUN_TEST(test_tab_and_up_without_list);
+    RUN_TEST(test_enter_submits_draft_as_typed);
+    RUN_TEST(test_no_completions_renders_plain);
     return UNITY_END();
 }

@@ -46,7 +46,7 @@ const char* kToolCall =
 const char* kBackgroundCall =
     "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
     "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
-    "\"function\":{\"name\":\"shell_background\",\"arguments\":\"{\\\"command\\\":\\\"echo bg-done-42\\\"}\"}}]},"
+    "\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"echo bg-done-42\\\",\\\"run_in_background\\\":true}\"}}]},"
     "\"finish_reason\":null}]}\n\n"
     "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
@@ -378,6 +378,36 @@ static void test_one_shot_leaves_terminal_cooked(void) {
     TEST_ASSERT_EQUAL_MESSAGE(0, WEXITSTATUS(status), "stdin left in raw mode");
 }
 
+/* One-shot mode never reads the terminal, so it must not render the prompt,
+ * its cursor or an empty prompt left behind at the end. */
+static void test_one_shot_renders_no_prompt_or_cursor(void) {
+    Tty& t = open_tty(1000, false, "Hello there", "REPL_TTY_ONESHOT");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Working"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_FALSE_MESSAGE(t.vt.cursor_visible(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", t.prompt_row().c_str(), t.screen().c_str());
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(t.pid, &status, WNOHANG) == 0; i++) t.pump(30);
+    t.pid = -1;
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status), "one-shot child did not exit");
+    TEST_ASSERT_EQUAL_MESSAGE(0, WEXITSTATUS(status), "one-shot child failed (stdin left raw?)");
+}
+
+/* The terminal stays cooked, so Ctrl+C arrives as SIGINT rather than a key. */
+static void test_one_shot_ctrl_c_cancels(void) {
+    Tty& t = open_tty(5000, false, "Hello there", "REPL_TTY_ONESHOT");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Working"), t.screen().c_str());
+    t.type("\x03");
+    int status = -1;
+    pid_t done = 0;
+    for (int i = 0; i < 60 && (done = waitpid(t.pid, &status, WNOHANG)) == 0; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_MESSAGE(t.pid, done, "one-shot run ignored Ctrl+C");
+    t.pid = -1;
+    TEST_ASSERT_TRUE(WIFEXITED(status));
+    TEST_ASSERT_EQUAL_INT(130, WEXITSTATUS(status));
+}
+
 static void test_hangup_ends_repl(void) {
     Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_IGNORE_HUP");
     TEST_ASSERT_TRUE(t.wait_for(">"));
@@ -488,6 +518,8 @@ int main(void) {
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
     RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
+    RUN_TEST(test_one_shot_renders_no_prompt_or_cursor);
+    RUN_TEST(test_one_shot_ctrl_c_cancels);
     RUN_TEST(test_hangup_ends_repl);
     RUN_TEST(test_multiline_paste_is_one_message);
     RUN_TEST(test_shift_enter_inserts_newline);

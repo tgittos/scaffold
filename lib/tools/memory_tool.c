@@ -42,6 +42,9 @@ static const char* index_for_scope(const char* scope) {
 
 void memory_tool_set_services(Services* services) {
     g_services = services;
+    if (project_scope_index_name("memory", g_project_index, sizeof(g_project_index)) != 0) {
+        g_project_index[0] = '\0';
+    }
 }
 
 static int ensure_memory_index(Services* services, const char* index_name) {
@@ -512,11 +515,10 @@ recall_done:
 int register_memory_tools(ToolRegistry *registry) {
     if (registry == NULL) return -1;
     g_services = registry->services;
-    int result;
-
     if (project_scope_index_name("memory", g_project_index, sizeof(g_project_index)) != 0) {
         g_project_index[0] = '\0';
     }
+    int result;
 
     ToolParameter remember_parameters[6];
     memset(remember_parameters, 0, sizeof(remember_parameters));

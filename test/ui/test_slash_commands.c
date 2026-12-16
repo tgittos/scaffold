@@ -1,5 +1,9 @@
 #include "../../test/unity/unity.h"
 #include "ui/slash_commands.h"
+#include "agent/session.h"
+#include "session/conversation_tracker.h"
+#include "session/rolling_summary.h"
+#include <stdlib.h>
 #include <stdbool.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -44,6 +48,7 @@ void setUp(void) {
 
 void tearDown(void) {
     slash_commands_cleanup();
+    conversation_tracker_set_session_id(NULL);
 }
 
 void test_register_and_dispatch(void) {
@@ -185,6 +190,158 @@ void test_turn_commands(void) {
     TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/t"));
 }
 
+static AgentSession g_session;
+
+static AgentSession *make_session(void) {
+    memset(&g_session, 0, sizeof(g_session));
+    snprintf(g_session.session_id, sizeof(g_session.session_id), "agent-id");
+    init_conversation_history(&g_session.session_data.conversation);
+    rolling_summary_init(&g_session.session_data.rolling_summary);
+    return &g_session;
+}
+
+static void seed_session(AgentSession *session) {
+    append_conversation_message(&session->session_data.conversation, "user", "hi");
+    append_conversation_message(&session->session_data.conversation, "assistant", "hello");
+    session->session_data.rolling_summary.summary_text = strdup("summary");
+    session->first_turn_context_injected = 1;
+    conversation_tracker_set_session_id("before");
+}
+
+static void free_session(AgentSession *session) {
+    cleanup_conversation_history(&session->session_data.conversation);
+    rolling_summary_cleanup(&session->session_data.rolling_summary);
+}
+
+void test_clear_and_new_are_turn_commands(void) {
+    slash_commands_init(NULL);
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/clear"));
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/new"));
+}
+
+void test_clear_resets_session(void) {
+    slash_commands_init(NULL);
+    AgentSession *session = make_session();
+    seed_session(session);
+
+    TEST_ASSERT_EQUAL_INT(0, slash_command_run_turn(session, "/clear"));
+
+    const char *id = conversation_tracker_session_id();
+    TEST_ASSERT_NOT_NULL(id);
+    TEST_ASSERT_NOT_EQUAL(0, strcmp(id, "before"));
+    TEST_ASSERT_EQUAL_size_t(0, session->session_data.conversation.count);
+    TEST_ASSERT_NULL(session->session_data.rolling_summary.summary_text);
+    TEST_ASSERT_EQUAL_INT(0, session->first_turn_context_injected);
+    TEST_ASSERT_EQUAL_STRING("agent-id", session->session_id);
+    free_session(session);
+}
+
+void test_clear_empty_session_reports_zero(void) {
+    slash_commands_init(NULL);
+    AgentSession *session = make_session();
+
+    char path[] = "/tmp/test_slash_stdout.XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+
+    int rc = slash_command_run_turn(session, "/clear");
+
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+
+    FILE *in = fopen(path, "r");
+    TEST_ASSERT_NOT_NULL(in);
+    char captured[512] = {0};
+    size_t n = fread(captured, 1, sizeof(captured) - 1, in);
+    captured[n] = '\0';
+    fclose(in);
+    remove(path);
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_NOT_NULL(strstr(captured, "dropped 0 messages"));
+    free_session(session);
+}
+
+void test_new_is_alias_for_clear(void) {
+    slash_commands_init(NULL);
+    AgentSession *session = make_session();
+    seed_session(session);
+
+    TEST_ASSERT_EQUAL_INT(0, slash_command_run_turn(session, "/new"));
+
+    TEST_ASSERT_NOT_EQUAL(0, strcmp(conversation_tracker_session_id(), "before"));
+    TEST_ASSERT_EQUAL_size_t(0, session->session_data.conversation.count);
+    free_session(session);
+}
+
+static void run_captured(AgentSession *session, const char *line, int *rc,
+                         char *out, size_t out_size) {
+    char path[] = "/tmp/test_slash_stdout.XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+
+    *rc = slash_command_run_turn(session, (void *)line);
+
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+
+    FILE *in = fopen(path, "r");
+    TEST_ASSERT_NOT_NULL(in);
+    size_t n = fread(out, 1, out_size - 1, in);
+    out[n] = '\0';
+    fclose(in);
+    remove(path);
+}
+
+void test_compact_is_turn_command(void) {
+    slash_commands_init(NULL);
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/compact"));
+}
+
+void test_compact_trims_conversation(void) {
+    slash_commands_init(NULL);
+    AgentSession *session = make_session();
+    for (int i = 0; i < 20; i++) {
+        append_conversation_message(&session->session_data.conversation,
+                                    i % 2 ? "assistant" : "user",
+                                    "0123456789012345678901234567890123456789");
+    }
+
+    int rc = -1;
+    char captured[512] = {0};
+    run_captured(session, "/compact", &rc, captured, sizeof(captured));
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_size_t(10, session->session_data.conversation.count);
+    TEST_ASSERT_NOT_NULL(strstr(captured, "Summary failed; dropped 10 messages"));
+    free_session(session);
+}
+
+void test_compact_small_conversation_is_noop(void) {
+    slash_commands_init(NULL);
+    AgentSession *session = make_session();
+    seed_session(session);
+
+    int rc = -1;
+    char captured[512] = {0};
+    run_captured(session, "/compact", &rc, captured, sizeof(captured));
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_size_t(2, session->session_data.conversation.count);
+    TEST_ASSERT_NOT_NULL(strstr(captured, "Nothing to compact"));
+    free_session(session);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -204,6 +361,13 @@ int main(void) {
     RUN_TEST(test_cleanup_resets);
     RUN_TEST(test_empty_registry);
     RUN_TEST(test_unknown_command_message_first_token_only);
+    RUN_TEST(test_clear_and_new_are_turn_commands);
+    RUN_TEST(test_clear_resets_session);
+    RUN_TEST(test_clear_empty_session_reports_zero);
+    RUN_TEST(test_new_is_alias_for_clear);
+    RUN_TEST(test_compact_is_turn_command);
+    RUN_TEST(test_compact_trims_conversation);
+    RUN_TEST(test_compact_small_conversation_is_noop);
 
     return UNITY_END();
 }

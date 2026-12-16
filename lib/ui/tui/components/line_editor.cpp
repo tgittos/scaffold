@@ -251,6 +251,7 @@ void register_text_input_bindings(Keymap& k) {
         {"ctrl+r", "input.search_back"},    {"ctrl+g", "input.search_cancel"},
         {"enter", "input.submit"},          {"alt+enter", "input.newline"},
         {"ctrl+j", "input.newline"},        {"shift+enter", "input.newline"},
+        {"tab", "input.complete"},          {"escape", "input.dismiss"},
     };
     for (const auto& [chord, action] : kBindings) k.bind("input", chord, action);
 }

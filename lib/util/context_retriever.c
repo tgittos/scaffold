@@ -1,5 +1,6 @@
 #include "context_retriever.h"
 #include "../db/vector_db_service.h"
+#include "../db/document_store.h"
 #include "../llm/embeddings_service.h"
 #include "../services/services.h"
 #include "common_utils.h"
@@ -63,6 +64,14 @@ context_result_t* retrieve_relevant_context(const char *user_message, size_t max
 
     search_results_t *search_results = vector_db_search(vector_db, "documents", query_vector, max_results);
 
+    /* The floor is calibrated for cosine distances; only apply it to cosine
+     * indexes. Other metrics (l2, ip) have their own scale. No test
+     * exercises this cut-off (the function needs a live embeddings
+     * service); the cut-off is shared with document_store_search(), which
+     * is covered by test_document_store.c. */
+    const char* metric = vector_db_get_index_metric(vector_db, "documents");
+    bool floor_applies = metric != NULL && strcmp(metric, "cosine") == 0;
+
     if (!search_results) {
         embeddings_service_free_vector(query_vector);
         return create_error_result("Vector search failed");
@@ -84,30 +93,33 @@ context_result_t* retrieve_relevant_context(const char *user_message, size_t max
         return result;
     }
 
-    // Vector DB stores embeddings only; actual text lives in the metadata store
-    metadata_store_t *meta_store = services_get_metadata_store(g_services);
+    // The vector index stores only embeddings; the text lives in the document store
+    document_store_t *doc_store = services_get_document_store(g_services);
 
     for (size_t i = 0; i < search_results->count; i++) {
         search_result_t *search_item = &search_results->results[i];
 
-        ChunkMetadata *chunk_meta = NULL;
-        if (meta_store) {
-            chunk_meta = metadata_store_get(meta_store, "documents", search_item->label);
+        /* Relevance floor: same cut-off as document_store_search. */
+        if (floor_applies && search_item->distance > DOCUMENT_STORE_MAX_DISTANCE) continue;
+
+        document_t *doc = NULL;
+        if (doc_store) {
+            doc = document_store_get(doc_store, "documents", search_item->label);
         }
 
-        if (!chunk_meta || !chunk_meta->content || strlen(chunk_meta->content) == 0) {
-            if (chunk_meta) {
-                metadata_store_free_chunk(chunk_meta);
+        if (!doc || !doc->content || strlen(doc->content) == 0) {
+            if (doc) {
+                document_store_free_document(doc);
             }
             continue;
         }
 
         context_item_t item;
-        item.content = safe_strdup(chunk_meta->content);
+        item.content = safe_strdup(doc->content);
         item.relevance_score = 1.0 - search_item->distance;
-        item.source = safe_strdup(chunk_meta->source ? chunk_meta->source : "Vector database");
+        item.source = safe_strdup(doc->source ? doc->source : "Vector database");
 
-        metadata_store_free_chunk(chunk_meta);
+        document_store_free_document(doc);
 
         if (!item.content) {
             free(item.source);

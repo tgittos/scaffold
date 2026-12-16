@@ -183,6 +183,8 @@ static void test_bindings_registered(void) {
     TEST_ASSERT_EQUAL_STRING("input.newline", k.lookup("input", *Keymap::parse_chord("shift+enter"))->c_str());
     TEST_ASSERT_EQUAL_STRING("input.undo", k.lookup("input", *Keymap::parse_chord("ctrl+_"))->c_str());
     TEST_ASSERT_EQUAL_STRING("input.word_left", k.lookup("input", *Keymap::parse_chord("ctrl+left"))->c_str());
+    TEST_ASSERT_EQUAL_STRING("input.complete", k.lookup("input", *Keymap::parse_chord("tab"))->c_str());
+    TEST_ASSERT_EQUAL_STRING("input.dismiss", k.lookup("input", *Keymap::parse_chord("escape"))->c_str());
 }
 
 int main(void) {

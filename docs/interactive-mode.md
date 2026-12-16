@@ -121,8 +121,8 @@ Chunks in 'memory_scaffold_3f9a6c1e8b2d7a40':
 Subcommands:
 - `/memory list [index]` -- List memory chunks
 - `/memory search <query>` -- Semantic search across memories
-- `/memory show <id>` -- Show full chunk details with metadata
-- `/memory edit <id> <field> <value>` -- Edit chunk metadata (fields: `type`, `source`, `importance`, `content`)
+- `/memory show <id>` -- Show a memory with its metadata
+- `/memory edit <id> <field> <value>` -- Edit a memory (fields: `type`, `source`, `importance`, `content`)
 - `/memory indices` -- List all vector indices with capacity stats
 - `/memory stats [index]` -- Show index statistics
 - `/memory sessions [delete <id> [--confirm] | prune <days> [--include-legacy] [--confirm]]` -- List, delete or prune this project's conversation sessions
@@ -172,9 +172,9 @@ Switched to debug mode
 |------|----------|
 | `default` | General-purpose -- no behavioral overlay |
 | `plan` | Breaks tasks into steps, identifies files to change, calls out risks, asks clarifying questions |
-| `explore` | Reads broadly, traces call chains, reports findings with file:line references, does NOT modify files |
-| `debug` | Reproduces problems first, forms and tests hypotheses, checks error messages, fixes root causes |
-| `review` | Checks for memory leaks, null derefs, buffer overflows, error handling gaps, thread safety, logic errors |
+| `explore` | Reads broadly, traces call chains, searches more than one way before calling something absent, reports findings with file:line references, does NOT modify files |
+| `debug` | Reproduces problems first, checks every caller of the code it changes, fixes root causes, reruns the reproduction to confirm the fix |
+| `review` | Reads the code around a change (callers, callees, writers of the data it reads), checks it against AGENTS.md, verifies each candidate issue itself and reports only confirmed ones, ranked by severity |
 
 ### `/mcp` -- MCP servers
 
@@ -202,6 +202,23 @@ Plugins:
   my-linter     RUNNING  PID 54321  tools: 2
   code-metrics  RUNNING  PID 54322  tools: 1
 ```
+
+### `/clear` -- New session
+
+Start a new conversation session without restarting. `/new` is an alias.
+
+```
+> /clear
+Started a new session (5cc8221d-2348-4fa7-a2ef-0fd99317f150); dropped 12 messages.
+```
+
+The in-memory history and rolling summary are emptied, and the next message gets repository context again. Typed during a running turn, it runs after the turn ends. Stored history is kept: the next start of scaffold replays the last 10 answered turns, cleared ones included.
+
+### `/compact` -- Summarize the conversation
+
+Summarize every message older than the 10 most recent into the rolling summary, then drop them from the in-memory history. This makes one model call. It prints `Compacted N messages into the summary: ~B -> ~A tokens.`, with estimated conversation-plus-summary tokens before and after. If the summary call fails, the messages are still dropped and the line starts `Summary failed; dropped N messages`.
+
+A conversation of 10 messages or fewer prints `Nothing to compact`. Typed during a running turn, it runs after the turn ends. Stored history is untouched.
 
 ## Image attachments
 

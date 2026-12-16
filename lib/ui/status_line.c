@@ -29,6 +29,7 @@ typedef struct {
 
     int active_agent_count;
     AgentSummary agents[STATUS_MAX_AGENTS];
+    time_t agents_shown_at;
 
     bool system_busy;
     char activity_label[64];
@@ -63,36 +64,37 @@ void status_line_cleanup(void) {
 
 void status_line_update_agents(int count, const StatusAgentInfo *agents) {
     if (!g_status.initialized) return;
-    pthread_mutex_lock(&g_status.mutex);
 
+    AgentSummary next[STATUS_MAX_AGENTS];
+    memset(next, 0, sizeof(next));
     int n = 0;
     for (int i = 0; i < count && n < STATUS_MAX_AGENTS; i++) {
-        AgentSummary *a = &g_status.agents[n];
-        if (agents[i].id) {
-            memcpy(a->id_short, agents[i].id, 4);
-            a->id_short[4] = '\0';
-        } else {
-            a->id_short[0] = '\0';
-        }
-        if (agents[i].task) {
-            snprintf(a->task, STATUS_AGENT_TASK_LEN, "%s", agents[i].task);
-        } else {
-            a->task[0] = '\0';
-        }
+        AgentSummary *a = &next[n++];
+        if (agents[i].id) snprintf(a->id_short, sizeof(a->id_short), "%s", agents[i].id);
+        if (agents[i].task) snprintf(a->task, STATUS_AGENT_TASK_LEN, "%s", agents[i].task);
         a->start_time = agents[i].start_time;
-        n++;
     }
-    g_status.active_agent_count = n;
-
-    const char *tasks[STATUS_MAX_AGENTS];
-    int elapsed[STATUS_MAX_AGENTS];
     const time_t now = time(NULL);
-    for (int i = 0; i < n; i++) {
-        tasks[i] = g_status.agents[i].task;
-        elapsed[i] = (int)(now - g_status.agents[i].start_time);
-    }
-    ui_status_agents(n, tasks, elapsed);
 
+    pthread_mutex_lock(&g_status.mutex);
+    /* Callers poll this; only a change in the set or in the displayed
+     * seconds reaches the UI. */
+    const bool same = n == g_status.active_agent_count &&
+                      memcmp(next, g_status.agents, sizeof(next)) == 0 &&
+                      (n == 0 || now == g_status.agents_shown_at);
+    if (!same) {
+        memcpy(g_status.agents, next, sizeof(next));
+        g_status.active_agent_count = n;
+        g_status.agents_shown_at = now;
+
+        const char *tasks[STATUS_MAX_AGENTS];
+        int elapsed[STATUS_MAX_AGENTS];
+        for (int i = 0; i < n; i++) {
+            tasks[i] = g_status.agents[i].task;
+            elapsed[i] = (int)(now - g_status.agents[i].start_time);
+        }
+        ui_status_agents(n, tasks, elapsed);
+    }
     pthread_mutex_unlock(&g_status.mutex);
 }
 

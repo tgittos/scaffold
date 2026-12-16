@@ -13,7 +13,6 @@
 #include "db/vector_db_service.h"
 #include "db/task_store.h"
 #include "db/document_store.h"
-#include "db/metadata_store.h"
 #include "db/goal_store.h"
 #include "db/action_store.h"
 #include "llm/embeddings_service.h"
@@ -42,9 +41,6 @@ typedef struct Services {
 
     /** Document store for vector-backed document storage */
     document_store_t* document_store;
-
-    /** Metadata store for chunk metadata */
-    metadata_store_t* metadata_store;
 
     /** Goal store for GOAP goal persistence */
     goal_store_t* goal_store;
@@ -82,7 +78,6 @@ vector_db_service_t* services_get_vector_db(Services* services);
 embeddings_service_t* services_get_embeddings(Services* services);
 task_store_t* services_get_task_store(Services* services);
 document_store_t* services_get_document_store(Services* services);
-metadata_store_t* services_get_metadata_store(Services* services);
 goal_store_t* services_get_goal_store(Services* services);
 action_store_t* services_get_action_store(Services* services);
 

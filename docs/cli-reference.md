@@ -26,6 +26,7 @@ If `MESSAGE` is provided, scaffold processes it in one-shot mode. If the turn cr
 | Flag | Description |
 |------|-------------|
 | `--model <name>` | Override the default model for this session |
+| `--mode <name>` | Start the session in a mode: `default`, `plan`, `explore`, `debug` or `review` (see `/mode`) |
 | `--system-prompt-file <path>` | Load a custom system prompt from file |
 
 ### Authentication

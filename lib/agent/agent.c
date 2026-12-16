@@ -2,6 +2,7 @@
 #define LOG_MODULE_STR "agent"
 #include "../util/log.h"
 #include "agent.h"
+#include "../util/interrupt.h"
 #include "repl.h"
 #include "oneshot_wait.h"
 #include "../workflow/workflow.h"
@@ -114,6 +115,7 @@ int agent_init(Agent* agent, const AgentConfig* config) {
      * so tool registration knows to skip subagent tools */
     if (agent->config.mode == AGENT_MODE_BACKGROUND) {
         setenv("AGENT_IS_SUBAGENT", "1", 1);
+        conversation_tracker_set_persistent(0);
     }
 
     /* conversation_tracker needs services before session_init because
@@ -133,6 +135,8 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     if (session_init(&agent->session) != 0) {
         return -1;
     }
+    agent->session.current_mode = agent->config.prompt_mode;
+    status_line_set_mode(agent->config.prompt_mode);
 
     agent->session.model_override = agent->config.model_override;
     agent->session.context_window_override = agent->config.context_window_override;
@@ -194,6 +198,32 @@ int agent_load_config(Agent* agent) {
     return 0;
 }
 
+int agent_oneshot_turn(AgentSession* session, const char* message, bool json_mode) {
+    session->polling_config.auto_poll_enabled = 0;
+    /* The terminal is never read: no prompt, no cursor, no choices. It stays
+     * cooked, so Ctrl+C arrives as SIGINT; this replaces the embedded
+     * Python's SIGINT handler, which only Python code would act on. */
+    ui_set_interactive(0);
+    if (interrupt_init() != 0) {
+        ui_notice(UI_WARN, "Failed to initialize interrupt handling");
+    }
+    ui_init(UI_SINK_AUTO, json_mode, 0);
+    if (ui_sink() == UI_SINK_TTY) ui_start_thread();
+    status_line_init();
+    status_line_set_model(session->session_data.config.model, session->session_data.config.context_window);
+    ui_turn_start(UI_TURN_USER, NULL);
+    const int ss_result = session_process_message(session, message);
+    /* A turn stopped mid-request can fail with any code, not only -2. */
+    const bool cancelled = ss_result == -2 || (ss_result != 0 && interrupt_requested());
+    ui_turn_end(ss_result == 0, cancelled, ss_result == SESSION_CONTEXT_FULL, NULL);
+    status_line_cleanup();
+    /* The terminal goes back to plain writes before goal progress and the
+     * change report. */
+    ui_stop_thread();
+    ui_shutdown();
+    return cancelled ? 130 : ss_result;
+}
+
 int agent_run(Agent* agent) {
     if (agent == NULL || !agent->initialized || !agent->config_loaded) {
         return -1;
@@ -204,31 +234,17 @@ int agent_run(Agent* agent) {
             if (agent->config.initial_message == NULL) {
                 return -1;
             }
-            agent->session.polling_config.auto_poll_enabled = 0;
-            ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
-            if (ui_sink() == UI_SINK_TTY) ui_start_thread();
-            status_line_init();
-            status_line_set_model(agent->session.session_data.config.model,
-                                  agent->session.session_data.config.context_window);
-            time_t turn_started_at = time(NULL);
-            ui_turn_start(UI_TURN_USER, NULL);
-            int ss_result = session_process_message(&agent->session,
-                                                    agent->config.initial_message);
-            ui_turn_end(ss_result == 0, ss_result == -2, ss_result == SESSION_CONTEXT_FULL, NULL);
-            status_line_cleanup();
-            /* The terminal goes back to plain writes before goal progress and
-             * the change report. */
-            ui_stop_thread();
-            ui_shutdown();
-
+            const time_t turn_started_at = time(NULL);
+            const int turn_result = agent_oneshot_turn(&agent->session, agent->config.initial_message,
+                                                       agent->config.json_mode);
             /* A no-phase goal created by this turn keeps running under a
              * supervisor after the turn's LLM call returns; wait for it so
              * `scaffold "build a todo app"` actually finishes instead of
              * handing control back while the goal is still in flight. Only
              * done after a successful turn — a turn-level error (e.g.
              * context full) is reported as-is. */
-            if (ss_result != 0) {
-                return ss_result;
+            if (turn_result != 0) {
+                return turn_result;
             }
             return oneshot_wait_for_goals(&agent->session, goal_project_key(),
                                           turn_started_at, 500);

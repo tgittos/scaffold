@@ -5,6 +5,7 @@
 #include "services/services.h"
 #include "util/app_home.h"
 #include "util/config.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -33,6 +34,12 @@ void tearDown(void) {
     message_store_destroy(g_store);
     config_cleanup();
     app_home_cleanup();
+}
+
+static void start(const char* command, const char* working_dir, char id[BACKGROUND_TASK_ID_MAX]) {
+    char path[PATH_MAX];
+    const char* error = NULL;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, background_task_start(command, working_dir, id, path, &error), error);
 }
 
 /* Caller frees the returned result text. */
@@ -64,13 +71,12 @@ static char* take_message(void) {
 }
 
 void test_completion_message_reports_exit_code_and_tail(void) {
-    int ok = 0;
-    char* res = call(execute_shell_background_tool_call,
-                     "{\"command\": \"printf 'one\\\\ntwo\\\\n'; exit 3\"}", &ok);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1, ok, res);
-    TEST_ASSERT_NOT_NULL(strstr(res, "\"task_id\":\"task-"));
-    TEST_ASSERT_NOT_NULL(strstr(res, ".log\""));
-    free(res);
+    char id[BACKGROUND_TASK_ID_MAX];
+    char path[PATH_MAX];
+    const char* error = NULL;
+    TEST_ASSERT_EQUAL_INT(0, background_task_start("printf 'one\\ntwo\\n'; exit 3", NULL, id, path, &error));
+    TEST_ASSERT_EQUAL_INT(0, strncmp(id, "task-", 5));
+    TEST_ASSERT_NOT_NULL(strstr(path, ".log"));
     TEST_ASSERT_EQUAL_INT(1, poll_until_finished());
     TEST_ASSERT_EQUAL_INT(0, background_tasks_poll());
     char* msg = take_message();
@@ -82,10 +88,8 @@ void test_completion_message_reports_exit_code_and_tail(void) {
 }
 
 void test_runs_in_working_dir(void) {
-    int ok = 0;
-    char* res = call(execute_shell_background_tool_call, "{\"command\": \"pwd\", \"working_dir\": \"/\"}", &ok);
-    TEST_ASSERT_EQUAL_INT(1, ok);
-    free(res);
+    char id[BACKGROUND_TASK_ID_MAX];
+    start("pwd", "/", id);
     TEST_ASSERT_EQUAL_INT(1, poll_until_finished());
     char* msg = take_message();
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(msg, "\"tail\":\"/\""), msg);
@@ -94,9 +98,8 @@ void test_runs_in_working_dir(void) {
 }
 
 void test_missing_working_dir_exits_127(void) {
-    char* res = call(execute_shell_background_tool_call,
-                     "{\"command\": \"true\", \"working_dir\": \"/no/such/dir\"}", NULL);
-    free(res);
+    char id[BACKGROUND_TASK_ID_MAX];
+    start("true", "/no/such/dir", id);
     TEST_ASSERT_EQUAL_INT(1, poll_until_finished());
     char* msg = take_message();
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(msg, "\"exit_code\":127"), msg);
@@ -104,8 +107,8 @@ void test_missing_working_dir_exits_127(void) {
 }
 
 void test_non_utf8_output_is_sanitized(void) {
-    char* res = call(execute_shell_background_tool_call, "{\"command\": \"printf 'a\\\\370b'\"}", NULL);
-    free(res);
+    char id[BACKGROUND_TASK_ID_MAX];
+    start("printf 'a\\370b'", NULL, id);
     TEST_ASSERT_EQUAL_INT(1, poll_until_finished());
     char* msg = take_message();
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(msg, "\"tail\":\"a?b\""), msg);
@@ -113,12 +116,10 @@ void test_non_utf8_output_is_sanitized(void) {
 }
 
 void test_task_stop_kills_without_notifying(void) {
-    char* res = call(execute_shell_background_tool_call, "{\"command\": \"echo started; sleep 30\"}", NULL);
-    char* id = strstr(res, "task-");
-    TEST_ASSERT_NOT_NULL(id);
+    char id[BACKGROUND_TASK_ID_MAX];
+    start("echo started; sleep 30", NULL, id);
     char args[64];
-    snprintf(args, sizeof(args), "{\"task_id\": \"%.*s\"}", (int)strcspn(id, "\""), id);
-    free(res);
+    snprintf(args, sizeof(args), "{\"task_id\": \"%s\"}", id);
     usleep(200000);
 
     int ok = 0;
@@ -142,15 +143,21 @@ void test_task_stop_unknown_id_fails(void) {
 }
 
 void test_missing_command_fails(void) {
-    int ok = 1;
-    char* res = call(execute_shell_background_tool_call, "{}", &ok);
-    TEST_ASSERT_EQUAL_INT(0, ok);
-    free(res);
+    char id[BACKGROUND_TASK_ID_MAX];
+    char path[PATH_MAX];
+    const char* error = NULL;
+    TEST_ASSERT_EQUAL_INT(-1, background_task_start("", NULL, id, path, &error));
+    TEST_ASSERT_NOT_NULL(error);
+}
+
+void test_registers_task_stop_only(void) {
+    TEST_ASSERT_EQUAL_size_t(1, g_registry.functions.count);
+    TEST_ASSERT_EQUAL_STRING("task_stop", g_registry.functions.data[0].name);
 }
 
 void test_cleanup_kills_running_tasks(void) {
-    char* res = call(execute_shell_background_tool_call, "{\"command\": \"sleep 30\"}", NULL);
-    free(res);
+    char id[BACKGROUND_TASK_ID_MAX];
+    start("sleep 30", NULL, id);
     background_tasks_cleanup();
     TEST_ASSERT_EQUAL_INT(0, background_tasks_poll());
     int ok = 1;
@@ -168,6 +175,7 @@ int main(void) {
     RUN_TEST(test_task_stop_kills_without_notifying);
     RUN_TEST(test_task_stop_unknown_id_fails);
     RUN_TEST(test_missing_command_fails);
+    RUN_TEST(test_registers_task_stop_only);
     RUN_TEST(test_cleanup_kills_running_tasks);
     return UNITY_END();
 }

@@ -14,8 +14,6 @@ Services* services_create_default(void) {
     services->embeddings = embeddings_service_create();
     services->task_store = task_store_create(NULL);
 
-    services->metadata_store = metadata_store_create(NULL);
-
     sqlite_dal_config_t scaffold_cfg = SQLITE_DAL_CONFIG_DEFAULT;
     scaffold_cfg.default_name = "scaffold.db";
     sqlite_dal_t *scaffold_dal = sqlite_dal_create(&scaffold_cfg);
@@ -46,7 +44,6 @@ Services* services_create_empty(void) {
     services->embeddings = NULL;
     services->task_store = NULL;
     services->document_store = NULL;
-    services->metadata_store = NULL;
     services->goal_store = NULL;
     services->action_store = NULL;
 
@@ -72,9 +69,6 @@ void services_destroy(Services* services) {
     }
     if (services->document_store != NULL) {
         document_store_destroy(services->document_store);
-    }
-    if (services->metadata_store != NULL) {
-        metadata_store_destroy(services->metadata_store);
     }
     if (services->goal_store != NULL) {
         goal_store_destroy(services->goal_store);
@@ -104,10 +98,6 @@ task_store_t* services_get_task_store(Services* services) {
 
 document_store_t* services_get_document_store(Services* services) {
     return (services != NULL) ? services->document_store : NULL;
-}
-
-metadata_store_t* services_get_metadata_store(Services* services) {
-    return (services != NULL) ? services->metadata_store : NULL;
 }
 
 goal_store_t* services_get_goal_store(Services* services) {

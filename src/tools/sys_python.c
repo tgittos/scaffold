@@ -3,6 +3,7 @@
 #include "util/app_home.h"
 #include "util/config.h"
 #include "util/interrupt.h"
+#include "tools/background_task.h"
 #include "ui/spinner.h"
 #include <Python.h>
 #include <stdlib.h>
@@ -111,6 +112,32 @@ static PyObject *py_cancelled(PyObject *self, PyObject *args) {
     return PyLong_FromLong(interrupt_pending());
 }
 
+/**
+ * _ralph_sys.background_start(command, working_dir)
+ *
+ * Starts command as a background task (background_task_start()) and returns
+ * {"task_id": ..., "output_path": ...}; raises RuntimeError with the reason
+ * when it can't start, including outside the interactive REPL.
+ */
+static PyObject *py_background_start(PyObject *self, PyObject *args) {
+    (void)self;
+
+    const char *command = NULL;
+    const char *working_dir = NULL;
+    if (!PyArg_ParseTuple(args, "sz", &command, &working_dir)) {
+        return NULL;
+    }
+
+    char id[BACKGROUND_TASK_ID_MAX];
+    char path[PATH_MAX];
+    const char *error = NULL;
+    if (background_task_start(command, working_dir, id, path, &error) != 0) {
+        PyErr_SetString(PyExc_RuntimeError, error);
+        return NULL;
+    }
+    return Py_BuildValue("{s:s,s:s}", "task_id", id, "output_path", path);
+}
+
 static PyMethodDef SysMethods[] = {
     {"get_executable_path", py_get_executable_path, METH_NOARGS,
      "Get the path to the current executable."},
@@ -122,6 +149,8 @@ static PyMethodDef SysMethods[] = {
      "Report a progress line to the live spinner detail."},
     {"cancelled", py_cancelled, METH_NOARGS,
      "Return 1 if a user cancellation is currently latched."},
+    {"background_start", py_background_start, METH_VARARGS,
+     "Start a command as a background task; returns task_id and output_path."},
     {NULL, NULL, 0, NULL}
 };
 

@@ -9,7 +9,7 @@ When scaffold remembers something, it:
 1. Stores the content and metadata in `~/.local/scaffold/scaffold.db`, where an FTS5 index makes it keyword-searchable
 2. When embeddings are configured, generates a vector embedding of the content (via OpenAI's embedding API or a local embedding service) and adds it to an HNSWLIB vector index
 
-When scaffold needs to recall information, it runs a hybrid search: a keyword search ranked by BM25 and, when embeddings are configured, a semantic search over the embeddings. The two rankings are merged with reciprocal rank fusion, so a memory that matches both ways ranks first. Exact tokens such as identifiers and error codes (`vector_db_get_vector`, `EAGAIN`) match through the keyword search. Without embeddings, memory still works: `remember` stores the text without a vector and recall uses the keyword search alone.
+When scaffold needs to recall information, it runs a hybrid search: a keyword search ranked by BM25 and, when embeddings are configured, a semantic search over the embeddings. The two rankings are merged with reciprocal rank fusion, so a memory that matches both ways ranks first. Exact tokens such as identifiers and error codes (`vector_db_get_vector`, `EAGAIN`) match through the keyword search. Without embeddings, memory still works: `remember` stores the text without a vector and recall uses the keyword search alone. The semantic leg drops hits whose cosine distance (1 - cosine similarity) exceeds 0.5, so an unrelated query's semantic leg returns nothing rather than the nearest neighbour. In hybrid mode the keyword leg is unaffected: an exact token match is always kept.
 
 ## Scopes
 
@@ -104,7 +104,7 @@ Use the `/memory` slash command for direct memory management:
 
 ## Sessions
 
-Each conversation message is stored with the id of the session that wrote it. The `vector_db` tool can list an index's sessions with `list_sessions` (newest first, 20 by default), each with its date range, message count, size in bytes, how many messages have a vector, whether it is the current session, and the first 200 characters of its first user message. `delete_index` removes an index's messages and its files; it refuses this project's conversation index. `delete_session` deletes one session's messages from this project's conversations; deleting the current session needs `confirm: true`. `prune_sessions` with `older_than_days` lists the sessions last active before that, skipping the current session and `legacy` (unless `include_legacy`), and deletes them only with `confirm: true`. Messages stored before session ids existed are grouped as one `legacy` session. `search_by_time` and `search_text` take a `session_id`, so a whole session can be read back; `legacy` selects the messages without one.
+Each conversation message is stored with the id of the session that wrote it. The `vector_db` tool can list an index's sessions with `list_sessions` (newest first, 20 by default), each with its date range, message count, size in bytes, how many messages have a vector, whether it is the current session, and the first 200 characters of its first user message. `delete_index` removes an index's messages and its files; it refuses this project's conversation index. `delete_session` deletes one session's messages from this project's conversations; deleting the current session needs `confirm: true`. `prune_sessions` with `older_than_days` lists the sessions last active before that, skipping the current session and `legacy` (unless `include_legacy`), and deletes them only with `confirm: true`. Messages stored before session ids existed are grouped as one `legacy` session. `search_by_time` (newest first, all time by default) and `search_text` take a `session_id`, so a whole session can be read back; these operations and `get_documents` default to this project's conversation index; `legacy` selects the messages without one.
 
 ## Context enhancement
 
@@ -123,7 +123,6 @@ This means scaffold remembers things across sessions without you needing to repe
 | Vector indices | `~/.local/scaffold/*.index` | HNSWLIB binary |
 | Index metadata | `~/.local/scaffold/*.meta` | JSON |
 | Documents | `~/.local/scaffold/scaffold.db` (`documents`, `document_indexes`, `documents_fts`) | SQLite + FTS5 |
-| Chunk metadata | `~/.local/scaffold/metadata/{index}/chunk_{id}.json` | JSON |
 
 Documents written by earlier versions as `documents/{index}/doc_{id}.json` files are imported into `scaffold.db` on startup, keeping their ids and timestamps. The JSON files are deleted once their index has imported completely; if any file cannot be read, that index's files are all kept and the import is retried on the next start.
 
