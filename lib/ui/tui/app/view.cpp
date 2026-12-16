@@ -114,6 +114,13 @@ std::string tokens(int n) {
     return buf;
 }
 
+std::string elapsed(int secs) {
+    if (secs < 60) return std::to_string(secs) + "s";
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%dm%02ds", secs / 60, secs % 60);
+    return buf;
+}
+
 struct ToolRowProps {
     ToolActivity tool;
     bool operator==(const ToolRowProps&) const = default;
@@ -184,7 +191,7 @@ std::string footer_left(const Status& s, bool busy) {
         std::string line = "  " + std::to_string(n) + (n > 1 ? " agents: " : " agent: ");
         for (size_t i = 0; i < n && i < 3; i++) {
             if (i > 0) line += ", ";
-            line += truncate(s.agents[i].first, 20, Truncate::End, "...") + " (" + std::to_string(s.agents[i].second) + "s)";
+            line += truncate(s.agents[i].first, 20, Truncate::End, "...") + " (" + elapsed(s.agents[i].second) + ")";
         }
         if (n > 3) line += ", +" + std::to_string(n - 3) + " more";
         if (session > 0) line += "       " + tokens(session) + " tokens";
