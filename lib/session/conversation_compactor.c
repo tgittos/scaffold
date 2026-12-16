@@ -40,29 +40,29 @@ int should_background_compact(const ConversationHistory* conversation,
     return 0;
 }
 
+/* Length of the oldest prefix that trim_conversation_for_tokens() will cut
+ * into to reach target_tokens, counted the way it counts. */
 static int estimate_messages_to_trim(const ConversationHistory* conversation,
                                      const TokenConfig* token_config,
-                                     int current_tokens,
                                      int target_tokens,
                                      const char* system_prompt) {
     if (conversation == NULL || token_config == NULL) return 0;
-    if (current_tokens <= target_tokens) return 0;
 
-    int tokens_to_remove = current_tokens - target_tokens;
-    int system_tokens = system_prompt ? estimate_token_count(system_prompt, token_config) : 0;
-    int running_tokens = system_tokens;
-    int messages_to_trim = 0;
-
-    for (size_t i = 0; i < conversation->count && running_tokens < tokens_to_remove; i++) {
-        if (conversation->data[i].role != NULL &&
-            strcmp(conversation->data[i].role, "tool") != 0) {
-            running_tokens += estimate_token_count(conversation->data[i].content, token_config);
-            running_tokens += 10;
-            messages_to_trim++;
-        }
+    int total = system_prompt ? estimate_token_count(system_prompt, token_config) : 0;
+    for (size_t i = 0; i < conversation->count; i++) {
+        total += estimate_token_count(conversation->data[i].content, token_config) + 10;
     }
 
-    return messages_to_trim;
+    int removed = 0;
+    size_t i = 0;
+    while (i < conversation->count && removed < total - target_tokens) {
+        if (conversation->data[i].role != NULL &&
+            strcmp(conversation->data[i].role, "tool") != 0) {
+            removed += estimate_token_count(conversation->data[i].content, token_config) + 10;
+        }
+        i++;
+    }
+    return (int)i;
 }
 
 static int summarize_oldest(SessionData* session, int count) {
@@ -125,7 +125,6 @@ int background_compact_conversation(SessionData* session,
     int messages_to_trim = estimate_messages_to_trim(
         &session->conversation,
         &token_config,
-        current_tokens,
         target_tokens,
         session->config.system_prompt
     );
@@ -186,10 +185,11 @@ int compact_conversation(SessionData* session,
     LOG_INFO("Context window approaching limit (%d/%d tokens)", current_tokens, target_token_count);
     LOG_INFO("Trimming conversation to maintain performance (full history preserved in vector DB)");
 
+    int messages_to_trim = estimate_messages_to_trim(&session->conversation, &token_config,
+                                                     target_token_count,
+                                                     session->config.system_prompt);
     rolling_summary_track_files(&session->rolling_summary, session->conversation.data,
-                                estimate_messages_to_trim(&session->conversation, &token_config,
-                                                          current_tokens, target_token_count,
-                                                          session->config.system_prompt));
+                                messages_to_trim);
 
     int messages_trimmed = trim_conversation_for_tokens(&session->conversation, &token_config, target_token_count, session->config.system_prompt);
 
