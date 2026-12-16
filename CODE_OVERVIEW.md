@@ -38,7 +38,7 @@ Application-specific code that uses the library layer. This is a thin wrapper ar
 Generic, CLI-independent components that can be reused. The ralph CLI is a thin wrapper around this library.
 
 #### `lib/agent/` - Agent Abstraction and Session Management
-- **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration.
+- **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration; `agent_oneshot_turn()` runs the one-shot turn with Ctrl+C cancelling it (returns 130).
 - **`session.c/h`** - Thin coordinator delegating to extracted modules below, `SESSION_CONTEXT_FULL` (-3) return code for context pressure propagation
 - **`session_configurator.c/h`** - Configuration loading: API settings, type detection (including Codex URL), OAuth credential injection for Codex with credential provider registration for session-level token refresh, system prompt, context window
 - **`message_dispatcher.c/h`** - Dispatch path selection (streaming vs buffered) based on provider capabilities

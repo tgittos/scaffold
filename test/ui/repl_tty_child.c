@@ -1,5 +1,6 @@
 /* The child side of test_repl_tty: a configured session running the REPL on
  * whatever terminal stdin/stdout are. */
+#include "agent/agent.h"
 #include "agent/repl.h"
 #include "agent/session.h"
 #include "tools/background_task.h"
@@ -67,6 +68,8 @@ static const ToolDef FAKE_SHELL = {
     .execute = fake_shell,
 };
 
+static void swallow_sigint(int sig) { (void)sig; }
+
 /* One-shot runs never read the terminal, so it must stay cooked. */
 static int cooked(void) {
     struct termios t;
@@ -75,22 +78,13 @@ static int cooked(void) {
 
 int repl_tty_child_main(void) {
     if (getenv("REPL_TTY_ONESHOT")) {
-        /* The one-shot path: a non-interactive terminal sink pumped by a
-         * thread, a turn, then a shutdown. */
         AgentSession session = {0};
         setup_session(&session);
-        session.polling_config.auto_poll_enabled = 0;
-        ui_set_interactive(0);
-        ui_init(UI_SINK_AUTO, 0, 0);
-        if (ui_sink() == UI_SINK_TTY) ui_start_thread();
-        status_line_init();
-        status_line_set_model(session.session_data.config.model, session.session_data.config.context_window);
-        ui_turn_start(UI_TURN_USER, NULL);
-        const int ss_result = session_process_message(&session, "Hello there");
-        ui_turn_end(ss_result == 0, ss_result == -2, ss_result == SESSION_CONTEXT_FULL, NULL);
-        status_line_cleanup();
-        ui_stop_thread();
-        ui_shutdown();
+        /* The embedded Python's handler takes SIGINT and only sets a flag
+         * that nothing outside Python reads. */
+        signal(SIGINT, swallow_sigint);
+        const int rc = agent_oneshot_turn(&session, "Hello there", false);
+        if (rc != 0) return rc;
         return cooked() ? 0 : 3;
     }
     if (getenv("REPL_TTY_IGNORE_HUP")) signal(SIGHUP, SIG_IGN);

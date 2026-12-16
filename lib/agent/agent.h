@@ -189,6 +189,14 @@ int agent_load_config(Agent* agent);
 int agent_run(Agent* agent);
 
 /**
+ * Runs one non-interactive turn on the terminal: the one-shot UI, with
+ * Ctrl+C (SIGINT) cancelling the turn.
+ *
+ * @return 0 on success, 130 when cancelled, otherwise the turn's error
+ */
+int agent_oneshot_turn(AgentSession* session, const char* message, bool json_mode);
+
+/**
  * Cleanup an agent and free all resources.
  *
  * @param agent Agent to cleanup
