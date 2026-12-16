@@ -6,6 +6,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include "util/app_home.h"
+#include "session/rolling_summary.h"
+#include "mock_api_server.h"
+#include "llm/llm_client.h"
 
 void setUp(void) {
     app_home_init(NULL);
@@ -98,6 +101,108 @@ void test_cleanup_compaction_result(void) {
     TEST_ASSERT_EQUAL_INT(0, result.tokens_saved);
 }
 
+#define SUMMARY_PORT 18894
+#define SUMMARY_URL "http://127.0.0.1:18894/v1/chat/completions"
+
+static SessionData make_session_data(int message_count) {
+    SessionData data;
+    memset(&data, 0, sizeof(data));
+    data.config.context_window = 100000;
+    init_conversation_history(&data.conversation);
+    rolling_summary_init(&data.rolling_summary);
+    for (int i = 0; i < message_count; i++) {
+        char text[32];
+        snprintf(text, sizeof(text), "message %d", i);
+        append_conversation_message(&data.conversation, i % 2 ? "assistant" : "user", text);
+    }
+    return data;
+}
+
+static void free_session_data(SessionData *data) {
+    cleanup_conversation_history(&data->conversation);
+    rolling_summary_cleanup(&data->rolling_summary);
+}
+
+void test_compact_to_recent_summarizes_and_keeps_recent(void) {
+    MockAPIServer server;
+    memset(&server, 0, sizeof(server));
+    MockAPIResponse response = {
+        .endpoint = "/v1/chat/completions",
+        .method = "POST",
+        .response_code = 200,
+        .response_body = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"SUMMARY\"}}]}",
+    };
+    server.port = SUMMARY_PORT;
+    server.responses = &response;
+    server.response_count = 1;
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
+    TEST_ASSERT_EQUAL_INT(0, llm_client_init());
+
+    SessionData data = make_session_data(15);
+    data.config.api_url = (char *)SUMMARY_URL;
+    data.config.api_key = (char *)"key";
+    data.config.model = (char *)"test-model";
+    CompactionConfig config;
+    compaction_config_init(&config);
+    CompactionResult result;
+
+    int rc = compact_conversation_to_recent(&data, &config, &result);
+    mock_api_server_stop(&server);
+    llm_client_cleanup();
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, rc);
+    TEST_ASSERT_EQUAL_INT(5, result.messages_trimmed);
+    TEST_ASSERT_EQUAL_INT(1, result.summarized);
+    TEST_ASSERT_EQUAL_size_t(10, data.conversation.count);
+    TEST_ASSERT_EQUAL_STRING("message 5", data.conversation.data[0].content);
+    TEST_ASSERT_EQUAL_STRING("SUMMARY", data.rolling_summary.summary_text);
+    TEST_ASSERT_EQUAL_INT(5, data.rolling_summary.messages_summarized);
+    free_session_data(&data);
+}
+
+void test_compact_to_recent_trims_when_summary_fails(void) {
+    SessionData data = make_session_data(15);
+    CompactionConfig config;
+    compaction_config_init(&config);
+    CompactionResult result;
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, compact_conversation_to_recent(&data, &config, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.summarized);
+    TEST_ASSERT_EQUAL_size_t(10, data.conversation.count);
+    TEST_ASSERT_NULL(data.rolling_summary.summary_text);
+    free_session_data(&data);
+}
+
+void test_compact_to_recent_nothing_older_than_recent(void) {
+    SessionData data = make_session_data(10);
+    CompactionConfig config;
+    compaction_config_init(&config);
+    CompactionResult result;
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_NO_WORK, compact_conversation_to_recent(&data, &config, &result));
+    TEST_ASSERT_EQUAL_size_t(10, data.conversation.count);
+    free_session_data(&data);
+}
+
+void test_compact_to_recent_keeps_tool_call_with_its_results(void) {
+    SessionData data = make_session_data(4);
+    data.conversation.data[3].has_tool_calls = 1;
+    append_tool_message(&data.conversation, "result", "call_1", "read_file");
+    for (int i = 0; i < 9; i++) {
+        append_conversation_message(&data.conversation, i % 2 ? "user" : "assistant", "later");
+    }
+    CompactionConfig config;
+    compaction_config_init(&config);
+    CompactionResult result;
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, compact_conversation_to_recent(&data, &config, &result));
+    TEST_ASSERT_EQUAL_INT(3, result.messages_trimmed);
+    TEST_ASSERT_EQUAL_STRING("assistant", data.conversation.data[0].role);
+    TEST_ASSERT_EQUAL_STRING("tool", data.conversation.data[1].role);
+    free_session_data(&data);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_compaction_config_init);
@@ -105,5 +210,9 @@ int main(void) {
     RUN_TEST(test_should_background_compact_tokens_within_limit);
     RUN_TEST(test_should_background_compact_needs_compaction);
     RUN_TEST(test_cleanup_compaction_result);
+    RUN_TEST(test_compact_to_recent_summarizes_and_keeps_recent);
+    RUN_TEST(test_compact_to_recent_trims_when_summary_fails);
+    RUN_TEST(test_compact_to_recent_nothing_older_than_recent);
+    RUN_TEST(test_compact_to_recent_keeps_tool_call_with_its_results);
     return UNITY_END();
 }
