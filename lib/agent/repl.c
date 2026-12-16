@@ -431,8 +431,8 @@ int repl_run_session(AgentSession* session, bool json_mode) {
 
         const int task_changes = background_tasks_poll();
         int subagent_changes = subagent_poll_all(mgr);
+        repl_update_agent_status(mgr);
         if (subagent_changes > 0 || task_changes > 0) {
-            repl_update_agent_status(mgr);
             process_pending_notifications(session);
         }
 
