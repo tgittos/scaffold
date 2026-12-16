@@ -30,6 +30,9 @@ void interrupt_cleanup(void);
  */
 int interrupt_pending(void);
 
+/* 1 once SIGINT arrived, even after interrupt_acknowledge(); 0 after interrupt_clear(). */
+int interrupt_requested(void);
+
 /**
  * Reset the interrupt flag for the next iteration.
  * Call at the start of each main loop iteration.

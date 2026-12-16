@@ -49,6 +49,10 @@ int interrupt_pending(void) {
     return g_interrupt_flag != 0 && g_acknowledging == 0;
 }
 
+int interrupt_requested(void) {
+    return g_interrupt_flag != 0;
+}
+
 void interrupt_clear(void) {
     g_interrupt_flag = 0;
     g_acknowledging = 0;
