@@ -67,6 +67,7 @@ void setUp(void) {
 }
 
 void tearDown(void) {
+    conversation_tracker_set_persistent(1);
     conversation_tracker_set_services(NULL);
     document_store_set_services(NULL);
     if (g_test_services) {
@@ -266,6 +267,32 @@ void test_conversation_writes_carry_session_id(void) {
     document_store_free_results(results);
 }
 
+/* A subagent's context is its task: it must not replay the project's
+ * conversation, nor add its own messages to it. */
+void test_unpersisted_conversation_neither_loads_nor_stores(void) {
+    ConversationHistory history;
+    init_conversation_history(&history);
+    append_conversation_message(&history, "user", "host request");
+    append_conversation_message(&history, "assistant", "host answer");
+    cleanup_conversation_history(&history);
+
+    conversation_tracker_set_persistent(0);
+    ConversationHistory loaded;
+    TEST_ASSERT_EQUAL(0, load_conversation_history(&loaded));
+    TEST_ASSERT_EQUAL(0, loaded.count);
+    TEST_ASSERT_EQUAL(0, append_conversation_message(&loaded, "user", "subagent task"));
+    TEST_ASSERT_EQUAL(0, append_conversation_message(&loaded, "assistant", "subagent answer"));
+    TEST_ASSERT_EQUAL(2, loaded.count);
+    cleanup_conversation_history(&loaded);
+    conversation_tracker_set_persistent(1);
+
+    document_search_results_t* results = document_store_search_by_time(
+        g_test_services->document_store, conversation_tracker_index_name(), 0, time(NULL), 0, NULL);
+    TEST_ASSERT_NOT_NULL(results);
+    TEST_ASSERT_EQUAL_UINT(2, results->results.count);
+    document_store_free_results(results);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -277,6 +304,7 @@ int main(void) {
     RUN_TEST(test_search_conversation_history);
     RUN_TEST(test_sliding_window_retrieval);
     RUN_TEST(test_conversation_writes_carry_session_id);
+    RUN_TEST(test_unpersisted_conversation_neither_loads_nor_stores);
 
     return UNITY_END();
 }

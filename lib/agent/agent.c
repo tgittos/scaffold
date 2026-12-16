@@ -114,6 +114,7 @@ int agent_init(Agent* agent, const AgentConfig* config) {
      * so tool registration knows to skip subagent tools */
     if (agent->config.mode == AGENT_MODE_BACKGROUND) {
         setenv("AGENT_IS_SUBAGENT", "1", 1);
+        conversation_tracker_set_persistent(0);
     }
 
     /* conversation_tracker needs services before session_init because

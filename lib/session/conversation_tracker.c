@@ -17,6 +17,7 @@
 static Services* g_services = NULL;
 static char g_conversation_index[PROJECT_SCOPE_NAME_MAX] = CONVERSATION_INDEX_UNSCOPED;
 static char* g_session_id = NULL;
+static int g_persistent = 1;
 static ConversationTurnRefs g_turn_refs = {-1, -1};
 
 void conversation_tracker_set_services(Services* services) {
@@ -36,6 +37,10 @@ const char* conversation_tracker_index_name(void) {
 void conversation_tracker_set_session_id(const char* session_id) {
     free(g_session_id);
     g_session_id = session_id != NULL ? strdup(session_id) : NULL;
+}
+
+void conversation_tracker_set_persistent(int persistent) {
+    g_persistent = persistent;
 }
 
 const char* conversation_tracker_session_id(void) {
@@ -366,7 +371,7 @@ static int add_message_to_history(ConversationHistory *history, const char *role
 
     // Store in vector database only for user and assistant messages
     // Tool messages are ephemeral context and not worth the embedding cost
-    if (strcmp(role, "tool") != 0) {
+    if (g_persistent && strcmp(role, "tool") != 0) {
         // For assistant messages, check if content contains tool_calls
         // and extract only the actual content for storage in long-term memory.
         // Tool calls are ephemeral implementation details that don't need to be remembered.
@@ -473,9 +478,9 @@ int load_conversation_history(ConversationHistory *history) {
     }
     
     init_conversation_history(history);
-    
+
     document_store_t* store = services_get_document_store(g_services);
-    if (store == NULL) {
+    if (store == NULL || !g_persistent) {
         return 0;
     }
 
