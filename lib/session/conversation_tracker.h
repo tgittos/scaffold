@@ -27,6 +27,10 @@ const char* conversation_tracker_index_name(void);
  * NULL clears it. */
 void conversation_tracker_set_session_id(const char* session_id);
 
+/* When off, load_conversation_history() returns an empty history and appended
+ * messages are kept in memory only. On by default. */
+void conversation_tracker_set_persistent(int persistent);
+
 /* NULL when no session id is set. */
 const char* conversation_tracker_session_id(void);
 

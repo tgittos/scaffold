@@ -61,7 +61,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 
 #### `lib/session/` - Session Data Management
 - **`session_manager.c/h`** - Session data structures (SessionData with config, conversation, model info)
-- **`conversation_tracker.c/h`** - Conversation history tracking with vector DB persistence, in a per-project index, each message tagged with the session id; loads only answered turns; `conversation_tracker_current_turn_refs()` returns the stored ids of the current turn's user and latest assistant message
+- **`conversation_tracker.c/h`** - Conversation history tracking with vector DB persistence, in a per-project index, each message tagged with the session id; loads only answered turns; `conversation_tracker_set_persistent(0)` turns off loading and storing (subagents); `conversation_tracker_current_turn_refs()` returns the stored ids of the current turn's user and latest assistant message
 - **`conversation_compactor.c/h`** - Intelligent conversation history compression
 - **`rolling_summary.c/h`** - Rolling conversation summary generation with compaction thresholds, `CONTEXT_FULL_THRESHOLD` (0.92) for context pressure detection; `rolling_summary_track_files()` accumulates the paths of trimmed `read_file`/`search_files` (read) and `write_file`/`apply_patch` (modified) calls, and `rolling_summary_render()` renders summary plus file lists for the prompt
 - **`token_manager.c/h`** - Token counting, allocation, and context window management

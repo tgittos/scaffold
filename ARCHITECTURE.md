@@ -783,6 +783,9 @@ graph TB
 - `max_subagents`: Maximum concurrent subagents (default: 5)
 - `subagent_timeout`: Timeout in seconds (default: 1800, max 3600). Read from config at session startup via `subagent_timeout_from_config()`; out-of-range values fall back to `SUBAGENT_TIMEOUT_DEFAULT`.
 
+### Subagent Conversation History
+A subagent's context is its task. `agent_init()` calls `conversation_tracker_set_persistent(0)` for `--subagent` runs, so `load_conversation_history()` returns an empty history and the subagent's messages stay in memory, out of the project's conversation index.
+
 ### Subagent Tool Commands
 - `subagent`: Spawn a new subagent with a task
 - `subagent_status`: Query subagent status with optional blocking wait
