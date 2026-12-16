@@ -14,6 +14,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,7 @@
 #define TAIL_BYTES 4096
 
 typedef struct {
-    char id[16];
+    char id[BACKGROUND_TASK_ID_MAX];
     pid_t pid;
     char* command;
     char path[PATH_MAX];
@@ -40,6 +41,7 @@ static BackgroundTask g_tasks[BACKGROUND_TASK_MAX];
 static size_t g_count = 0;
 static unsigned g_next_id = 1;
 static Services* g_services = NULL;
+static bool g_enabled = false;
 
 static void init_lock(void) { pthread_mutex_init(&g_lock, NULL); }
 
@@ -201,60 +203,54 @@ void background_tasks_cleanup(void) {
         kill_and_reap(g_tasks[g_count - 1].pid);
         forget_task(g_count - 1);
     }
+    g_enabled = false;
     unlock();
 }
 
-int execute_shell_background_tool_call(const ToolCall* tool_call, ToolResult* result) {
-    if (tool_call == NULL || result == NULL) return -1;
-    tool_result_builder_t* builder = tool_result_builder_create(tool_call->id);
-    if (builder == NULL) return -1;
+#define STR_(x) #x
+#define STR(x)  STR_(x)
 
-    char* command = extract_string_param(tool_call->arguments, "command");
-    char* working_dir = extract_string_param(tool_call->arguments, "working_dir");
+int background_task_start(const char* command, const char* working_dir, char id[BACKGROUND_TASK_ID_MAX],
+                          char path[PATH_MAX], const char** error) {
     char dir[PATH_MAX];
     if (command == NULL || command[0] == '\0') {
-        tool_result_builder_set_error(builder, "Missing required parameter: command");
-    } else if (tool_result_spill_dir(dir, sizeof(dir)) != 0) {
-        tool_result_builder_set_error(builder, "Cannot create the task output directory");
-    } else {
-        lock();
-        if (g_count >= BACKGROUND_TASK_MAX) {
-            unlock();
-            tool_result_builder_set_error(builder, "Too many background tasks running (max %d); stop one with task_stop",
-                                          BACKGROUND_TASK_MAX);
-        } else {
-            BackgroundTask* task = &g_tasks[g_count];
-            char id[sizeof(task->id)];
-            snprintf(id, sizeof(id), "task-%u", g_next_id++);
-            memcpy(task->id, id, sizeof(id));
-            int w = snprintf(task->path, sizeof(task->path), "%s/%s.log", dir, id);
-            char* argv[] = {"/bin/sh", "-c", (char*)SPAWN_SCRIPT, "sh",
-                            (working_dir && working_dir[0]) ? working_dir : ".", command, NULL};
-            task->pid = (w > 0 && (size_t)w < sizeof(task->path)) ? process_spawn_logged(argv, task->path) : -1;
-            if (task->pid < 0) {
-                memset(task, 0, sizeof(*task));
-                unlock();
-                tool_result_builder_set_error(builder, "Failed to start the command");
-            } else {
-                task->command = command;
-                command = NULL;
-                task->started = time(NULL);
-                g_count++;
-                cJSON* obj = cJSON_CreateObject();
-                cJSON_AddStringToObject(obj, "task_id", task->id);
-                cJSON_AddStringToObject(obj, "output_path", task->path);
-                cJSON_AddStringToObject(obj, "note",
-                    "Running in the background. A task_completion message arrives when it exits; do not poll.");
-                unlock();
-                free(working_dir);
-                send_json_result(builder, result, obj);
-                return 0;
-            }
-        }
+        *error = "Missing required parameter: command";
+        return -1;
     }
-    free(command);
-    free(working_dir);
-    finish_result(builder, result);
+    if (tool_result_spill_dir(dir, sizeof(dir)) != 0) {
+        *error = "Cannot create the task output directory";
+        return -1;
+    }
+    lock();
+    if (!g_enabled) {
+        unlock();
+        *error = "Background tasks are only available in the interactive REPL";
+        return -1;
+    }
+    if (g_count >= BACKGROUND_TASK_MAX) {
+        unlock();
+        *error = "Too many background tasks running (max " STR(BACKGROUND_TASK_MAX) "); stop one with task_stop";
+        return -1;
+    }
+    BackgroundTask* task = &g_tasks[g_count];
+    snprintf(id, BACKGROUND_TASK_ID_MAX, "task-%u", g_next_id++);
+    memcpy(task->id, id, BACKGROUND_TASK_ID_MAX);
+    int w = snprintf(task->path, sizeof(task->path), "%s/%s.log", dir, id);
+    char* argv[] = {"/bin/sh", "-c", (char*)SPAWN_SCRIPT, "sh", (working_dir && working_dir[0]) ? (char*)working_dir : ".",
+                    (char*)command, NULL};
+    task->pid = (w > 0 && (size_t)w < sizeof(task->path)) ? process_spawn_logged(argv, task->path) : -1;
+    task->command = task->pid < 0 ? NULL : strdup(command);
+    if (task->pid < 0 || task->command == NULL) {
+        if (task->pid >= 0) kill_and_reap(task->pid);
+        memset(task, 0, sizeof(*task));
+        unlock();
+        *error = "Failed to start the command";
+        return -1;
+    }
+    task->started = time(NULL);
+    memcpy(path, task->path, PATH_MAX);
+    g_count++;
+    unlock();
     return 0;
 }
 
@@ -289,31 +285,14 @@ int execute_task_stop_tool_call(const ToolCall* tool_call, ToolResult* result) {
     return 0;
 }
 
-static const ParamDef SHELL_BACKGROUND_PARAMS[] = {
-    {.name = "command", .type = "string", .description = "Shell command to run (sh -c)", .required = 1},
-    {.name = "working_dir", .type = "string", .description = "Directory to run it in (default: current directory)",
-     .required = 0},
-};
-
 static const ParamDef TASK_STOP_PARAMS[] = {
-    {.name = "task_id", .type = "string", .description = "ID returned by shell_background", .required = 1},
+    {.name = "task_id", .type = "string", .description = "task_id returned by shell with run_in_background", .required = 1},
 };
 
 static const ToolDef BACKGROUND_TOOL_DEFS[] = {
     {
-        .name = "shell_background",
-        .description = "Run a shell command in the background and return immediately with a task_id and the path of "
-                       "its output file. Use it for builds, test suites, servers and anything else slower than ~30 "
-                       "seconds. When the command exits, a task_completion message arrives with its exit code and "
-                       "last lines of output: keep working or end your turn, and never poll it with sleep. Read the "
-                       "output file with read_file for more.",
-        .params = SHELL_BACKGROUND_PARAMS,
-        .param_count = 2,
-        .execute = execute_shell_background_tool_call,
-    },
-    {
         .name = "task_stop",
-        .description = "Kill a background task started with shell_background and its child processes.",
+        .description = "Kill a background task started by shell with run_in_background, and its child processes.",
         .params = TASK_STOP_PARAMS,
         .param_count = 1,
         .execute = execute_task_stop_tool_call,
@@ -322,7 +301,10 @@ static const ToolDef BACKGROUND_TOOL_DEFS[] = {
 
 int register_background_task_tools(ToolRegistry* registry, Services* services) {
     if (registry == NULL) return -1;
+    lock();
     g_services = services;
+    g_enabled = true;
+    unlock();
     int n = (int)(sizeof(BACKGROUND_TOOL_DEFS) / sizeof(BACKGROUND_TOOL_DEFS[0]));
     return register_tools_from_defs(registry, BACKGROUND_TOOL_DEFS, n) == n ? 0 : -1;
 }
