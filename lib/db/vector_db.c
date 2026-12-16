@@ -733,6 +733,22 @@ size_t vector_db_get_index_capacity(const vector_db_t* db, const char* index_nam
     return capacity;
 }
 
+const char* vector_db_get_index_metric(const vector_db_t* db, const char* index_name) {
+    if (!db || !index_name) return NULL;
+
+    pthread_mutex_lock((pthread_mutex_t*)&db->mutex);
+    index_entry_t* entry = find_index(db, index_name);
+    if (!entry) {
+        pthread_mutex_unlock((pthread_mutex_t*)&db->mutex);
+        return NULL;
+    }
+
+    const char* metric = entry->config.metric;
+    pthread_mutex_unlock((pthread_mutex_t*)&db->mutex);
+
+    return metric;
+}
+
 static void* flush_thread_func(void* arg) {
     vector_db_t* db = (vector_db_t*)arg;
     

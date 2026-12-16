@@ -599,6 +599,11 @@ document_search_results_t* document_store_search(document_store_t* store,
     search_results_t* vector_results = vector_db_search(store->vector_db, index_name, &query, neighbours);
     if (vector_results == NULL) return NULL;
 
+    /* The floor is calibrated for cosine distances; only apply it to cosine
+     * indexes. Other metrics (l2, ip) have their own scale. */
+    const char* metric = vector_db_get_index_metric(store->vector_db, index_name);
+    bool floor_applies = metric != NULL && strcmp(metric, "cosine") == 0;
+
     document_search_results_t* results = calloc(1, sizeof(document_search_results_t));
     if (results == NULL ||
         DocumentResultArray_init_capacity(&results->results, vector_results->count) != 0) {
@@ -608,9 +613,13 @@ document_search_results_t* document_store_search(document_store_t* store,
     }
 
     for (size_t i = 0; i < vector_results->count && results->results.count < k; i++) {
+        float distance = vector_results->results[i].distance;
+        /* Relevance floor: the vector leg returns neighbours best-first, but
+         * drop anything above the floor rather than rely on that ordering. */
+        if (floor_applies && distance > DOCUMENT_STORE_MAX_DISTANCE) continue;
         document_result_t result = {
             .document = load_document(store, index_name, vector_results->results[i].label),
-            .distance = vector_results->results[i].distance,
+            .distance = distance,
         };
         if (result.document != NULL && !session_matches(result.document, session_id)) {
             document_store_free_document(result.document);

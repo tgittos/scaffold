@@ -64,6 +64,14 @@ context_result_t* retrieve_relevant_context(const char *user_message, size_t max
 
     search_results_t *search_results = vector_db_search(vector_db, "documents", query_vector, max_results);
 
+    /* The floor is calibrated for cosine distances; only apply it to cosine
+     * indexes. Other metrics (l2, ip) have their own scale. No test
+     * exercises this cut-off (the function needs a live embeddings
+     * service); the cut-off is shared with document_store_search(), which
+     * is covered by test_document_store.c. */
+    const char* metric = vector_db_get_index_metric(vector_db, "documents");
+    bool floor_applies = metric != NULL && strcmp(metric, "cosine") == 0;
+
     if (!search_results) {
         embeddings_service_free_vector(query_vector);
         return create_error_result("Vector search failed");
@@ -90,6 +98,9 @@ context_result_t* retrieve_relevant_context(const char *user_message, size_t max
 
     for (size_t i = 0; i < search_results->count; i++) {
         search_result_t *search_item = &search_results->results[i];
+
+        /* Relevance floor: same cut-off as document_store_search. */
+        if (floor_applies && search_item->distance > DOCUMENT_STORE_MAX_DISTANCE) continue;
 
         document_t *doc = NULL;
         if (doc_store) {
