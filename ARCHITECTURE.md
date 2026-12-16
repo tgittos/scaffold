@@ -784,7 +784,7 @@ graph TB
 - `subagent_timeout`: Timeout in seconds (default: 1800, max 3600). Read from config at session startup via `subagent_timeout_from_config()`; out-of-range values fall back to `SUBAGENT_TIMEOUT_DEFAULT`.
 
 ### Subagent Tool Commands
-- `subagent`: Spawn a new subagent with a task
+- `subagent`: Spawn a new subagent with a task; optional `model` and `mode` are passed to the child as `--model` and `--mode`, and an unknown mode is rejected before spawning
 - `subagent_status`: Query subagent status with optional blocking wait
 
 ## Background Shell Tasks
@@ -1212,7 +1212,7 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`orchestrator`**: Orchestrator lifecycle management (operation: list_goals, goal_status, start_goal, pause_goal, cancel_goal)
 
 ### Mode Tools (1 tool)
-- **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default)
+- **`switch_mode`**: Switch behavioral prompt mode (plan, explore, debug, review, default); `--mode <name>` sets the mode a session starts in
 - **`report_problem`**: Record a problem with the task or environment (`problem`, optional `details`). Appends one JSON line (`timestamp`, `session_id`, `cwd`, `problem`, `details`) to `<app home>/problems.jsonl` and shows a warning notice; a write failure is a tool error
 
 ### Vector Database Tool (1 dispatch tool)
