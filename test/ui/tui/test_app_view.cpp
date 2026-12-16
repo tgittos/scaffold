@@ -548,6 +548,28 @@ static void test_fullscreen_wheel_scrolls_and_click_on_pill_jumps(void) {
     TEST_ASSERT_EQUAL_STRING("line 29", f.row(6).c_str());
 }
 
+static void test_fullscreen_drag_selects_and_copies(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("\x1b[<0;1;1M\x1b[<32;6;2M");
+    TEST_ASSERT_TRUE(f.r.vt().style_at(0, 0).inverse);
+    TEST_ASSERT_TRUE(f.r.vt().style_at(5, 1).inverse);
+    TEST_ASSERT_FALSE(f.r.vt().style_at(6, 1).inverse);
+    TEST_ASSERT_EQUAL_STRING("", f.r.vt().clipboard().c_str());
+    f.r.keys("\x1b[<0;6;2m");
+    TEST_ASSERT_EQUAL_STRING("bGluZSAyMwpsaW5lIDI=", f.r.vt().clipboard().c_str());  // "line 23\nline 2"
+    TEST_ASSERT_TRUE(f.r.vt().style_at(0, 0).inverse);
+    f.r.keys("a");
+    TEST_ASSERT_FALSE(f.r.vt().style_at(0, 0).inverse);
+    TEST_ASSERT_EQUAL_STRING("> a", f.row(8).c_str());
+}
+
+static void test_fullscreen_click_without_drag_copies_nothing(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("\x1b[<0;1;1M\x1b[<0;1;1m");
+    TEST_ASSERT_EQUAL_STRING("", f.r.vt().clipboard().c_str());
+    TEST_ASSERT_FALSE(f.r.vt().style_at(0, 0).inverse);
+}
+
 static void test_fullscreen_scrolling_keeps_prompt_text(void) {
     Fullscreen f(with_lines(30));
     f.r.keys("abc\x1b[5~\x1b[<64;5;3Md");
@@ -612,6 +634,8 @@ int main(void) {
     RUN_TEST(test_fullscreen_page_up_holds_position_and_shows_pill);
     RUN_TEST(test_fullscreen_page_down_returns_to_bottom);
     RUN_TEST(test_fullscreen_wheel_scrolls_and_click_on_pill_jumps);
+    RUN_TEST(test_fullscreen_drag_selects_and_copies);
+    RUN_TEST(test_fullscreen_click_without_drag_copies_nothing);
     RUN_TEST(test_fullscreen_scrolling_keeps_prompt_text);
     RUN_TEST(test_fullscreen_resize_rewraps);
     RUN_TEST(test_fullscreen_long_transcript_streams_fast);
