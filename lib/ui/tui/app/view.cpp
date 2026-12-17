@@ -197,10 +197,19 @@ std::string footer_left(const Status& s, bool busy) {
     if (busy) return "● Working...";
     if (!s.agents.empty()) {
         const size_t n = s.agents.size();
-        std::string line = "  " + std::to_string(n) + (n > 1 ? " agents: " : " agent: ");
+        size_t shells = 0;
+        for (const RunningWork& w : s.agents) shells += w.shell;
+        const auto count = [](size_t k, const char* noun) {
+            return std::to_string(k) + " " + noun + (k > 1 ? "s" : "");
+        };
+        std::string line = "  ";
+        if (n > shells) line += count(n - shells, "agent");
+        if (n > shells && shells > 0) line += ", ";
+        if (shells > 0) line += count(shells, "task");
+        line += ": ";
         for (size_t i = 0; i < n && i < 3; i++) {
             if (i > 0) line += ", ";
-            line += truncate(s.agents[i].first, 20, Truncate::End, "...") + " (" + elapsed(s.agents[i].second) + ")";
+            line += truncate(s.agents[i].task, 20, Truncate::End, "...") + " (" + elapsed(s.agents[i].elapsed) + ")";
         }
         if (n > 3) line += ", +" + std::to_string(n - 3) + " more";
         if (session > 0) line += "       " + tokens(session) + " tokens";

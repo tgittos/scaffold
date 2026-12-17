@@ -91,8 +91,15 @@ static void repl_update_agent_status(SubagentManager *mgr) {
             infos[n].id = sub->id;
             infos[n].task = sub->task;
             infos[n].start_time = sub->start_time;
+            infos[n].shell = false;
             n++;
         }
+    }
+    char labels[8][64];
+    time_t started[8];
+    const int shells = background_tasks_snapshot(&labels[0][0], sizeof(labels[0]), started, 8 - n);
+    for (int i = 0; i < shells; i++, n++) {
+        infos[n] = (StatusAgentInfo){.id = NULL, .task = labels[i], .start_time = started[i], .shell = true};
     }
     status_line_update_agents(n, infos);
 }
