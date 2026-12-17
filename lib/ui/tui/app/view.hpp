@@ -42,9 +42,10 @@ int gap(ItemKind prev, ItemKind next);
 /* A whole transcript item as elements. */
 Element render_item(const TranscriptItem& item);
 
-/* Footer text: left is activity (busy, agents, or token counts), right is
- * context usage and the model name. */
+/* Footer text: left is activity (busy or token counts), agents is the running
+ * subagents and background tasks, right is context usage and the model name. */
 std::string footer_left(const Status& s, bool busy);
+std::string footer_agents(const Status& s);
 std::string footer_right(const Status& s);
 
 }  // namespace tui::app
