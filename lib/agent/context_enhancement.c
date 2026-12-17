@@ -8,6 +8,7 @@
 #include "../tools/memory_tool.h"
 #include "../util/context_retriever.h"
 #include "../util/json_escape.h"
+#include "../util/process_spawn.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,16 +55,9 @@ static void append_safe(char* buf, size_t buf_size, const char* text) {
     }
 }
 
-static int popen_read_line(const char* cmd, char* buf, size_t buf_size) {
-    FILE* fp = popen(cmd, "r");
-    if (!fp) return -1;
-    if (fgets(buf, (int)buf_size, fp) == NULL) {
-        pclose(fp);
-        return -1;
-    }
-    size_t len = strlen(buf);
-    if (len > 0 && buf[len - 1] == '\n') buf[len - 1] = '\0';
-    pclose(fp);
+static int git_read_line(char* args[], char* buf, size_t buf_size) {
+    if (process_spawn_capture(args, buf, buf_size) <= 0) return -1;
+    buf[strcspn(buf, "\n")] = '\0';
     return 0;
 }
 
@@ -119,7 +113,8 @@ char* build_directory_tree(const char* root, int max_depth) {
 
 char* build_repo_snapshot(void) {
     char toplevel[512];
-    if (popen_read_line("git rev-parse --show-toplevel 2>/dev/null", toplevel, sizeof(toplevel)) != 0) {
+    char* toplevel_args[] = {"git", "rev-parse", "--show-toplevel", NULL};
+    if (git_read_line(toplevel_args, toplevel, sizeof(toplevel)) != 0 || !toplevel[0]) {
         return NULL;
     }
 
@@ -130,46 +125,42 @@ char* build_repo_snapshot(void) {
 
     /* Current branch */
     char branch[128];
-    if (popen_read_line("git branch --show-current 2>/dev/null", branch, sizeof(branch)) == 0 && branch[0]) {
+    char* branch_args[] = {"git", "branch", "--show-current", NULL};
+    if (git_read_line(branch_args, branch, sizeof(branch)) == 0 && branch[0]) {
         append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, "Branch: ");
         append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, branch);
         append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, "\n");
     }
 
+    char out[4096];
+
     /* Recent commits */
-    FILE* fp = popen("git log --oneline -5 2>/dev/null", "r");
-    if (fp) {
-        char line[256];
-        int first = 1;
-        while (fgets(line, sizeof(line), fp) != NULL) {
-            if (first) {
-                append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, "Recent commits:\n");
-                first = 0;
-            }
+    char* log_args[] = {"git", "log", "--oneline", "-5", NULL};
+    if (process_spawn_capture(log_args, out, sizeof(out)) > 0) {
+        append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, "Recent commits:\n");
+        char* save = NULL;
+        for (char* line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
             append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, "  ");
             append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, line);
+            append_safe(buf, REPO_SNAPSHOT_MAX_SIZE, "\n");
         }
-        pclose(fp);
     }
 
     /* Modified files */
-    fp = popen("git status --porcelain -uno 2>/dev/null", "r");
-    if (fp) {
-        char line[256];
+    char* status_args[] = {"git", "status", "--porcelain", "-uno", NULL};
+    if (process_spawn_capture(status_args, out, sizeof(out)) > 0) {
         char modified_files[512];
         modified_files[0] = '\0';
         int mod_count = 0;
-        while (fgets(line, sizeof(line), fp) != NULL && mod_count < 20) {
-            size_t len = strlen(line);
-            if (len > 0 && line[len - 1] == '\n') line[len - 1] = '\0';
-            const char* fname = (len > 3) ? line + 3 : line;
+        char* save = NULL;
+        for (char* line = strtok_r(out, "\n", &save); line && mod_count < 20; line = strtok_r(NULL, "\n", &save)) {
+            const char* fname = (strlen(line) > 3) ? line + 3 : line;
             if (mod_count > 0 && strlen(modified_files) + 2 < sizeof(modified_files))
                 strcat(modified_files, ", ");
             if (strlen(modified_files) + strlen(fname) < sizeof(modified_files) - 2)
                 strcat(modified_files, fname);
             mod_count++;
         }
-        pclose(fp);
         if (mod_count > 0) {
             char mod_line[600];
             snprintf(mod_line, sizeof(mod_line), "Modified files: %s (%d file%s)\n",

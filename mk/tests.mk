@@ -416,6 +416,7 @@ $(eval $(call def_test_lib,mode_commands,ui/test_mode_commands,))
 $(eval $(call def_test_lib,status_line,ui/test_status_line,))
 $(eval $(call def_test_lib,context_mode_injection,agent/test_context_mode_injection,))
 $(eval $(call def_test_lib,repo_context,agent/test_repo_context,))
+$(eval $(call def_test_lib,oauth_local,auth/test_oauth_local,))
 $(eval $(call def_test_lib,python_tool,tools/test_python_tool,$(TOOL_SOURCES)))
 $(eval $(call def_test_lib,python_integration,tools/test_python_integration,$(TOOL_SOURCES)))
 $(eval $(call def_test_lib,http_python,network/test_http_python,$(SRCDIR)/tools/http_python.c))
@@ -452,7 +453,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status \
     slash_commands task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
-    context_mode_injection repo_context image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
+    context_mode_injection repo_context oauth_local image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
     goap_state plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
