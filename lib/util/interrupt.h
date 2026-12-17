@@ -42,7 +42,7 @@ void interrupt_clear(void);
 /**
  * Mark that cleanup is in progress.
  * Used to signal to nested interrupt checks that cancellation
- * is already being handled.
+ * is already being handled. The next interrupt makes it pending again.
  */
 void interrupt_acknowledge(void);
 
@@ -52,6 +52,11 @@ void interrupt_acknowledge(void);
  * Has the same effect as pressing Ctrl+C.
  */
 void interrupt_handler_trigger(void);
+
+/* While fn is set, SIGINT calls it instead of raising the interrupt; fn must
+ * be async-signal-safe and may raise it with interrupt_handler_trigger().
+ * NULL restores the default. */
+void interrupt_set_press_handler(void (*fn)(void));
 
 /* Install fn as the SIGWINCH handler (it must be async-signal-safe). */
 void interrupt_set_winch_handler(void (*fn)(void));

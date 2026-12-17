@@ -89,12 +89,18 @@ void test_interrupt_acknowledge_pattern_for_cancellation(void) {
     TEST_ASSERT_EQUAL_INT(1, interrupt_pending());
     interrupt_acknowledge();
     TEST_ASSERT_EQUAL_INT(0, interrupt_pending());
-    // After acknowledge, new signals should still be detected
+    // A new press is detected again, so it can cut later blocking work short
     raise(SIGINT);
-    TEST_ASSERT_EQUAL_INT(0, interrupt_pending());  // Still suppressed until clear
+    TEST_ASSERT_EQUAL_INT(1, interrupt_pending());
+}
+
+void test_trigger_after_acknowledge_is_pending(void) {
+    interrupt_init();
+    interrupt_handler_trigger();
+    interrupt_acknowledge();
+    interrupt_handler_trigger();
+    TEST_ASSERT_EQUAL_INT(1, interrupt_pending());
     interrupt_clear();
-    raise(SIGINT);
-    TEST_ASSERT_EQUAL_INT(1, interrupt_pending());  // Now detectable again
 }
 
 int main(void) {
@@ -107,6 +113,7 @@ int main(void) {
     RUN_TEST(test_interrupt_clear_resets_flag);
     RUN_TEST(test_interrupt_acknowledge_suppresses_pending);
     RUN_TEST(test_interrupt_clear_also_clears_acknowledge);
+    RUN_TEST(test_trigger_after_acknowledge_is_pending);
     RUN_TEST(test_interrupt_cleanup_without_init);
     RUN_TEST(test_interrupt_cleanup_twice);
     RUN_TEST(test_interrupt_pending_after_cleanup);

@@ -12,7 +12,7 @@ int pipe_notifier_init(PipeNotifier* notifier) {
     notifier->write_fd = -1;
 
     int pipe_fds[2];
-    if (pipe(pipe_fds) != 0) {
+    if (pipe2(pipe_fds, O_CLOEXEC) != 0) {
         return -1;
     }
 

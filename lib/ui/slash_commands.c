@@ -16,22 +16,31 @@
 #include "../session/token_manager.h"
 #include "../util/uuid_utils.h"
 #include "tui/app/ui.h"
+#include "../agent/async_executor.h"
+#include "../plugin/plugin_protocol.h"
+#include "../util/interrupt.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <assert.h>
 
-#define MAX_SLASH_COMMANDS 16
+#define MAX_SLASH_COMMANDS 256
 
 typedef struct {
     const char *name;
     const char *description;
     SlashCommandHandler handler;
     bool turn;
+    PluginProcess *plugin;  /* NULL for built-ins */
+    PluginCommand *command;
 } SlashCommand;
 
 static SlashCommand g_commands[MAX_SLASH_COMMANDS];
 static int g_command_count = 0;
+
+/* Written by a turn command on the executor thread before its completion
+ * event; taken on the REPL thread after it. */
+static char *g_pending_submit = NULL;
 
 /*
  * Public compile-time table of built-in slash commands (name + description).
@@ -59,15 +68,27 @@ const size_t SLASH_COMMAND_COUNT =
 int slash_command_register(const char *name, const char *description,
                            SlashCommandHandler handler) {
     if (g_command_count >= MAX_SLASH_COMMANDS) {
+        ui_printf(UI_ERR, "Warning: slash command '%s' refused (command table full)\n", name);
         return -1;
+    }
+    for (int i = 0; i < g_command_count; i++) {
+        if (strcmp(g_commands[i].name, name) == 0) {
+            ui_printf(UI_ERR, "Warning: slash command '%s' refused (name already registered)\n", name);
+            return -1;
+        }
     }
     g_commands[g_command_count].name = name;
     g_commands[g_command_count].description = description;
     g_commands[g_command_count].handler = handler;
     g_commands[g_command_count].turn = false;
+    g_commands[g_command_count].plugin = NULL;
+    g_commands[g_command_count].command = NULL;
     g_command_count++;
     return 0;
 }
+
+static int handle_plugin_command(PluginProcess *plugin, PluginCommand *cmd,
+                                 const char *args, AgentSession *session);
 
 int slash_command_dispatch(const char *line, AgentSession *session) {
     if (line == NULL || line[0] != '/') {
@@ -82,6 +103,9 @@ int slash_command_dispatch(const char *line, AgentSession *session) {
             const char *args = cmd_start + name_len;
             while (*args == ' ') {
                 args++;
+            }
+            if (g_commands[i].plugin) {
+                return handle_plugin_command(g_commands[i].plugin, g_commands[i].command, args, session);
             }
             return g_commands[i].handler(args, session);
         }
@@ -257,7 +281,6 @@ _Static_assert(
     "g_builtin_handlers must have the same number of entries as SLASH_COMMAND_TABLE");
 
 void slash_commands_init(AgentSession *session) {
-    (void)session;
     g_command_count = 0;
     int rc = 0;
     for (size_t i = 0; i < SLASH_COMMAND_COUNT; i++) {
@@ -269,10 +292,93 @@ void slash_commands_init(AgentSession *session) {
     }
     assert(rc == 0 && "Failed to register built-in slash commands");
     (void)rc;
+
+    if (!session) return;
+    PluginManager *mgr = &session->plugin_manager;
+    for (int i = 0; i < mgr->count; i++) {
+        PluginProcess *p = &mgr->plugins[i];
+        if (!p->initialized) continue;
+        for (int j = 0; j < p->manifest.command_count; j++) {
+            PluginCommand *cmd = &p->manifest.commands[j];
+            int reg = cmd->turn
+                ? slash_command_register_turn(cmd->name, cmd->description, NULL)
+                : slash_command_register(cmd->name, cmd->description, NULL);
+            if (reg != 0) continue;
+            g_commands[g_command_count - 1].plugin = p;
+            g_commands[g_command_count - 1].command = cmd;
+        }
+    }
 }
 
 void slash_commands_cleanup(void) {
     g_command_count = 0;
+    free(g_pending_submit);
+    g_pending_submit = NULL;
+}
+
+int slash_commands_get_infos(SlashCommandInfo *out, int max) {
+    for (int i = 0; out && i < g_command_count && i < max; i++) {
+        out[i] = (SlashCommandInfo){g_commands[i].name, g_commands[i].description, g_commands[i].turn};
+    }
+    return g_command_count;
+}
+
+char *slash_command_take_submit(int event) {
+    char *submit = g_pending_submit;
+    g_pending_submit = NULL;
+    if (event != ASYNC_EVENT_COMPLETE) {
+        free(submit);
+        return NULL;
+    }
+    return submit;
+}
+
+static int plugin_command_fail(const PluginCommand *cmd, const PluginProcess *plugin, const char *reason) {
+    ui_printf(UI_ERR, "Error: /%s: plugin '%s': %s\n", cmd->name,
+              plugin->manifest.name ? plugin->manifest.name : "?", reason);
+    return -1;
+}
+
+static int handle_plugin_command(PluginProcess *plugin, PluginCommand *cmd,
+                                 const char *args, AgentSession *session) {
+    (void)session;
+    char *req = plugin_protocol_build_command_execute(cmd->name, args);
+    if (!req) return plugin_command_fail(cmd, plugin, "failed to build request");
+
+    char *response = NULL;
+    int rc = plugin_send_stamped_request(plugin, req, cmd->timeout_ms, 1, &response);
+    free(req);
+    if (rc != 0) {
+        free(response);
+        if (interrupt_pending()) return -2;
+        return plugin_command_fail(cmd, plugin, "communication failed");
+    }
+
+    PluginCommandResult result;
+    rc = plugin_protocol_parse_command_result(response, &result);
+    free(response);
+    if (rc != 0) return plugin_command_fail(cmd, plugin, "failed to parse response");
+
+    if (result.error) {
+        plugin_command_fail(cmd, plugin, result.error);
+        plugin_command_result_cleanup(&result);
+        return -1;
+    }
+
+    if (result.output && result.output[0]) {
+        size_t len = strlen(result.output);
+        ui_printf(UI_OUT, "%s%s", result.output, result.output[len - 1] == '\n' ? "" : "\n");
+    }
+    if (result.submit && cmd->turn) {
+        free(g_pending_submit);
+        g_pending_submit = result.submit;
+        result.submit = NULL;
+    } else if (result.submit) {
+        ui_printf(UI_ERR, "Warning: /%s: plugin '%s': submit ignored (not a turn command)\n",
+                  cmd->name, plugin->manifest.name ? plugin->manifest.name : "?");
+    }
+    plugin_command_result_cleanup(&result);
+    return 0;
 }
 
 int slash_command_register_turn(const char *name, const char *description,
@@ -284,18 +390,28 @@ int slash_command_register_turn(const char *name, const char *description,
     return 0;
 }
 
-int slash_command_is_turn(const char *line) {
+static const SlashCommand *find_command(const char *line) {
     if (line == NULL || line[0] != '/') {
-        return 0;
+        return NULL;
     }
     const char *cmd = line + 1;
     for (int i = 0; i < g_command_count; i++) {
         size_t len = strlen(g_commands[i].name);
         if (strncmp(cmd, g_commands[i].name, len) == 0 && (cmd[len] == '\0' || cmd[len] == ' ')) {
-            return g_commands[i].turn ? 1 : 0;
+            return &g_commands[i];
         }
     }
-    return 0;
+    return NULL;
+}
+
+int slash_command_is_turn(const char *line) {
+    const SlashCommand *c = find_command(line);
+    return c != NULL && c->turn;
+}
+
+int slash_command_is_plugin(const char *line) {
+    const SlashCommand *c = find_command(line);
+    return c != NULL && c->plugin != NULL;
 }
 
 int slash_command_run_turn(AgentSession *session, void *line) {
