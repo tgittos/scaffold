@@ -20,9 +20,8 @@ struct RootOptions {
 };
 
 /* Drives one element tree onto a backend. In fullscreen, a left-button drag
- * highlights cells and the release copies their text to the clipboard (OSC 52,
- * and pbcopy where it exists), since mouse reporting stops the terminal from
- * selecting. Each pump drains posted work and due timers, re-renders, lays
+ * highlights cells and the release copies their text to the clipboard (OSC 52),
+ * since mouse reporting stops the terminal from selecting. Each pump drains posted work and due timers, re-renders, lays
  * out, paints, writes one frame and then runs effects. Destruction restores the terminal. */
 class Root {
 public:

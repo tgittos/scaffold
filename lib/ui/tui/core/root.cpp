@@ -2,8 +2,6 @@
 
 #include <chrono>
 #include <csignal>
-#include <cstdio>
-#include <unistd.h>
 
 #include "../render/painter.hpp"
 #include "../testing.hpp"
@@ -125,13 +123,6 @@ std::string selected_text(const CellBuffer& b, std::pair<Point, Point> sel) {
 
 void copy_to_clipboard(Backend& backend, const std::string& text) {
     backend.write("\x1b]52;c;" + base64(text) + "\x07");
-    /* Terminal.app ignores OSC 52. */
-    static const char kPbcopy[] = "/usr/bin/pbcopy";
-    if (access(kPbcopy, X_OK) != 0) return;
-    if (FILE* p = popen(kPbcopy, "w")) {
-        fwrite(text.data(), 1, text.size(), p);
-        pclose(p);
-    }
 }
 
 }  // namespace
