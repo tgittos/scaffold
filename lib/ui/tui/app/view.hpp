@@ -21,13 +21,20 @@ struct AppProps {
     /* False for runs that never read the terminal (one-shot mode): no prompt,
      * no choice list, no cursor. */
     bool interactive = true;
+    /* The transcript scrolls in a window that fills the screen above the
+     * prompt instead of being committed to the terminal's scrollback. */
+    bool fullscreen = false;
     bool operator==(const AppProps&) const = default;
 };
 
-/* The interactive screen: committed transcript (Static), the streaming tail,
- * running tools, queued input, the status footer and (when interactive) the
- * prompt. */
+/* The interactive screen: transcript (committed through Static, or scrolled
+ * in a window when fullscreen), the streaming tail, running tools, queued
+ * input, the status footer and (when interactive) the prompt. */
 Element App(const AppProps& p, Hooks& h);
+
+/* The `transcript` context: PgUp/PgDn page a fullscreen transcript and
+ * Ctrl+End jumps back to its newest line. */
+void register_transcript_bindings(Keymap& k);
 
 /* Blank rows between consecutive transcript items. */
 int gap(ItemKind prev, ItemKind next);

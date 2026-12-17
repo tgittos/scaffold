@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <csignal>
+#include <cstdio>
+#include <unistd.h>
 
 #include "../render/painter.hpp"
 #include "../testing.hpp"
@@ -72,7 +74,91 @@ int signal_for(const InputEvent& e) {
     }
 }
 
+std::string base64(std::string_view in) {
+    static const char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t i = 0; i < in.size(); i += 3) {
+        const size_t n = std::min<size_t>(3, in.size() - i);
+        uint32_t v = 0;
+        for (size_t k = 0; k < 3; k++) v = v << 8 | (k < n ? static_cast<unsigned char>(in[i + k]) : 0);
+        for (size_t k = 0; k < 4; k++) out += k <= n ? kAlphabet[v >> (18 - 6 * k) & 63] : '=';
+    }
+    return out;
+}
+
+/* The selection as (first, last) cells in reading order. */
+std::pair<Point, Point> ordered(std::pair<Point, Point> s) {
+    const auto before = [](Point a, Point b) { return a.y < b.y || (a.y == b.y && a.x <= b.x); };
+    return before(s.first, s.second) ? s : std::pair{s.second, s.first};
+}
+
+template <typename F>
+void for_each_selected(const CellBuffer& b, std::pair<Point, Point> sel, F f) {
+    const auto [from, to] = ordered(sel);
+    for (int y = std::max(0, from.y); y <= to.y && y < b.height(); y++) {
+        const int x0 = y == from.y ? from.x : 0, x1 = y == to.y ? to.x : b.width() - 1;
+        for (int x = std::max(0, x0); x <= x1 && x < b.width(); x++) f(x, y);
+    }
+}
+
+std::string selected_text(const CellBuffer& b, std::pair<Point, Point> sel) {
+    std::string out, row;
+    int y = -1;
+    const auto flush = [&] {
+        row.erase(row.find_last_not_of(' ') + 1);
+        out += row;
+        row.clear();
+    };
+    for_each_selected(b, sel, [&](int x, int cy) {
+        if (cy != y) {
+            if (y >= 0) {
+                flush();
+                out += '\n';
+            }
+            y = cy;
+        }
+        if (!b.at(x, cy).wide_cont) row += b.at(x, cy).cluster;
+    });
+    flush();
+    return out;
+}
+
+void copy_to_clipboard(Backend& backend, const std::string& text) {
+    backend.write("\x1b]52;c;" + base64(text) + "\x07");
+    /* Terminal.app ignores OSC 52. */
+    static const char kPbcopy[] = "/usr/bin/pbcopy";
+    if (access(kPbcopy, X_OK) != 0) return;
+    if (FILE* p = popen(kPbcopy, "w")) {
+        fwrite(text.data(), 1, text.size(), p);
+        pclose(p);
+    }
+}
+
 }  // namespace
+
+bool Root::select(const InputEvent& e) {
+    if (options_.mode != Mode::Fullscreen) return false;
+    const MouseEvent* m = std::get_if<MouseEvent>(&e);
+    if (m == nullptr || m->kind == MouseEvent::WheelUp || m->kind == MouseEvent::WheelDown ||
+        m->kind == MouseEvent::Press) {
+        if (sel_ && !std::holds_alternative<FocusEvent>(e)) {
+            sel_.reset();
+            needs_frame_ = true;
+        }
+        if (m && m->kind == MouseEvent::Press) press_ = m->button == 0 ? std::optional(m->at) : std::nullopt;
+        return false;
+    }
+    if (m->kind == MouseEvent::Move) {
+        if (!press_) return false;
+        sel_ = {*press_, m->at};
+        needs_frame_ = true;
+        return true;
+    }
+    press_.reset();
+    if (!sel_) return false;
+    copy_to_clipboard(backend_, selected_text(painted_, *sel_));
+    return true;
+}
 
 void Root::dispatch_events() {
     /* Re-render between events so each handler sees the state the previous
@@ -83,6 +169,7 @@ void Root::dispatch_events() {
             raise(sig);
             continue;
         }
+        if (select(events[i])) continue;
         tree_.dispatch(events[i]);
         if (i + 1 < events.size()) {
             sched_.drain();
@@ -94,6 +181,11 @@ void Root::dispatch_events() {
 void Root::feed_input(std::string_view bytes) {
     decoder_.feed(bytes, sched_.now());
     dispatch_events();
+}
+
+void Root::redraw() {
+    if (options_.mode == Mode::Fullscreen && entered_) fullscreen_.enter();
+    needs_frame_ = true;
 }
 
 void Root::pump() {
@@ -145,6 +237,10 @@ void Root::frame() {
     if (full) {
         if (!entered_) fullscreen_.enter();
         entered_ = true;
+        painted_ = live;
+        if (sel_) {
+            for_each_selected(live, *sel_, [&](int x, int y) { live.at(x, y).style.inverse = !live.at(x, y).style.inverse; });
+        }
         fullscreen_.frame(live, cursor);
     } else {
         entered_ = true;

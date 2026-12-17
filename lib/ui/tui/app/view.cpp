@@ -5,6 +5,7 @@
 
 #include "../components/basic.hpp"
 #include "../components/markdown.hpp"
+#include "../components/scroll_view.hpp"
 #include "../components/select_list.hpp"
 #include "../components/text_input.hpp"
 #include "../text/text.hpp"
@@ -151,6 +152,14 @@ Element activity_row(const AppState& s) {
     return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left);
 }
 
+constexpr int kWheelRows = 3;
+
+Element jump_pill() {
+    return Box({.justify = Justify::Center, .width = Dim::pct(100)},
+               {Text({.color = "dim", .inverse = true, .wrap = TextWrap::TruncateEnd}, " ↓ Jump to latest message · Ctrl+End ")},
+               "jump");
+}
+
 Element status_row(const AppState& s) {
     const std::string right = footer_right(s.status);
     if (right.empty()) return nullptr;
@@ -238,10 +247,22 @@ Element App(const AppProps& p, Hooks& h) {
     auto units = std::make_shared<std::vector<Unit>>(units_of(s));
     Store<AppState>* store = p.store;
 
+    /* Fullscreen: nullopt follows the bottom, otherwise the transcript row at
+     * the top of the window, held while output arrives below it. */
+    const auto [top, set_top] = h.use_state(std::optional<int>{});
+    auto metrics = h.use_ref(std::make_shared<ScrollMetrics>());
+    /* Units never change once present, so each is rendered once, as Static would. */
+    auto& unit_rows = h.use_ref(std::vector<Element>{});
+
     std::vector<Element> rows;
-    rows.push_back(Static(units->size(), [store, units, fences](size_t i) {
-        return render_unit(store->state(), *units, i, *fences);
-    }, "transcript"));
+    if (p.fullscreen) {
+        for (size_t i = unit_rows.size(); i < units->size(); i++) unit_rows.push_back(render_unit(s, *units, i, *fences));
+        rows = unit_rows;
+    } else {
+        rows.push_back(Static(units->size(), [store, units, fences](size_t i) {
+            return render_unit(store->state(), *units, i, *fences);
+        }, "transcript"));
+    }
 
     const Unit* last = units->empty() ? nullptr : &units->back();
     /* The first live row sits one gap below the transcript, as it will once committed. */
@@ -268,6 +289,37 @@ Element App(const AppProps& p, Hooks& h) {
     const bool above = last || rows.size() > transcript_rows;
     const bool has_activity = static_cast<bool>(activity);
     rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
+    if (p.fullscreen) {
+        const int max = std::max(0, metrics->content_height() - metrics->view.h);
+        const bool scrolled = top && *top < max;
+        std::vector<Element> content = std::move(rows);
+        rows = {ScrollView({.height = 0, .scroll_top = scrolled ? top : std::nullopt, .follow_bottom = true, .metrics = metrics},
+                           std::move(content), "transcript")};
+        if (scrolled) rows.push_back(jump_pill());
+        /* Keys reach App after the prompt or choice list declines them. */
+        auto scroll = [metrics, top = top, set_top = set_top](std::string_view act, int by = 0) {
+            const int page = metrics->view.h;
+            const int max = std::max(0, metrics->content_height() - page);
+            const int cur = top ? std::min(*top, max) : max;
+            const std::optional<int> next = by ? std::clamp(cur + by, 0, max) : scroll_target(act, cur, max, page);
+            if (!next) return false;
+            set_top(*next >= max ? std::nullopt : next);
+            return true;
+        };
+        h.use_action("transcript", [scroll](std::string_view act) { return scroll(act); });
+        h.use_input([metrics, scroll, scrolled](const InputEvent& ev) {
+            const auto* m = std::get_if<MouseEvent>(&ev);
+            if (!m) return false;
+            if (m->kind == MouseEvent::WheelUp || m->kind == MouseEvent::WheelDown) {
+                scroll({}, m->kind == MouseEvent::WheelUp ? -kWheelRows : kWheelRows);
+                return true;
+            }
+            /* The pill sits on the row just below the window. */
+            if (scrolled && m->kind == MouseEvent::Press && m->button == 0 && m->at.y == metrics->view.y + metrics->view.h)
+                return scroll("scroll.bottom");
+            return false;
+        });
+    }
     /* Pending input previews the user message it becomes: one gap above the block, none within it. */
     bool first_pending = true;
     auto pending_margin = [&] {
@@ -315,7 +367,14 @@ Element App(const AppProps& p, Hooks& h) {
         }
     }
     rows.push_back(status_row(s));
-    return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(rows));
+    return Box({.direction = FlexDirection::Column, .width = Dim::pct(100), .height = p.fullscreen ? Dim::pct(100) : Dim{}},
+               std::move(rows));
+}
+
+void register_transcript_bindings(Keymap& k) {
+    k.bind("transcript", "pageup", "scroll.page_up");
+    k.bind("transcript", "pagedown", "scroll.page_down");
+    k.bind("transcript", "ctrl+end", "scroll.bottom");
 }
 
 }  // namespace tui::app

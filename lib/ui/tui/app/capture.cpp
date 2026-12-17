@@ -10,6 +10,8 @@
 #include <iterator>
 #include <unistd.h>
 
+#include "../render/fullscreen_renderer.hpp"
+
 namespace tui::app {
 
 namespace {
@@ -34,6 +36,7 @@ std::atomic<bool> g_err_reading{false};
 /* What the handler drains from the stderr pipe, written after the tail it
  * follows. */
 char g_err_drained[65536];
+volatile sig_atomic_t g_screen_fd = -1;
 
 void remember_err(const char* bytes, size_t n) {
     size_t end = static_cast<size_t>(g_err_tail_end);
@@ -51,6 +54,7 @@ void replay_err_tail() {
 }
 
 void on_fatal(int sig) {
+    if (g_screen_fd >= 0) (void)!::write(g_screen_fd, kFullscreenOff, sizeof(kFullscreenOff) - 1);
     for (int i = 0; i < 2; i++) {
         if (g_saved[i] >= 0) ::dup2(g_saved[i], i + 1);
     }
@@ -105,6 +109,8 @@ void close_fd(int& fd) {
 }
 
 }  // namespace
+
+void restore_screen_on_crash(int fd) { g_screen_fd = fd; }
 
 std::unique_ptr<FdCapture> FdCapture::start(OnLines on_lines) {
     std::unique_ptr<FdCapture> c(new FdCapture);

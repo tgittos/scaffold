@@ -21,23 +21,22 @@ Element scroll_render(const ScrollArgs& a, Hooks& h) {
     const auto [following, set_following] = h.use_state(p.follow_bottom);
     const FocusState focus = h.use_focus({.id = p.focus_id, .is_active = !p.focus_id.empty()});
     const std::function<int()> content_h = h.use_content_height();
+    const bool fill = p.height <= 0;
+    const Rect view = fill || p.metrics ? h.use_layout_rect() : Rect{};
+    const int page = fill ? view.h : p.height;
+    if (p.metrics) {
+        p.metrics->view = view;
+        p.metrics->content_height = content_h;
+    }
 
     if (focus.focused && !p.scroll_top) {
-        h.use_action("scroll", [p, offset = offset, following = following, set_offset = set_offset,
+        h.use_action("scroll", [p, page, offset = offset, following = following, set_offset = set_offset,
                                 set_following = set_following, content_h](std::string_view act) {
-            const int max = std::max(0, content_h() - p.height);
-            const int cur = following ? max : std::min(offset, max);
-            int next;
-            if (act == "scroll.up") next = cur - 1;
-            else if (act == "scroll.down") next = cur + 1;
-            else if (act == "scroll.page_up") next = cur - p.height;
-            else if (act == "scroll.page_down") next = cur + p.height;
-            else if (act == "scroll.top") next = 0;
-            else if (act == "scroll.bottom") next = max;
-            else return false;
-            next = std::clamp(next, 0, max);
-            set_offset(next);
-            set_following(p.follow_bottom && next == max);
+            const int max = std::max(0, content_h() - page);
+            const std::optional<int> next = scroll_target(act, following ? max : std::min(offset, max), max, page);
+            if (!next) return false;
+            set_offset(*next);
+            set_following(p.follow_bottom && *next == max);
             return true;
         });
     }
@@ -45,9 +44,14 @@ Element scroll_render(const ScrollArgs& a, Hooks& h) {
     /* The painter clamps the offset, so following the bottom needs no
      * measurement of children added this frame. */
     const int scroll = p.scroll_top ? *p.scroll_top : following ? INT_MAX : offset;
-    return Box({.direction = FlexDirection::Column, .height = Dim::cells(p.height), .overflow = Overflow::Hidden,
-                .scroll_y = scroll},
-               {Box({.direction = FlexDirection::Column, .shrink = 0}, a.children)});
+    BoxProps box{.direction = FlexDirection::Column, .overflow = Overflow::Hidden, .scroll_y = scroll};
+    if (fill) {
+        box.grow = 1;
+        box.basis = Dim::cells(0);
+    } else {
+        box.height = Dim::cells(p.height);
+    }
+    return Box(box, {Box({.direction = FlexDirection::Column, .shrink = 0}, a.children)});
 }
 
 }  // namespace
@@ -63,6 +67,18 @@ void register_scroll_bindings(Keymap& k) {
     k.bind("scroll", "pagedown", "scroll.page_down");
     k.bind("scroll", "home", "scroll.top");
     k.bind("scroll", "end", "scroll.bottom");
+}
+
+std::optional<int> scroll_target(std::string_view act, int cur, int max, int page) {
+    int next;
+    if (act == "scroll.up") next = cur - 1;
+    else if (act == "scroll.down") next = cur + 1;
+    else if (act == "scroll.page_up") next = cur - page;
+    else if (act == "scroll.page_down") next = cur + page;
+    else if (act == "scroll.top") next = 0;
+    else if (act == "scroll.bottom") next = max;
+    else return std::nullopt;
+    return std::clamp(next, 0, max);
 }
 
 }  // namespace tui
