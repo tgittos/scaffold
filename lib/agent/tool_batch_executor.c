@@ -242,6 +242,12 @@ void tool_batch_dispatch(AgentSession* session, ToolCall* call, ToolResult* resu
         tl_dispatch_session = outer;
         return;
     }
+    /* Ctrl+C cuts pre_tool_execute short, so the tool must not run unchecked. */
+    if (interrupt_requested()) {
+        fill_error_result(result, call->id, INTERRUPTED_RESULT);
+        tl_dispatch_session = outer;
+        return;
+    }
 
     if (strncmp(call->name, "mcp_", 4) == 0) {
         if (mcp_client_execute_tool(&session->mcp_client, call, result) == 0) {

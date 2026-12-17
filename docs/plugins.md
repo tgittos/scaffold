@@ -234,7 +234,7 @@ Use cases: result transformation, logging, side effects.
 
 Fires once when a REPL turn has fully settled, however it ended: normal completion, Ctrl+C, or an error (including a full context window). Compaction retries and steering lines folded into the running turn belong to the same turn; a queued follow-up that starts afterwards is a new turn with its own `turn_end`. The hook runs before the next turn can start.
 
-Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`
+Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`. A turn cancelled with Ctrl+C still delivers `turn_end` with `interrupted`; a further Ctrl+C while scaffold waits for the response abandons it.
 
 Response fields: `{"action":"continue"}`. The response is ignored; stop/skip have no effect.
 
@@ -260,6 +260,8 @@ Plugin names must not contain underscores, forward slashes, or backslashes, and 
 
 - Maximum 16 plugins
 - 5-second timeout per hook response (plugin is skipped on timeout)
+- Ctrl+C abandons the hook or tool request in flight: the plugin has already received it, and its answer is discarded. A plugin tool cut short returns `{"error": "interrupted", "message": "Cancelled by user"}`, and a tool whose `pre_tool_execute` hook was cut short does not run
+- Each plugin runs in its own session, so the terminal's Ctrl+C and Ctrl+Z reach scaffold, not the plugin
 - Plugins that fail the handshake are killed and skipped
 
 ## Error handling

@@ -553,7 +553,7 @@ Three layers:
 ### Plugin Lifecycle
 
 1. **Discovery**: Scan `~/.local/scaffold/plugins/` for executable files (skip hidden files and symlinks)
-2. **Spawn**: Fork/exec each plugin, set up stdin/stdout pipes for bidirectional JSON-RPC
+2. **Spawn**: Fork/exec each plugin in its own session (`setsid()`), so the terminal's Ctrl+C and Ctrl+Z reach scaffold and not the plugin, and set up stdin/stdout pipes for bidirectional JSON-RPC
 3. **Handshake**: Send `initialize` request (params: `protocol_version`, the session `mode` — `repl`, `oneshot`, `json`, `subagent`, `worker` or `supervisor` — and `session_id`, set from `AgentSession.mode_name` through `plugin_manager_set_context()`), receive manifest (name, version, hooks, tools, commands, priority; a command is `name`, `description`, `turn`, `timeout_ms`, clamped to 120000 when `turn` else 5000; entries with an invalid name are dropped with a warning). Plugin names are validated: must not contain underscores, forward slashes, or backslashes, must be 1-64 chars. Duplicate names are rejected (second plugin is killed)
 4. **Tool Registration**: Plugin tools registered as `plugin_<pluginname>_<toolname>` in the ToolRegistry as schema-only entries (`execute_func=NULL`). Execution is dispatched explicitly by `tool_batch_executor.c` via `plugin_manager_execute_tool()`, following the same pattern as MCP tools
 5. **Runtime**: Hook dispatcher routes pipeline events to subscribed plugins via IPC. `turn_end` fires from the one place a REPL turn settles, the async executor thread (`async_executor.c`), with status `completed`, `interrupted` or `error`, before the executor reports the turn finished. Crash detection via lazy `waitpid` before each request
@@ -578,7 +578,7 @@ Three layers:
 - `"action":"stop"` halts the chain (pre_tool_execute returns a result, post_user_input discards)
 - `"action":"skip"` discards the event (post_user_input only)
 - Context enhance hooks always accumulate (stop/skip ignored)
-- 5-second timeout per plugin response via `select()`
+- Per-request timeout via `select()` (default 5 s; `plugin_send_stamped_request()` takes `timeout_ms`, `<= 0` means 5 s). Responses are matched by `id`: complete lines with another id (a late answer to an abandoned request) are discarded. Ctrl-C aborts a pending request sent with `interruptible` set: each 100 ms wake checks `interrupt_pending()` and returns -1 without clearing the flag; the plugin has already received the request, and its late answer is discarded. Hook and tool requests set it; handshake and shutdown do not. A plugin tool cut short returns an `interrupted` error result, and `tool_batch_dispatch()` does not start a tool whose `pre_tool_execute` hook was cut short. The async executor clears the interrupt before dispatching `turn_end` and again after it: the Ctrl+C that ended the turn is spent, so `turn_end` is delivered with `status: interrupted`, and only a new Ctrl+C cuts it short
 - 10 MB maximum response size per plugin message (OOM protection)
 - Plugin tools are serialized (`thread_safe=0`) to prevent data races on shared IPC state
 

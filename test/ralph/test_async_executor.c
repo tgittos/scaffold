@@ -4,6 +4,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <pthread.h>
+#include <stdatomic.h>
 
 void setUp(void) {
     interrupt_cleanup();
@@ -225,6 +227,39 @@ void test_async_executor_run_reports_outcome(void) {
     TEST_ASSERT_EQUAL(3, g_freed);
 }
 
+static atomic_int g_cancelling;
+
+static void *cancel_forever(void *arg) {
+    while (atomic_load(&g_cancelling)) async_executor_cancel((async_executor_t *)arg);
+    return NULL;
+}
+
+/* A Ctrl+C landing while a turn settles may cut it short, but once the turn
+ * has settled it must never leave the interrupt raised for the next turn. */
+void test_cancel_racing_settle_never_leaks_interrupt(void) {
+    AgentSession session = {0};
+    async_executor_t *executor = async_executor_create(&session);
+    TEST_ASSERT_NOT_NULL(executor);
+    int rc = 0;
+    pthread_t thread;
+    atomic_store(&g_cancelling, 1);
+    TEST_ASSERT_EQUAL(0, pthread_create(&thread, NULL, cancel_forever, executor));
+    int leaked = 0;
+    for (int i = 0; i < 2000; i++) {
+        TEST_ASSERT_EQUAL(0, async_executor_run(executor, turn_returns, &rc, NULL));
+        async_executor_wait(executor);
+        TEST_ASSERT_NOT_EQUAL(0, async_executor_process_events(executor));
+        if (interrupt_pending()) {
+            leaked++;
+            interrupt_clear();
+        }
+    }
+    atomic_store(&g_cancelling, 0);
+    pthread_join(thread, NULL);
+    async_executor_destroy(executor);
+    TEST_ASSERT_EQUAL(0, leaked);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -246,6 +281,7 @@ int main(void) {
     RUN_TEST(test_async_executor_process_events_null_returns_error);
     RUN_TEST(test_async_executor_process_events_no_pending_returns_zero);
     RUN_TEST(test_interrupt_handler_trigger_sets_flag);
+    RUN_TEST(test_cancel_racing_settle_never_leaks_interrupt);
     RUN_TEST(test_async_executor_get_active_null_before_creation);
     RUN_TEST(test_async_executor_get_active_returns_executor_after_creation);
     RUN_TEST(test_async_executor_get_active_null_after_destruction);
