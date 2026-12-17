@@ -51,6 +51,13 @@ typedef struct {
     char *result;
 } PluginToolResult;
 
+/** Parsed command/execute result: either error alone, or output and/or submit */
+typedef struct {
+    char *output;
+    char *submit;
+    char *error;
+} PluginCommandResult;
+
 /**
  * Validate a plugin or command name.
  * Must start with a letter, be 1-64 chars, and contain only [a-zA-Z0-9-].
@@ -66,6 +73,7 @@ char *plugin_protocol_build_initialize(int protocol_version, const char *mode,
                                        const char *session_id);
 char *plugin_protocol_build_hook_event(const char *hook_name, cJSON *params);
 char *plugin_protocol_build_tool_execute(const char *name, const char *arguments);
+char *plugin_protocol_build_command_execute(const char *name, const char *args);
 char *plugin_protocol_build_shutdown(void);
 
 /* --- Response parsers --- */
@@ -73,11 +81,13 @@ char *plugin_protocol_build_shutdown(void);
 int plugin_protocol_parse_manifest(const char *json, PluginManifest *out);
 int plugin_protocol_parse_hook_response(const char *json, HookResponse *out);
 int plugin_protocol_parse_tool_result(const char *json, PluginToolResult *out);
+int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *out);
 
 /* --- Cleanup --- */
 
 void plugin_manifest_cleanup(PluginManifest *manifest);
 void plugin_tool_result_cleanup(PluginToolResult *result);
+void plugin_command_result_cleanup(PluginCommandResult *result);
 
 #ifdef __cplusplus
 }

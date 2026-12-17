@@ -86,6 +86,29 @@ char *plugin_protocol_build_tool_execute(const char *name, const char *arguments
     return json;
 }
 
+char *plugin_protocol_build_command_execute(const char *name, const char *args) {
+    if (!name) return NULL;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *params = cJSON_CreateObject();
+    if (!root || !params) {
+        cJSON_Delete(root);
+        cJSON_Delete(params);
+        return NULL;
+    }
+
+    cJSON_AddStringToObject(root, "jsonrpc", "2.0");
+    cJSON_AddStringToObject(root, "method", "command/execute");
+    cJSON_AddStringToObject(params, "name", name);
+    cJSON_AddStringToObject(params, "args", args ? args : "");
+    cJSON_AddItemToObject(root, "params", params);
+    cJSON_AddNumberToObject(root, "id", 0);
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return json;
+}
+
 char *plugin_protocol_build_shutdown(void) {
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
@@ -380,6 +403,55 @@ int plugin_protocol_parse_tool_result(const char *json, PluginToolResult *out) {
     return 0;
 }
 
+int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!json) return -1;
+
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return -1;
+
+    cJSON *rpc_error = cJSON_GetObjectItem(root, "error");
+    if (rpc_error) {
+        cJSON *msg = cJSON_GetObjectItem(rpc_error, "message");
+        out->error = strdup(cJSON_IsString(msg) ? msg->valuestring : "Plugin error");
+        cJSON_Delete(root);
+        return out->error ? 0 : -1;
+    }
+
+    cJSON *result = cJSON_GetObjectItem(root, "result");
+    if (!cJSON_IsObject(result)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+
+    int ok = 1;
+    cJSON *err = cJSON_GetObjectItem(result, "error");
+    if (cJSON_IsString(err) && err->valuestring[0]) {
+        out->error = strdup(err->valuestring);
+        ok = out->error != NULL;
+    } else {
+        cJSON *o = cJSON_GetObjectItem(result, "output");
+        cJSON *sub = cJSON_GetObjectItem(result, "submit");
+        int has_output = cJSON_IsString(o);
+        int has_submit = cJSON_IsString(sub) && sub->valuestring[0];
+        if (has_output) out->output = strdup(o->valuestring);
+        if (has_submit) out->submit = strdup(sub->valuestring);
+        if ((has_output && !out->output) || (has_submit && !out->submit)) {
+            ok = 0;
+        } else if (!has_output && !has_submit) {
+            out->error = strdup("plugin returned no output");
+            ok = out->error != NULL;
+        }
+    }
+    cJSON_Delete(root);
+    if (!ok) {
+        plugin_command_result_cleanup(out);
+        return -1;
+    }
+    return 0;
+}
+
 /* --------------------------------------------------------------------------
  * Cleanup
  * -------------------------------------------------------------------------- */
@@ -421,4 +493,12 @@ void plugin_tool_result_cleanup(PluginToolResult *result) {
     if (!result) return;
     free(result->result);
     memset(result, 0, sizeof(PluginToolResult));
+}
+
+void plugin_command_result_cleanup(PluginCommandResult *result) {
+    if (!result) return;
+    free(result->output);
+    free(result->submit);
+    free(result->error);
+    memset(result, 0, sizeof(*result));
 }

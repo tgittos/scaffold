@@ -589,6 +589,7 @@ JSON-RPC 2.0 over stdin/stdout, newline-terminated messages. Same framing as MCP
 - `initialize` → manifest (name, version, hooks, tools, commands, priority)
 - `hook/<hook_name>` → action + transformed data
 - `tool/execute` → success + result
+- `command/execute` → `output`, `submit` or `error`
 - `shutdown` → acknowledgment
 
 Plugins must be standalone executables compiled with Cosmopolitan to match scaffold's zero-dependency, cross-platform philosophy.
