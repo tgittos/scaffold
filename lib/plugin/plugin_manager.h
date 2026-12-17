@@ -107,14 +107,6 @@ char *plugin_manager_get_plugins_dir(void);
 void plugin_manager_shutdown_one(PluginManager *mgr, int index);
 
 /**
- * Validate a plugin name.
- * Must start with a letter, be 1-64 chars, and contain only [a-zA-Z0-9-].
- *
- * @return 0 if valid, -1 if invalid
- */
-int plugin_validate_name(const char *name);
-
-/**
  * Check if a plugin process is still alive (non-blocking waitpid).
  * If the process has exited, marks the plugin as uninitialized and closes FDs.
  *

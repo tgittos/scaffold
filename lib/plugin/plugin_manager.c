@@ -366,22 +366,6 @@ int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template
     return rc;
 }
 
-int plugin_validate_name(const char *name) {
-    if (!name || name[0] == '\0') return -1;
-    size_t len = strlen(name);
-    if (len > 64) return -1;
-    /* Must start with a letter */
-    if (!((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'))) return -1;
-    /* Allowlist: [a-zA-Z0-9-] */
-    for (size_t i = 0; i < len; i++) {
-        char c = name[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-') continue;
-        return -1;
-    }
-    return 0;
-}
-
 int plugin_check_alive(PluginProcess *plugin) {
     if (!plugin || plugin->pid <= 0) return 0;
 

@@ -17,6 +17,14 @@ typedef enum {
     HOOK_SKIP     = 2    /**< Discard the event (e.g. skip user message) */
 } HookAction;
 
+/** Slash command declared in a plugin manifest */
+typedef struct {
+    char *name;
+    char *description;
+    int turn;          /**< 1: runs on the executor as an unsaved turn */
+    int timeout_ms;    /**< Clamped to 120000 when turn, else 5000 */
+} PluginCommand;
+
 /** Plugin manifest parsed from initialize response */
 typedef struct {
     char *name;
@@ -26,6 +34,8 @@ typedef struct {
     int hook_count;
     ToolFunction *tools;
     int tool_count;
+    PluginCommand *commands;
+    int command_count;
     int priority;
 } PluginManifest;
 
@@ -40,6 +50,14 @@ typedef struct {
     int success;
     char *result;
 } PluginToolResult;
+
+/**
+ * Validate a plugin or command name.
+ * Must start with a letter, be 1-64 chars, and contain only [a-zA-Z0-9-].
+ *
+ * @return 0 if valid, -1 if invalid
+ */
+int plugin_validate_name(const char *name);
 
 /* --- Message builders (return heap-allocated JSON strings, caller frees) --- */
 

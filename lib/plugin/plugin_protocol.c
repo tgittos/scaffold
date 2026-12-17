@@ -1,4 +1,5 @@
 #include "plugin_protocol.h"
+#include "../ui/tui/app/ui.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -146,6 +147,22 @@ static ToolParameter *parse_plugin_tool_params(cJSON *params_array, int *count) 
     return params;
 }
 
+int plugin_validate_name(const char *name) {
+    if (!name || name[0] == '\0') return -1;
+    size_t len = strlen(name);
+    if (len > 64) return -1;
+    /* Must start with a letter */
+    if (!((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'))) return -1;
+    /* Allowlist: [a-zA-Z0-9-] */
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-') continue;
+        return -1;
+    }
+    return 0;
+}
+
 int plugin_protocol_parse_manifest(const char *json, PluginManifest *out) {
     if (!json || !out) return -1;
     memset(out, 0, sizeof(PluginManifest));
@@ -232,6 +249,52 @@ int plugin_protocol_parse_manifest(const char *json, PluginManifest *out) {
                     count++;
                 }
                 out->tool_count = count;
+            }
+        }
+    }
+
+    cJSON *commands = cJSON_GetObjectItem(result, "commands");
+    if (commands && cJSON_IsArray(commands)) {
+        int n = cJSON_GetArraySize(commands);
+        if (n > 0) {
+            out->commands = calloc(n, sizeof(PluginCommand));
+            if (out->commands) {
+                int count = 0;
+                cJSON *c = NULL;
+                cJSON_ArrayForEach(c, commands) {
+                    if (!cJSON_IsObject(c)) continue;
+
+                    cJSON *cname = cJSON_GetObjectItem(c, "name");
+                    if (!cname || !cJSON_IsString(cname)) continue;
+                    if (plugin_validate_name(cJSON_GetStringValue(cname)) != 0) {
+                        ui_printf(UI_ERR, "Warning: plugin '%s': command '%s' refused (invalid name)\n",
+                                  out->name ? out->name : "?", cJSON_GetStringValue(cname));
+                        continue;
+                    }
+
+                    cJSON *cdesc = cJSON_GetObjectItem(c, "description");
+                    cJSON *cturn = cJSON_GetObjectItem(c, "turn");
+                    cJSON *ctimeout = cJSON_GetObjectItem(c, "timeout_ms");
+
+                    char *nm = strdup(cJSON_GetStringValue(cname));
+                    char *ds = strdup((cdesc && cJSON_IsString(cdesc))
+                                          ? cJSON_GetStringValue(cdesc) : "");
+                    if (!nm || !ds) {
+                        free(nm);
+                        free(ds);
+                        continue;
+                    }
+                    PluginCommand *cmd = &out->commands[count++];
+                    cmd->name = nm;
+                    cmd->description = ds;
+                    cmd->turn = cJSON_IsTrue(cturn) ? 1 : 0;
+
+                    int cap = cmd->turn ? 120000 : 5000;
+                    double t = (ctimeout && cJSON_IsNumber(ctimeout))
+                                   ? cJSON_GetNumberValue(ctimeout) : 0;
+                    cmd->timeout_ms = t < 1 ? 5000 : (t > cap ? cap : (int)t);
+                }
+                out->command_count = count;
             }
         }
     }
@@ -344,6 +407,12 @@ void plugin_manifest_cleanup(PluginManifest *manifest) {
         free(manifest->tools[i].parameters);
     }
     free(manifest->tools);
+
+    for (int i = 0; i < manifest->command_count; i++) {
+        free(manifest->commands[i].name);
+        free(manifest->commands[i].description);
+    }
+    free(manifest->commands);
 
     memset(manifest, 0, sizeof(PluginManifest));
 }

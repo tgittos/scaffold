@@ -239,7 +239,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 
 #### `lib/plugin/` - Plugin System
 - **`plugin_manager.c/h`** - Plugin discovery (scan `~/.local/scaffold/plugins/`, rejects symlinks via `lstat`), process spawning via fork/pipe with O_CLOEXEC, name validation (rejects duplicates after handshake), crash detection via lazy `waitpid`, 10 MB response limit, schema-only tool registration as `plugin_<name>_<tool>` (execution dispatched by `tool_batch_executor.c`), IPC, graceful shutdown, and `plugin_manager_set_context()` (session mode and id sent in `initialize`). `plugin_manager_shutdown_one()` for single-plugin shutdown (used during plugin updates)
-- **`plugin_protocol.c/h`** - JSON-RPC 2.0 message builders (initialize with mode and session id, hook events, tool execute, shutdown) and response parsers (manifest, hook response, tool result)
+- **`plugin_protocol.c/h`** - JSON-RPC 2.0 message builders (initialize with mode and session id, hook events, tool execute, shutdown) and response parsers (manifest including `commands[]`, hook response, tool result); also owns `plugin_validate_name()`
 - **`hook_dispatcher.c/h`** - Generic callback-driven hook dispatch: each hook provides a context struct, `build_params()`, and `apply_result()` callback; a single `hook_dispatch_generic()` loop handles subscriber ordering, event send/receive, and STOP/SKIP/CONTINUE chain semantics; `hook_rewrite_post_llm_text()` fires `post_llm_response` for a round and replaces the caller-owned visible text with the hook's (ignored when the round had no visible text); `turn_end` is dispatched by `async_executor.c` when a turn settles
 
 #### `plugins/` - First-Party Plugins (Cosmopolitan C)
