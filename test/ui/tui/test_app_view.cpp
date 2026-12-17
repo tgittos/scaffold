@@ -52,15 +52,17 @@ static void test_footer_text(void) {
     st.completion_tokens = 20;
     TEST_ASSERT_EQUAL_STRING("  └ 5 tokens       520 session", footer_left(st, false).c_str());
     TEST_ASSERT_EQUAL_STRING("● Working...", footer_left(st, true).c_str());
+    TEST_ASSERT_EQUAL_STRING("", footer_agents(st).c_str());
     st.agents = {{"build the thing", 4}};
-    TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)       520 tokens", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  └ 5 tokens       520 session", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)", footer_agents(st).c_str());
     st.agents = {{"review", 134}, {"fix", 3600}};
-    TEST_ASSERT_EQUAL_STRING("  2 agents: review (2m14s), fix (60m00s)       520 tokens", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  2 agents: review (2m14s), fix (60m00s)", footer_agents(st).c_str());
     st.agents = {{"sleep 30", 3, true}};
-    TEST_ASSERT_EQUAL_STRING("  1 task: sleep 30 (3s)       520 tokens", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  1 task: sleep 30 (3s)", footer_agents(st).c_str());
     st.agents = {{"review", 5}, {"make test", 61, true}, {"sleep 30", 3, true}};
-    TEST_ASSERT_EQUAL_STRING("  1 agent, 2 tasks: review (5s), make test (1m01s), sleep 30 (3s)       520 tokens",
-                             footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  1 agent, 2 tasks: review (5s), make test (1m01s), sleep 30 (3s)",
+                             footer_agents(st).c_str());
     TEST_ASSERT_EQUAL_STRING("", footer_right(Status{}).c_str());
 }
 
@@ -79,6 +81,13 @@ static void test_idle_prompt_and_footer(void) {
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
+
+    s.status.agents = {{"review", 25}};
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(5, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "1 agent: review (25s)"));
+    TEST_ASSERT_EQUAL_STRING(">", l[3].c_str());
 }
 
 static void test_non_interactive_renders_no_prompt(void) {

@@ -147,9 +147,11 @@ Element tool_row(const ToolRowProps& p, Hooks& h) {
 Element activity_row(const AppState& s) {
     /* A running tool's row carries its own spinner. */
     if (s.busy && !s.tools.empty()) return nullptr;
-    const std::string left = footer_left(s.status, s.busy);
-    if (left.empty()) return nullptr;
-    return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, left);
+    std::vector<Element> rows;
+    for (const std::string& line : {footer_left(s.status, s.busy), s.busy ? std::string() : footer_agents(s.status)})
+        if (!line.empty()) rows.push_back(Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line));
+    if (rows.empty()) return nullptr;
+    return Box({.direction = FlexDirection::Column}, std::move(rows));
 }
 
 constexpr int kWheelRows = 3;
@@ -195,6 +197,15 @@ Element render_item(const TranscriptItem& item) {
 std::string footer_left(const Status& s, bool busy) {
     const int session = s.prompt_tokens + s.completion_tokens;
     if (busy) return "● Working...";
+    if (s.last_response_tokens > 0) {
+        std::string line = "  └ " + tokens(s.last_response_tokens) + " tokens";
+        if (session > 0) line += "       " + tokens(session) + " session";
+        return line;
+    }
+    return "";
+}
+
+std::string footer_agents(const Status& s) {
     if (!s.agents.empty()) {
         const size_t n = s.agents.size();
         size_t shells = 0;
@@ -212,12 +223,6 @@ std::string footer_left(const Status& s, bool busy) {
             line += truncate(s.agents[i].task, 20, Truncate::End, "...") + " (" + elapsed(s.agents[i].elapsed) + ")";
         }
         if (n > 3) line += ", +" + std::to_string(n - 3) + " more";
-        if (session > 0) line += "       " + tokens(session) + " tokens";
-        return line;
-    }
-    if (s.last_response_tokens > 0) {
-        std::string line = "  └ " + tokens(s.last_response_tokens) + " tokens";
-        if (session > 0) line += "       " + tokens(session) + " session";
         return line;
     }
     return "";
