@@ -3,8 +3,6 @@
 
 #include "conversation_tracker.h"
 
-#define ROLLING_SUMMARY_MAX_TOKENS 800
-#define ROLLING_SUMMARY_TARGET_TOKENS 600
 
 // Compaction thresholds as fractions of context window
 #define COMPACTION_TRIGGER_THRESHOLD 0.75f   // Trigger when context reaches 75%
@@ -32,28 +30,18 @@ void rolling_summary_track_files(RollingSummary* summary,
  * when there is nothing to show. Caller frees. */
 char* rolling_summary_render(const RollingSummary* summary);
 
-/**
- * Generate or update a rolling summary of messages about to be trimmed.
- *
- * @param api_url The LLM API URL to use for summarization
- * @param api_key The API key for authentication
- * @param api_type The API type (0=OpenAI, 1=Anthropic, 2=Local)
- * @param model The model to use for summarization
- * @param messages The messages to summarize (oldest messages being trimmed)
- * @param message_count Number of messages to summarize
- * @param existing_summary Previous rolling summary to merge with (may be NULL)
- * @param out_summary Output: newly allocated summary text (caller must free)
- * @return 0 on success, -1 on failure
- */
-int generate_rolling_summary(
-    const char* api_url,
-    const char* api_key,
-    int api_type,
-    const char* model,
-    const ConversationMessage* messages,
-    int message_count,
-    const char* existing_summary,
-    char** out_summary
-);
+struct SessionConfig;
+
+/* Summarize messages (merging existing_summary, which may be NULL) with one
+ * streamed request to config's provider and model. The response budget is
+ * config->max_tokens when set, otherwise what the window leaves after the
+ * summary prompt. Fails when the reply has no text, such as a reasoning model
+ * that spent the budget thinking. On success *out_summary is newly allocated.
+ * Returns 0 on success, -1 on failure. */
+int generate_rolling_summary(const struct SessionConfig* config,
+                             const ConversationMessage* messages,
+                             int message_count,
+                             const char* existing_summary,
+                             char** out_summary);
 
 #endif // ROLLING_SUMMARY_H

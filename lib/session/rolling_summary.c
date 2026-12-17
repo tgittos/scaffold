@@ -2,6 +2,7 @@
 #define LOG_MODULE_STR "context"
 #include "../util/log.h"
 #include "rolling_summary.h"
+#include "session_manager.h"
 #include "../llm/llm_provider.h"
 #include "../llm/llm_client.h"
 #include "token_manager.h"
@@ -12,7 +13,7 @@
 #include <cJSON.h>
 
 #define SUMMARY_INITIAL_BUFFER_SIZE 8192
-#define SUMMARY_MAX_RESPONSE_TOKENS 500
+#define SUMMARY_SYSTEM_PROMPT "You summarize conversations. Reply in plain text."
 
 void rolling_summary_init(RollingSummary* summary) {
     if (summary == NULL) return;
@@ -230,168 +231,121 @@ static char* build_summary_prompt(const char* formatted_messages, const char* ex
     return prompt;
 }
 
-static char* extract_content_from_response(const char* response_data, int api_type) {
-    if (response_data == NULL) {
-        return NULL;
+/* Same rule as a conversation turn's response budget. */
+static int summary_response_budget(const SessionConfig* config, const char* prompt) {
+    if (config->max_tokens != -1) {
+        return config->max_tokens;
     }
-
-    cJSON* root = cJSON_Parse(response_data);
-    if (root == NULL) {
-        LOG_ERROR("Failed to parse summary response JSON");
-        return NULL;
+    SessionData request;
+    memset(&request, 0, sizeof(request));
+    request.config.system_prompt = (char*)SUMMARY_SYSTEM_PROMPT;
+    TokenConfig token_config;
+    token_config_init(&token_config, config->context_window);
+    TokenUsage usage;
+    if (calculate_token_allocation(&request, prompt, &token_config, &usage) != 0) {
+        return token_config.min_response_tokens;
     }
-
-    char* content = NULL;
-
-    if (api_type == 1) {
-        cJSON* content_array = cJSON_GetObjectItem(root, "content");
-        if (cJSON_IsArray(content_array) && cJSON_GetArraySize(content_array) > 0) {
-            cJSON* first_block = cJSON_GetArrayItem(content_array, 0);
-            cJSON* text = cJSON_GetObjectItem(first_block, "text");
-            if (cJSON_IsString(text) && text->valuestring != NULL) {
-                content = strdup(text->valuestring);
-            }
-        }
-    } else {
-        cJSON* choices = cJSON_GetObjectItem(root, "choices");
-        if (cJSON_IsArray(choices) && cJSON_GetArraySize(choices) > 0) {
-            cJSON* first_choice = cJSON_GetArrayItem(choices, 0);
-            cJSON* message = cJSON_GetObjectItem(first_choice, "message");
-            if (message != NULL) {
-                cJSON* text = cJSON_GetObjectItem(message, "content");
-                if (cJSON_IsString(text) && text->valuestring != NULL) {
-                    content = strdup(text->valuestring);
-                }
-            }
-        }
-    }
-
-    cJSON_Delete(root);
-    return content;
+    return usage.available_response_tokens;
 }
 
-static char* build_api_request_json(int api_type, const char* model, const char* prompt) {
-    cJSON* root = cJSON_CreateObject();
-    if (root == NULL) {
-        return NULL;
+typedef struct {
+    StreamingContext* ctx;
+    const LLMProvider* provider;
+} SummaryStream;
+
+static void summary_sse_data(const char* data, size_t len, void* user_data) {
+    SummaryStream* stream = user_data;
+    if (data != NULL && len > 0 && stream->provider->parse_stream_event != NULL) {
+        stream->provider->parse_stream_event(stream->provider, stream->ctx, data, len);
     }
-
-    cJSON_AddStringToObject(root, "model", model);
-    cJSON_AddNumberToObject(root, "max_tokens", SUMMARY_MAX_RESPONSE_TOKENS);
-
-    if (api_type == 1) {
-        cJSON* messages = cJSON_CreateArray();
-        cJSON* user_msg = cJSON_CreateObject();
-        cJSON_AddStringToObject(user_msg, "role", "user");
-        cJSON_AddStringToObject(user_msg, "content", prompt);
-        cJSON_AddItemToArray(messages, user_msg);
-        cJSON_AddItemToObject(root, "messages", messages);
-    } else {
-        cJSON* messages = cJSON_CreateArray();
-        cJSON* user_msg = cJSON_CreateObject();
-        cJSON_AddStringToObject(user_msg, "role", "user");
-        cJSON_AddStringToObject(user_msg, "content", prompt);
-        cJSON_AddItemToArray(messages, user_msg);
-        cJSON_AddItemToObject(root, "messages", messages);
-    }
-
-    char* json_str = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    return json_str;
 }
 
-int generate_rolling_summary(
-    const char* api_url,
-    const char* api_key,
-    int api_type,
-    const char* model,
-    const ConversationMessage* messages,
-    int message_count,
-    const char* existing_summary,
-    char** out_summary
-) {
-    if (api_url == NULL || model == NULL || messages == NULL ||
-        message_count <= 0 || out_summary == NULL) {
+static size_t summary_http_chunk(const char* data, size_t size, void* user_data) {
+    if (data == NULL || size == 0 || streaming_process_chunk(user_data, data, size) != 0) {
+        return 0;
+    }
+    return size;
+}
+
+int generate_rolling_summary(const SessionConfig* config,
+                             const ConversationMessage* messages,
+                             int message_count,
+                             const char* existing_summary,
+                             char** out_summary) {
+    if (config == NULL || config->api_url == NULL || config->model == NULL ||
+        messages == NULL || message_count <= 0 || out_summary == NULL) {
         return -1;
     }
-
     *out_summary = NULL;
 
-    // Skip summary generation for local AI without authentication
-    // (they may not support the chat completions format needed for summarization)
-    if (api_key == NULL && api_type == 2) {
-        LOG_INFO("Skipping rolling summary: local AI without authentication");
+    ProviderRegistry* registry = get_provider_registry();
+    LLMProvider* provider = registry ? detect_provider_for_url(registry, config->api_url) : NULL;
+    if (provider == NULL || provider->build_streaming_request_json == NULL) {
+        LOG_ERROR("Summary: no streaming provider for %s", config->api_url);
         return -1;
     }
 
     char* formatted_messages = format_messages_for_summary(messages, message_count);
     if (formatted_messages == NULL) {
-        LOG_ERROR("Failed to format messages for summary");
         return -1;
     }
-
     char* prompt = build_summary_prompt(formatted_messages, existing_summary);
     free(formatted_messages);
     if (prompt == NULL) {
-        LOG_ERROR("Failed to build summary prompt");
         return -1;
+    }
+
+    ConversationHistory empty_history = {0};
+    SystemPromptParts system = {.base_prompt = SUMMARY_SYSTEM_PROMPT, .dynamic_context = NULL};
+    char* post_data = provider->build_streaming_request_json(
+        provider, config->model, &system, &empty_history, prompt,
+        summary_response_budget(config, prompt), NULL);
+    free(prompt);
+    if (post_data == NULL) {
+        return -1;
+    }
+
+    StreamingContext* ctx = streaming_context_create();
+    if (ctx == NULL) {
+        free(post_data);
+        return -1;
+    }
+    SummaryStream stream = {.ctx = ctx, .provider = provider};
+    ctx->user_data = &stream;
+    ctx->on_sse_data = summary_sse_data;
+
+    struct StreamingHTTPConfig http_config = {
+        .base = DEFAULT_STREAMING_HTTP_CONFIG.base,
+        .stream_callback = summary_http_chunk,
+        .callback_data = ctx,
+        .stall_timeout_seconds = DEFAULT_STREAMING_HTTP_CONFIG.stall_timeout_seconds
+    };
+
+    char refreshed_key[4096];
+    const char* api_key = llm_client_refresh_credential(refreshed_key, sizeof(refreshed_key)) == 0
+                              ? refreshed_key
+                              : config->api_key;
+    const char* headers[8] = {0};
+    if (provider->build_headers != NULL) {
+        provider->build_headers(provider, api_key, headers, 8);
     }
 
     LOG_INFO("Generating rolling summary for %d messages", message_count);
-    LOG_DEBUG("Summary prompt: %.200s...", prompt);
-
-    char* post_data = build_api_request_json(api_type, model, prompt);
-    free(prompt);
-    if (post_data == NULL) {
-        LOG_ERROR("Failed to build API request JSON");
-        return -1;
-    }
-
-    LOG_DEBUG("Summary API request: %s", post_data);
-
-    const char* hdrs[8] = {0};
-    ProviderRegistry* provider_reg = get_provider_registry();
-    LLMProvider* provider = provider_reg
-        ? detect_provider_for_url(provider_reg, api_url)
-        : NULL;
-    if (provider && provider->build_headers) {
-        provider->build_headers(provider, api_key, hdrs, 8);
-    } else {
-        static _Thread_local char auth_hdr[512];
-        if (api_key) {
-            snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", api_key);
-            hdrs[0] = auth_hdr;
-        }
-    }
-
-    struct HTTPResponse response = {0};
-    int result = llm_client_send(api_url, hdrs, post_data, &response);
+    int rc = llm_client_send_streaming(config->api_url, headers, post_data, &http_config);
     free(post_data);
+    if (provider->cleanup_stream_state != NULL) {
+        provider->cleanup_stream_state(provider);
+    }
 
-    if (result != 0) {
-        LOG_ERROR("Summary API request failed with code %d", result);
-        cleanup_response(&response);
+    if (rc != 0 || ctx->state == STREAM_STATE_ERROR || ctx->text_len == 0) {
+        LOG_ERROR("Summary failed: %s (stop reason %s)",
+                  ctx->error_message ? ctx->error_message : rc != 0 ? "request failed" : "no text in reply",
+                  ctx->stop_reason ? ctx->stop_reason : "none");
+        streaming_context_free(ctx);
         return -1;
     }
 
-    if (response.data == NULL || response.size == 0) {
-        LOG_ERROR("Empty response from summary API");
-        cleanup_response(&response);
-        return -1;
-    }
-
-    LOG_DEBUG("Summary API response: %.500s...", response.data);
-
-    char* summary_content = extract_content_from_response(response.data, api_type);
-    cleanup_response(&response);
-
-    if (summary_content == NULL) {
-        LOG_ERROR("Failed to extract summary content from response");
-        return -1;
-    }
-
-    LOG_DEBUG("Generated summary: %.200s...", summary_content);
-
-    *out_summary = summary_content;
-    return 0;
+    *out_summary = strndup(ctx->text_content, ctx->text_len);
+    streaming_context_free(ctx);
+    return *out_summary != NULL ? 0 : -1;
 }
