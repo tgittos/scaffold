@@ -395,6 +395,7 @@ The test directory mirrors the source structure:
 - **`test_jwt_decode.c`** - JWT decode tests (nested claims, missing keys, malformed JWT, null safety)
 - **`test_openai_oauth_provider.c`** - OpenAI OAuth provider tests (provider name, auth URL, unified vtable structure)
 - **`test_oauth_callback_server.c`** - OAuth callback server tests (success callback, error, missing params, timeout)
+- **`test_oauth_local.c`** - Headless detection (SSH, display-less Linux)
 
 #### `test/plugin/` - Plugin System Tests
 - **`test_plugin_protocol.c`** - Protocol serialization tests (16 tests: all JSON-RPC builders and response parsers)
