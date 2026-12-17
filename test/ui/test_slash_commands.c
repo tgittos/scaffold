@@ -308,7 +308,7 @@ void test_compact_is_turn_command(void) {
     TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/compact"));
 }
 
-void test_compact_trims_conversation(void) {
+void test_compact_keeps_conversation_when_summary_fails(void) {
     slash_commands_init(NULL);
     AgentSession *session = make_session();
     for (int i = 0; i < 20; i++) {
@@ -322,8 +322,8 @@ void test_compact_trims_conversation(void) {
     run_captured(session, "/compact", &rc, captured, sizeof(captured));
 
     TEST_ASSERT_EQUAL_INT(0, rc);
-    TEST_ASSERT_EQUAL_size_t(10, session->session_data.conversation.count);
-    TEST_ASSERT_NOT_NULL(strstr(captured, "Summary failed; dropped 10 messages"));
+    TEST_ASSERT_EQUAL_size_t(20, session->session_data.conversation.count);
+    TEST_ASSERT_NOT_NULL(strstr(captured, "Summary failed; nothing was compacted (all 20 messages kept)"));
     free_session(session);
 }
 
@@ -366,7 +366,7 @@ int main(void) {
     RUN_TEST(test_clear_empty_session_reports_zero);
     RUN_TEST(test_new_is_alias_for_clear);
     RUN_TEST(test_compact_is_turn_command);
-    RUN_TEST(test_compact_trims_conversation);
+    RUN_TEST(test_compact_keeps_conversation_when_summary_fails);
     RUN_TEST(test_compact_small_conversation_is_noop);
 
     return UNITY_END();

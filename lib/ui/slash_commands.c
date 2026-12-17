@@ -215,13 +215,18 @@ static int handle_compact(const char *args, AgentSession *session) {
     CompactionConfig config;
     compaction_config_init(&config);
     CompactionResult result;
-    if (compact_conversation_to_recent(data, &config, &result) != COMPACT_SUCCESS_TRIMMED) {
+    const int rc = compact_conversation_to_recent(data, &config, &result);
+    if (rc == COMPACT_ERROR) {
+        ui_printf(UI_OUT, "Summary failed; nothing was compacted (all %zu messages kept).\n",
+                  data->conversation.count);
+        return 0;
+    }
+    if (rc != COMPACT_SUCCESS_TRIMMED) {
         ui_printf(UI_OUT, "Nothing to compact: all %zu messages are recent.\n", data->conversation.count);
         return 0;
     }
     status_line_invalidate_context();
-    ui_printf(UI_OUT, result.summarized ? "Compacted %d messages into the summary: ~%d -> ~%d tokens.\n"
-                                        : "Summary failed; dropped %d messages: ~%d -> ~%d tokens.\n",
+    ui_printf(UI_OUT, "Compacted %d messages into the summary: ~%d -> ~%d tokens.\n",
               result.messages_trimmed, before, conversation_tokens(data));
     return 0;
 }
