@@ -127,6 +127,8 @@ Internal flags used by the orchestrator/subagent system (not for direct user inv
 
 **Fix flaky tests**: Flaky tests are as bad as segfaults; they completely break the CI/CD system and must be fixed immediately.
 
+**No shelling out to `rm`**: Code and tests never run `rm` through `system()`, `popen()` or a spawned shell; Cosmopolitan's `system()` builtin `rm` rejects `-r`. Remove a temp tree with `nftw(path, cb, 8, FTW_DEPTH | FTW_PHYS)` calling `remove()`.
+
 ```bash
 # Build, then run full suite (preferred)
 ./scripts/build.sh && ./scripts/run_tests.sh
