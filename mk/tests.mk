@@ -445,6 +445,10 @@ $(eval $(call def_test,herdr_state,plugin/test_herdr_state,))
 $(TEST_herdr_state_TARGET): $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) | plugins
 	$(CC) -o $@ $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) -lpthread
 
+$(eval $(call def_test,speak,plugin/test_speak,plugins/speak/speak.c))
+$(TEST_speak_TARGET): $(TEST_speak_OBJECTS) $(CJSON_LIB)
+	$(CC) -o $@ $(TEST_speak_OBJECTS) $(CJSON_LIB)
+
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
