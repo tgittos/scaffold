@@ -450,6 +450,11 @@ $(eval $(call def_test,herdr_state,plugin/test_herdr_state,))
 $(TEST_herdr_state_TARGET): $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) | plugins
 	$(CC) -o $@ $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) -lpthread
 
+# voice-capture core compiles the plugin sources directly (no plugin binary needed).
+$(eval $(call def_test,voice_capture,plugin/test_voice_capture,plugins/voice-capture/voice.c plugins/voice-capture/transcribe.c $(TESTDIR)/mock_api_server.c $(CACERT_SOURCE)))
+$(TEST_voice_capture_TARGET): $(TEST_voice_capture_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
+	$(CC) -o $@ $(TEST_voice_capture_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) -lm -lpthread
+
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \

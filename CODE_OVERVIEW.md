@@ -247,6 +247,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 Built to `out/plugins/`. Not embedded in the scaffold binary — users install by copying to `~/.local/scaffold/plugins/`.
 
 - **`plugins/herdr-state/`** - herdr state plugin. Reports `working` / `idle` to herdr's Unix-socket API from a background sender thread; active only in `repl` mode with `HERDR_ENV`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` set
+- **`plugins/voice-capture/`** - voice-capture config, recording-stop and transcription code: `voice.c` (config, pause detection, WAV writing, transcription parsing, abandon-aware child wait) and `transcribe.c` (libcurl multipart POST to the STT endpoint)
 - **`plugins/session-transcript/`** - Session transcript plugin. Records user messages, model responses, and tool calls to per-session markdown files. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`
 
 #### `lib/mcp/` - Model Context Protocol
@@ -405,6 +406,7 @@ The test directory mirrors the source structure:
 - **`test_plugin_manager.c`** - Plugin manager tests (init, discover, symlink rejection, shutdown, send_request, execute_tool, name validation, alive check; `notifications/interrupt` written whole or dropped on a full pipe without blocking; against a shell-script plugin, messages sent before and after a reply are handled and the reply still returned, `input/submit` dropped unless enabled, an idle `plugin_manager_pump()` read, and a status cleared when the plugin exits)
 - **`test_plugin_integration.c`** - Plugin integration tests
 - **`test_herdr_state.c`** - Drives the built `out/plugins/herdr-state` binary against a mock Unix-socket server (message contents, repl-only gating, dead and slow sockets, state coalescing, retry, no reply to a notification)
+- **`test_voice_capture.c`** - Voice-capture core: config parsing, pause detection (all-zero stop at 2 s, no-speech stop at 5 s, gated, paused, capped, partial frames), WAV header, transcription parsing, `voice_wait_child()` abandonment (stdin line, closed fd, whole process group) and group kill after the child exits or is killed, `voice_transcribe()` against the mock API server (including the 1 MiB body cap, timeout, hang-up abandon and the http/https restriction)
 - **`test_turn_end.c`** - `initialize` mode/session id and `turn_end` firing once per turn (completed, interrupted, error, context full) through the async executor; after a Ctrl+C the executor waits for the `turn_end` reply, and a Ctrl+C while it hangs cuts it short
 - **`test_hook_dispatcher.c`** - Hook dispatch tests (11 tests: no-plugin, no-subscriber, priority ordering, uninitialized skip)
 
