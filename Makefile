@@ -107,6 +107,7 @@ clean:
 	rm -rf $(OUTDIR)
 	@$(MAKE) -C plugins/session-transcript clean 2>/dev/null || true
 	@$(MAKE) -C plugins/herdr-state clean 2>/dev/null || true
+	@$(MAKE) -C plugins/speak clean 2>/dev/null || true
 	rm -f $(OBJECTS) $(ALL_TEST_TARGETS)
 	rm -f src/*.o src/*/*.o src/*/*/*.o test/*.o test/*/*.o test/unity/*.o
 	rm -f plugins/speak/*.o plugins/speak/*.o.d plugins/speak/.aarch64/*.o plugins/speak/.aarch64/*.o.d
@@ -152,9 +153,14 @@ $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
 # PLUGINS
 # =============================================================================
 
-plugins: $(CJSON_LIB)
+SPEAK_OBJECTS := $(addprefix plugins/speak/,speak.o speaker.o)
+
+plugins: $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) $(CACERT_SOURCE) $(SPEAK_OBJECTS)
 	@$(MAKE) -C plugins/session-transcript CJSON_DIR="$(abspath $(CJSON_DIR))"
 	@$(MAKE) -C plugins/herdr-state CJSON_DIR="$(abspath $(CJSON_DIR))"
+	@$(MAKE) -C plugins/speak CJSON_DIR="$(abspath $(CJSON_DIR))" \
+	    OBJECTS="$(abspath $(SPEAK_OBJECTS))" CACERT_SOURCE="$(abspath $(CACERT_SOURCE))" \
+	    NET_LIBS="$(abspath $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB))"
 
 # =============================================================================
 # PHONY

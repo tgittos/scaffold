@@ -382,6 +382,52 @@ cp out/plugins/session-transcript ~/.local/scaffold/plugins/
 
 Transcripts are written to `~/.local/scaffold/transcripts/` (one markdown file per session).
 
+### Speak
+
+Reads the agent's final answers aloud through an OpenAI-compatible `/v1/audio/speech` endpoint. Source is in `plugins/speak/`.
+
+- `/speak` turns speech on: it plays "Speech on." and prints `Speech on. Answers will be read aloud.`, or prints `speech failed: <reason>` and stays off. `/speak` again turns it off. `/speak stop` silences the current answer and leaves speech on. Speech starts off in every session.
+- The model can switch speech itself with the `speak_mode` tool (`{"on": boolean}`; result `{"speak_mode":"on"}` or `{"speak_mode":"off"}`). On does what `/speak` does, but checks the endpoint with a 2 s connect only (the tool call has 5 s), reporting `speech failed: <reason>` when it cannot connect, and plays no "Speech on."; on while on and off while off succeed unchanged; off stops playback. Every `context_enhance` call appends one line to the dynamic context saying whether speak mode is on (with a request to keep answers short and free of tables, code blocks and long lists) or off.
+- A final answer is a round with visible text and no tool calls; text in rounds that call tools is not spoken. Code blocks are announced as "code block" and bare URLs as "link"; markdown punctuation is dropped. Each paragraph is synthesized and played in turn while the agent carries on.
+- A new answer replaces one still playing. A new user message, an interrupted turn, `/speak` off and scaffold exiting stop playback.
+- Failures after `/speak` is on are appended to `~/.local/scaffold/logs/speak.log`, one line each starting with a local `YYYY-MM-DD HH:MM:SS` timestamp. A connection failure names the endpoint, for example `Couldn't connect to server (http://127.0.0.1:17801/v1/audio/speech)`; a player failure names the player and the first line of its stderr, for example `paplay failed: exit 1: Connection failure: Connection refused`. Scaffold never prints the `api_key` value, and everything in `endpoint` up to its last `@`, and its query string and fragment, are removed from messages and the log; a server's error body is shown as returned. The most recent failed answer also shows on screen with the next hook reply (the next message or round) as `speak: last answer wasn't spoken: <reason>`, once; a later success shows nothing.
+
+Requirements: on Linux, `pulseaudio-utils` (`paplay`) or `pipewire-bin` (`pw-play`); `/speak` reports which to install when neither is on `PATH`. Nothing extra on macOS (`afplay`).
+
+Configuration via `~/.local/scaffold/speak.conf` (defaults shown; `speed` 0.25–4.0, `max_time` 1–25 seconds per paragraph; an invalid value keeps the current one):
+
+```
+endpoint=http://127.0.0.1:17801/v1/audio/speech
+model=mlx-community--Kokoro-82M-bf16
+voice=af_heart
+speed=1.0
+api_key=
+max_time=25
+response_format=
+```
+
+Settings `/speak` can't use are reported when it turns speech on, as `speak.conf: speed=9 rejected, keeping 1; unknown key bogus; line 3 not understood`, and appended to `speak.log`. A rejected setting keeps its previous value. The same text is shown again only if it changes; a clean file resets that. A rejected `api_key` names the key only. A line longer than 1023 bytes, or containing a NUL byte, is skipped whole and reported as `line N too long` or `line N has a NUL byte`.
+
+`response_format` is unset by default and then sent in no request; `wav` or `mp3` is sent as `response_format` and names the audio file's extension. Any other value is ignored.
+
+With `api_key` set, requests send `Authorization: Bearer <key>`. Only `http` and `https` endpoints are used; any other scheme fails with `Unsupported protocol (<endpoint>)`.
+
+Setup: speak needs a server that implements `POST /v1/audio/speech` (JSON `model`, `input`, `voice`, optional `speed` and `response_format`) and answers with audio bytes. Fill the keys in from the provider's docs or model listing:
+
+- `endpoint`: the full speech URL, path included. The defaults point at a local server on `127.0.0.1:17801`.
+- `model`: a text-to-speech model ID the server lists. `voice`: a voice that model accepts.
+- `api_key`: needed when the provider requires an API key; it is sent as a bearer token. A server that needs none can leave it empty.
+- `response_format`: `wav` or `mp3`, whichever the server can return. Unset means the server's default, and some servers then return raw PCM, which can't be played.
+
+Check it by running `/speak` and listening for "Speech on."; on failure it prints `speech failed: <reason>` and the reason says what to fix. `Couldn't connect to server (<endpoint>)` means `endpoint`. `HTTP 401` or `HTTP 403` means `api_key`. `HTTP 400` or `HTTP 404` means `model`, `voice` or `response_format`; the server's message follows. `paplay failed: exit 1: ...` or the `pw-play` equivalent means the player can't read the audio, so change `response_format`; on Linux `paplay` reads MP3 only through libsndfile 1.2 or newer (Ubuntu 24.04 and Debian 12 verified, Ubuntu 22.04's 1.0.31 can't). `speak.conf` is re-read each time `/speak` turns speech on, so after editing it run `/speak` off and on.
+
+Build and install (version is compiled in from git tags via `plugin-speak-v*`):
+
+```bash
+make plugins
+cp out/plugins/speak ~/.local/scaffold/plugins/
+```
+
 ### herdr state
 
 Reports the agent's state to [herdr](https://herdr.dev), the terminal workspace manager, so the pane running scaffold shows whether the agent is working or idle. Source is in `plugins/herdr-state/`.

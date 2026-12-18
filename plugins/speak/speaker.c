@@ -399,6 +399,29 @@ int speaker_say(const SpeakConfig *c, const char *text, int stdin_fd, int wake_f
     }
 }
 
+int speaker_reachable(const SpeakConfig *c, char *err, size_t err_len) {
+    CURL *h = curl_easy_init();
+    if (!h) {
+        snprintf(err, err_len, "%s", curl_easy_strerror(CURLE_FAILED_INIT));
+        return -1;
+    }
+    struct curl_blob ca = {
+        .data = (void *)embedded_cacert_data, .len = embedded_cacert_size, .flags = CURL_BLOB_NOCOPY};
+    curl_easy_setopt(h, CURLOPT_URL, c->endpoint);
+    curl_easy_setopt(h, CURLOPT_CONNECT_ONLY, 1L);
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 2L);
+    curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(h, CURLOPT_CAINFO_BLOB, &ca);
+    CURLcode rc = curl_easy_perform(h);
+    curl_easy_cleanup(h);
+    if (rc == CURLE_OK) return 0;
+    char shown[sizeof(c->endpoint)];
+    speak_redact_endpoint(c->endpoint, shown, sizeof(shown));
+    snprintf(err, err_len, "%s (%s)", curl_easy_strerror(rc), shown);
+    return -1;
+}
+
 void speaker_sweep_stale(const char *tmpdir) {
     DIR *d = opendir(tmpdir);
     if (!d) return;

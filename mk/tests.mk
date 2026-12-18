@@ -209,6 +209,9 @@ $(eval $(call def_test,log,utils/test_log,$(LIBDIR)/util/log.c $(LIBDIR)/util/de
 $(eval $(call def_test,terminal,utils/test_terminal,$(LIBDIR)/ui/terminal.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
 $(eval $(call def_test_lib,slash_commands,ui/test_slash_commands,))
 $(eval $(call def_test_lib,plugin_command,ui/test_plugin_command,))
+# Drives the built out/plugins/speak binary, so the plugins target runs first.
+$(eval $(call def_test_lib,speak_cancel,ui/test_speak_cancel,))
+$(TEST_speak_cancel_TARGET): | plugins
 
 $(TEST_config_TARGET): $(TEST_config_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_config_OBJECTS) $(CJSON_LIB) -lpthread
@@ -445,6 +448,11 @@ $(eval $(call def_test,herdr_state,plugin/test_herdr_state,))
 $(TEST_herdr_state_TARGET): $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) | plugins
 	$(CC) -o $@ $(TEST_herdr_state_OBJECTS) $(CJSON_LIB) -lpthread
 
+# Drives the built out/plugins/speak binary, so the plugins target runs first.
+$(eval $(call def_test,speak_plugin,plugin/test_speak_plugin,$(TESTDIR)/mock_api_server.c))
+$(TEST_speak_plugin_TARGET): $(TEST_speak_plugin_OBJECTS) $(CJSON_LIB) | plugins
+	$(CC) -o $@ $(TEST_speak_plugin_OBJECTS) $(CJSON_LIB) -lpthread
+
 $(eval $(call def_test,speak,plugin/test_speak,plugins/speak/speak.c))
 $(TEST_speak_TARGET): $(TEST_speak_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_speak_OBJECTS) $(CJSON_LIB)
@@ -460,7 +468,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status iterative_loop_hooks \
-    slash_commands plugin_command task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
+    slash_commands plugin_command speak_cancel task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context oauth_local image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
     goap_state plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap
 
@@ -558,13 +566,13 @@ check-embedded-docs: $(TARGET)
 
 # Excluded: HTTP (network), Python (embedded stdlib/init), subagent and background_task (fork/exec),
 # threads (message_poller, async_executor), tools_system/ralph (python_interpreter_init),
-# recap (uses timeout + SIGPIPE)
+# recap (uses timeout + SIGPIPE), speak_cancel (forks the plugin, runs a listening socket thread)
 VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_python_tool_TARGET) $(TEST_python_integration_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_ralph_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
-    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_turn_end_TARGET) \
+    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_speak_cancel_TARGET) $(TEST_turn_end_TARGET) \
     $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))
