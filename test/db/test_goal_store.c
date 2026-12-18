@@ -3,6 +3,7 @@
 #include "util/uuid_utils.h"
 #include "util/app_home.h"
 #include "../test_fs_utils.h"
+#include <cJSON.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -388,6 +389,96 @@ void test_goal_store_list_by_project_null_params(void) {
     TEST_ASSERT_NULL(goal_store_list_by_project(g_store, "p", NULL));
 }
 
+static GoalCheckRun make_run(const char *goal_id, const char *key, int exit_status,
+                             time_t started_at, const char *tail) {
+    GoalCheckRun run = {
+        .goal_id = goal_id, .key = key, .command = "make test",
+        .exit_status = exit_status, .started_at = started_at,
+        .finished_at = started_at + 1, .commit_sha = "abc123",
+        .tree_dirty = 1, .output_tail = tail,
+    };
+    return run;
+}
+
+void test_goal_store_latest_checks_empty(void) {
+    char *json = goal_store_latest_checks(g_store, "no-such-goal");
+    TEST_ASSERT_NOT_NULL(json);
+    TEST_ASSERT_EQUAL_STRING("{}", json);
+    free(json);
+}
+
+void test_goal_store_record_check_and_read_latest(void) {
+    GoalCheckRun run = make_run("g1", "tests_pass", 0, 100, "ok");
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &run));
+
+    char *json = goal_store_latest_checks(g_store, "g1");
+    cJSON *obj = cJSON_Parse(json);
+    cJSON *entry = cJSON_GetObjectItemCaseSensitive(obj, "tests_pass");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(entry, "passed")));
+    TEST_ASSERT_EQUAL(0, cJSON_GetObjectItem(entry, "exit_status")->valueint);
+    TEST_ASSERT_EQUAL(101, cJSON_GetObjectItem(entry, "finished_at")->valueint);
+    TEST_ASSERT_EQUAL_STRING("ok", cJSON_GetObjectItem(entry, "output_tail")->valuestring);
+    cJSON_Delete(obj);
+    free(json);
+}
+
+void test_goal_store_latest_check_wins_by_start_time(void) {
+    GoalCheckRun later_fail = make_run("g1", "t", 1, 200, "fail");
+    GoalCheckRun earlier_pass = make_run("g1", "t", 0, 100, "pass");
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &later_fail));
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &earlier_pass));
+
+    char *json = goal_store_latest_checks(g_store, "g1");
+    cJSON *obj = cJSON_Parse(json);
+    cJSON *entry = cJSON_GetObjectItemCaseSensitive(obj, "t");
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(entry, "passed")));
+    TEST_ASSERT_EQUAL(1, cJSON_GetObjectItem(entry, "exit_status")->valueint);
+    cJSON_Delete(obj);
+    free(json);
+}
+
+void test_goal_store_latest_check_tie_broken_by_insert_order(void) {
+    GoalCheckRun first = make_run("g1", "t", 1, 100, "first");
+    GoalCheckRun second = make_run("g1", "t", 0, 100, "second");
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &first));
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &second));
+
+    char *json = goal_store_latest_checks(g_store, "g1");
+    cJSON *obj = cJSON_Parse(json);
+    cJSON *entry = cJSON_GetObjectItemCaseSensitive(obj, "t");
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(entry, "passed")));
+    cJSON_Delete(obj);
+    free(json);
+}
+
+void test_goal_store_latest_checks_scoped_by_goal_and_key(void) {
+    GoalCheckRun a = make_run("g1", "a", 0, 100, "");
+    GoalCheckRun b = make_run("g1", "b", 2, 100, "");
+    GoalCheckRun other = make_run("g2", "a", 1, 300, "");
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &a));
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &b));
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(g_store, &other));
+
+    char *json = goal_store_latest_checks(g_store, "g1");
+    cJSON *obj = cJSON_Parse(json);
+    TEST_ASSERT_EQUAL(2, cJSON_GetArraySize(obj));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(
+        cJSON_GetObjectItemCaseSensitive(obj, "a"), "passed")));
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(
+        cJSON_GetObjectItemCaseSensitive(obj, "b"), "passed")));
+    cJSON_Delete(obj);
+    free(json);
+}
+
+void test_goal_store_record_check_rejects_missing_fields(void) {
+    GoalCheckRun run = make_run(NULL, "t", 0, 100, "");
+    TEST_ASSERT_EQUAL(-1, goal_store_record_check(g_store, &run));
+    run = make_run("g1", NULL, 0, 100, "");
+    TEST_ASSERT_EQUAL(-1, goal_store_record_check(g_store, &run));
+    TEST_ASSERT_EQUAL(-1, goal_store_record_check(g_store, NULL));
+    TEST_ASSERT_EQUAL(-1, goal_store_record_check(NULL, &run));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -423,6 +514,12 @@ int main(void) {
     RUN_TEST(test_goal_store_insert_stamps_project);
     RUN_TEST(test_goal_store_list_by_project_isolates);
     RUN_TEST(test_goal_store_list_by_project_null_params);
+    RUN_TEST(test_goal_store_latest_checks_empty);
+    RUN_TEST(test_goal_store_record_check_and_read_latest);
+    RUN_TEST(test_goal_store_latest_check_wins_by_start_time);
+    RUN_TEST(test_goal_store_latest_check_tie_broken_by_insert_order);
+    RUN_TEST(test_goal_store_latest_checks_scoped_by_goal_and_key);
+    RUN_TEST(test_goal_store_record_check_rejects_missing_fields);
 
     return UNITY_END();
 }

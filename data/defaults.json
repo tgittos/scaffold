@@ -10,6 +10,7 @@
   "max_subagents": 5,
   "subagent_timeout": 1800,
   "shell_max_timeout": 300,
+  "check_output_tail_bytes": 8192,
   "enable_streaming": true,
   "json_output_mode": false,
   "check_updates": true,

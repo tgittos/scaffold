@@ -901,9 +901,18 @@ graph TB
 
 1. **Orchestrator spawns the supervisor** (`orchestrator_spawn_supervisor()`) with `--supervisor --goal <id>`. There is no `--phase` flag on the spawn path; an older orchestrator/script that still passes one is accepted and ignored (logged at debug level) by `main.c`.
 2. **Activation**: `supervisor_run()` promotes a goal found in PLANNING to ACTIVE as soon as it starts, whether that goal is fresh or was left in PLANNING by an older binary that used a separate plan phase (with or without actions/plan_document already present). `execute_start_goal` in orchestrator_tool.c also activates PLANNING/PAUSED goals immediately, before spawning.
-3. **Message**: `build_supervisor_message()` describes the goal, its plan document and progress summary (when present), the acceptance criteria, the current world state and action counts, and explains what the `goap` tool does and when to use `save_plan_document`.
-4. **Run**: the LLM uses `goap` to create/decompose/dispatch actions, read worker results and update world state, calling it however many times it needs across the idle-reprompt loop described below. Goal completion (`goal_is_complete()`, pure C check against `goal_state`/`world_state`) transitions the goal to COMPLETED.
+3. **Message**: `build_supervisor_message()` describes the goal, its plan document and progress summary (when present), the acceptance criteria, the current world state and action counts, and explains what the `goap` tool does and when to use `save_plan_document`. For a goal with checked assertions it also names them, gives each one's latest result with the output tail of failing ones, and states that only a passing `check_complete` completes the goal.
+4. **Run**: the LLM uses `goap` to create/decompose/dispatch actions, read worker results and update world state, calling it however many times it needs across the idle-reprompt loop described below. Goal completion (`supervisor_goal_is_complete()`, pure C check against `goal_state`/`world_state`) transitions the goal to COMPLETED. A goal with checked assertions is never completed here: only `goap check_complete` completes it (see Checked Assertions).
 5. **Respawn**: Orchestrator respawns supervisors for the current project's PLANNING and ACTIVE goals whose supervisor process is gone. A process that still exists but has stopped heartbeating is left alone so a busy supervisor never gets a twin.
+
+### Checked Assertions
+
+A `goal_state` value of `{"check": "<command>"}` makes that key checked; `true` keeps it self-reported through `update_world_state`. `create_goal` rejects any other value, extra members in a check object and duplicate keys; key lookups in `goal_state` and `world_state` are case-sensitive.
+
+- **Running**: `check_runner_run_goal()` runs each check in `goal_state` order with `process_spawn_check()`: `/bin/sh -c <command>` in the project directory (nearest git root of the working directory, else the working directory), in its own process group, stdin from `/dev/null`, `PYTHONHOME` and `PYTHONDONTWRITEBYTECODE` removed. The group is killed with SIGKILL when the shell exits, after `check_timeout` seconds (default `shell_max_timeout`), or on a pending interrupt. Exit 0 passes; anything else, including the timeout, interrupt and failed-to-start markers, fails.
+- **Ledger**: every run appends one row to the append-only `goal_checks` table (key, command, exit status, start and finish time, `git rev-parse HEAD` and whether `git status --porcelain` was non-empty, both NULL outside git, and the last `check_output_tail_bytes` of output). A checked key's value is always its latest row; it never appears in `world_state`, and `update_world_state` rejects a call that names one.
+- **Completion**: `goap check_complete` on a goal with checks runs every check, rereads `world_state`, and sets COMPLETED only when every run in that call passed and every unchecked key is true. The supervisor loop never runs checks and, for such goals, only reads the stored status. Any agent with the `goap` tool can call `check_complete`.
+- **Limits**: these hold against the `goap` and orchestrator tools only. An agent with `shell`, `python` or the file tools can edit what a check runs or write the database directly.
 
 ### Supervisor Liveness
 
@@ -1220,7 +1229,7 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`TodoRead`**: List and filter todos by status and priority
 
 ### GOAP Tool (1 dispatch tool)
-- **`goap`**: Goal/action management for supervisors (operation: get_goal, list_actions, create_goal, create_actions, update_action, dispatch_action, update_world_state, check_complete, get_action_results, save_plan_document)
+- **`goap`**: Goal/action management for supervisors (operation: get_goal, list_actions, create_goal, create_actions, update_action, dispatch_action, update_world_state, check_complete, get_action_results, save_plan_document). `check_complete` runs a goal's checked assertions and completes the goal when they pass
 
 ### Orchestrator Tool (1 dispatch tool)
 - **`orchestrator`**: Orchestrator lifecycle management (operation: list_goals, goal_status, start_goal, pause_goal, cancel_goal)

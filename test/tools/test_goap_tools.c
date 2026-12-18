@@ -10,6 +10,9 @@
 #include <string.h>
 #include <unistd.h>
 #include "../test_fs_utils.h"
+#include "orchestrator/check_runner.h"
+#include "tools/tools_system.h"
+#include <time.h>
 
 static const char *TEST_DB = "/tmp/test_goap_tools.db";
 static Services *svc = NULL;
@@ -1067,6 +1070,329 @@ void test_get_goal_includes_plan_document(void) {
  * Runner
  * ======================================================================== */
 
+/* ========================================================================
+ * Checked assertions
+ * ======================================================================== */
+
+static char g_marker[64];
+
+static void make_marker_path(void) {
+    snprintf(g_marker, sizeof(g_marker), "/tmp/test_goap_marker_%d", (int)getpid());
+}
+
+static void touch_marker(void) {
+    FILE *f = fopen(g_marker, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fclose(f);
+}
+
+/* A goal whose "built" key is checked by the marker file existing. */
+static void create_checked_goal(char *out_id, const char *extra_unchecked) {
+    make_marker_path();
+    char goal_state[512];
+    snprintf(goal_state, sizeof(goal_state),
+             "{%s%s\"built\":{\"check\":\"test -f %s\"}}",
+             extra_unchecked ? extra_unchecked : "", extra_unchecked ? "," : "", g_marker);
+    TEST_ASSERT_EQUAL(0, goal_store_insert(gs, "Checked", "Has a check", goal_state, "q", out_id));
+}
+
+static ToolResult run_op(const char *args) {
+    ToolCall tc = make_tc("c", "goap", args);
+    ToolResult tr = {0};
+    TEST_ASSERT_EQUAL(0, execute_goap_dispatch(&tc, &tr));
+    free_tc(&tc);
+    return tr;
+}
+
+static ToolResult check_complete(const char *goal_id) {
+    char args[128];
+    snprintf(args, sizeof(args), "{\"operation\":\"check_complete\",\"goal_id\":\"%s\"}", goal_id);
+    return run_op(args);
+}
+
+static void assert_create_goal_rejected(const char *goal_state_arg) {
+    char args[512];
+    snprintf(args, sizeof(args), "{\"name\":\"n\",\"description\":\"d\",\"goal_state\":%s}", goal_state_arg);
+    ToolCall tc = make_tc("1", "goap_create_goal", args);
+    ToolResult tr = {0};
+    TEST_ASSERT_EQUAL(0, execute_goap_create_goal(&tc, &tr));
+    TEST_ASSERT_EQUAL_MESSAGE(0, tr.success, goal_state_arg);
+    free_tc(&tc);
+    free_tr(&tr);
+}
+
+void test_create_goal_rejects_malformed_goal_state(void) {
+    assert_create_goal_rejected("[true]");
+    assert_create_goal_rejected("{\"a\":false}");
+    assert_create_goal_rejected("{\"a\":{\"check\":\"\"}}");
+    assert_create_goal_rejected("{\"a\":{\"check\":\"x\",\"timeout\":5}}");
+    assert_create_goal_rejected("{\"a\":true,\"a\":true}");
+    assert_create_goal_rejected("\"{\\\"a\\\":false}\"");
+    assert_create_goal_rejected("\"not json\"");
+}
+
+void test_create_goal_accepts_checks_as_object_and_string(void) {
+    const char *forms[] = {
+        "{\"t\":{\"check\":\"make test\"},\"a\":true}",
+        "\"{\\\"t\\\":{\\\"check\\\":\\\"make test\\\"},\\\"a\\\":true}\"",
+    };
+    for (int i = 0; i < 2; i++) {
+        char args[512];
+        snprintf(args, sizeof(args), "{\"name\":\"n\",\"description\":\"d\",\"goal_state\":%s}", forms[i]);
+        ToolCall tc = make_tc("1", "goap_create_goal", args);
+        ToolResult tr = {0};
+        TEST_ASSERT_EQUAL(0, execute_goap_create_goal(&tc, &tr));
+        TEST_ASSERT_EQUAL(1, tr.success);
+        cJSON *resp = parse_result(&tr);
+        Goal *goal = goal_store_get(gs, cJSON_GetObjectItem(resp, "goal_id")->valuestring);
+        TEST_ASSERT_TRUE(goap_goal_has_checks(goal->goal_state));
+        goal_free(goal);
+        cJSON_Delete(resp);
+        free_tc(&tc);
+        free_tr(&tr);
+    }
+}
+
+void test_update_world_state_rejects_checked_key(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id, "\"a\":true");
+    const char *calls[] = { "{\"built\":true}", "{\"a\":true,\"built\":true}" };
+    for (int i = 0; i < 2; i++) {
+        char args[256];
+        snprintf(args, sizeof(args),
+                 "{\"operation\":\"update_world_state\",\"goal_id\":\"%s\",\"assertions\":%s}",
+                 goal_id, calls[i]);
+        ToolResult tr = run_op(args);
+        TEST_ASSERT_EQUAL(0, tr.success);
+        TEST_ASSERT_NOT_NULL(strstr(tr.result, "built"));
+        free_tr(&tr);
+
+        Goal *goal = goal_store_get(gs, goal_id);
+        TEST_ASSERT_EQUAL_STRING("{}", goal->world_state);
+        goal_free(goal);
+    }
+
+    char args[256];
+    snprintf(args, sizeof(args),
+             "{\"operation\":\"update_world_state\",\"goal_id\":\"%s\",\"assertions\":{\"a\":true}}",
+             goal_id);
+    ToolResult tr = run_op(args);
+    TEST_ASSERT_EQUAL(1, tr.success);
+    free_tr(&tr);
+    Goal *goal = goal_store_get(gs, goal_id);
+    TEST_ASSERT_EQUAL_STRING("{\"a\":true}", goal->world_state);
+    goal_free(goal);
+}
+
+void test_case_variant_key_does_not_satisfy_checked_key(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id, NULL);
+    char args[256];
+    snprintf(args, sizeof(args),
+             "{\"operation\":\"update_world_state\",\"goal_id\":\"%s\",\"assertions\":{\"BUILT\":true}}",
+             goal_id);
+    ToolResult tr = run_op(args);
+    free_tr(&tr);
+
+    Goal *goal = goal_store_get(gs, goal_id);
+    GoapProgress p = check_runner_progress(gs, goal);
+    TEST_ASSERT_EQUAL(0, p.satisfied);
+    TEST_ASSERT_FALSE(p.complete);
+    goal_free(goal);
+}
+
+void test_goal_state_unchanged_by_operations(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id, "\"a\":true");
+    Goal *before = goal_store_get(gs, goal_id);
+
+    const char *ops[] = {
+        "{\"operation\":\"get_goal\",\"goal_id\":\"%s\"}",
+        "{\"operation\":\"list_actions\",\"goal_id\":\"%s\"}",
+        "{\"operation\":\"create_actions\",\"goal_id\":\"%s\",\"actions\":[{\"description\":\"x\",\"preconditions\":[],\"effects\":[\"a\"]}]}",
+        "{\"operation\":\"update_world_state\",\"goal_id\":\"%s\",\"assertions\":{\"a\":true}}",
+        "{\"operation\":\"update_world_state\",\"goal_id\":\"%s\",\"assertions\":{\"built\":true}}",
+        "{\"operation\":\"check_complete\",\"goal_id\":\"%s\"}",
+        "{\"operation\":\"get_action_results\",\"goal_id\":\"%s\"}",
+        "{\"operation\":\"save_plan_document\",\"goal_id\":\"%s\",\"plan_document\":\"p\"}",
+    };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        char args[512];
+        snprintf(args, sizeof(args), ops[i], goal_id);
+        ToolResult tr = run_op(args);
+        free_tr(&tr);
+        Goal *after = goal_store_get(gs, goal_id);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(before->goal_state, after->goal_state, ops[i]);
+        goal_free(after);
+    }
+    goal_free(before);
+}
+
+void test_check_complete_completes_goal_when_checks_pass(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id, NULL);
+    touch_marker();
+
+    ToolResult tr = check_complete(goal_id);
+    TEST_ASSERT_EQUAL(1, tr.success);
+    cJSON *resp = parse_result(&tr);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(resp, "complete")));
+    TEST_ASSERT_EQUAL_STRING("completed", cJSON_GetObjectItem(resp, "status")->valuestring);
+    cJSON *entry = cJSON_GetArrayItem(cJSON_GetObjectItem(resp, "checks"), 0);
+    TEST_ASSERT_EQUAL_STRING("built", cJSON_GetObjectItem(entry, "key")->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(entry, "passed")));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(entry, "output_tail"));
+    cJSON_Delete(resp);
+    free_tr(&tr);
+
+    Goal *goal = goal_store_get(gs, goal_id);
+    TEST_ASSERT_EQUAL(GOAL_STATUS_COMPLETED, goal->status);
+    goal_free(goal);
+    unlink(g_marker);
+}
+
+void test_check_complete_does_not_use_earlier_pass(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id, NULL);
+    GoalCheckRun earlier = { .goal_id = goal_id, .key = "built", .command = "x", .exit_status = 0,
+                             .started_at = time(NULL), .finished_at = time(NULL),
+                             .tree_dirty = -1, .output_tail = "" };
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(gs, &earlier));
+    unlink(g_marker);
+
+    ToolResult tr = check_complete(goal_id);
+    cJSON *resp = parse_result(&tr);
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(resp, "complete")));
+    cJSON *entry = cJSON_GetArrayItem(cJSON_GetObjectItem(resp, "checks"), 0);
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(entry, "passed")));
+    TEST_ASSERT_EQUAL(1, cJSON_GetObjectItem(entry, "exit_status")->valueint);
+    TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(entry, "output_tail"));
+    cJSON_Delete(resp);
+    free_tr(&tr);
+
+    Goal *goal = goal_store_get(gs, goal_id);
+    TEST_ASSERT_NOT_EQUAL(GOAL_STATUS_COMPLETED, goal->status);
+    goal_free(goal);
+}
+
+void test_check_complete_requires_unchecked_keys(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id, "\"docs\":true");
+    touch_marker();
+
+    ToolResult tr = check_complete(goal_id);
+    cJSON *resp = parse_result(&tr);
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(resp, "complete")));
+    TEST_ASSERT_EQUAL(1, cJSON_GetObjectItem(resp, "satisfied")->valueint);
+    TEST_ASSERT_EQUAL(2, cJSON_GetObjectItem(resp, "total")->valueint);
+    cJSON *missing = cJSON_GetObjectItem(resp, "missing");
+    TEST_ASSERT_EQUAL(1, cJSON_GetArraySize(missing));
+    TEST_ASSERT_EQUAL_STRING("docs", cJSON_GetArrayItem(missing, 0)->valuestring);
+    cJSON_Delete(resp);
+    free_tr(&tr);
+
+    Goal *goal = goal_store_get(gs, goal_id);
+    TEST_ASSERT_NOT_EQUAL(GOAL_STATUS_COMPLETED, goal->status);
+    goal_free(goal);
+    unlink(g_marker);
+}
+
+void test_check_complete_response_fits_cap(void) {
+    char goal_state[4096] = "{";
+    for (int i = 0; i < 10; i++) {
+        char entry[160];
+        snprintf(entry, sizeof(entry), "%s\"k%d\":{\"check\":\"head -c 8192 /dev/zero | tr -c x x; exit 1\"}",
+                 i ? "," : "", i);
+        strcat(goal_state, entry);
+    }
+    strcat(goal_state, "}");
+    char goal_id[40];
+    TEST_ASSERT_EQUAL(0, goal_store_insert(gs, "big", "d", goal_state, "q", goal_id));
+
+    ToolResult tr = check_complete(goal_id);
+    TEST_ASSERT_EQUAL(1, tr.success);
+    TEST_ASSERT_TRUE(strlen(tr.result) < 32768);
+    cJSON *resp = parse_result(&tr);
+    TEST_ASSERT_NOT_NULL(resp);
+    cJSON *checks = cJSON_GetObjectItem(resp, "checks");
+    TEST_ASSERT_EQUAL(10, cJSON_GetArraySize(checks));
+    for (int i = 0; i < 10; i++) {
+        cJSON *entry = cJSON_GetArrayItem(checks, i);
+        TEST_ASSERT_EQUAL(1, cJSON_GetObjectItem(entry, "exit_status")->valueint);
+        const char *tail = cJSON_GetObjectItem(entry, "output_tail")->valuestring;
+        TEST_ASSERT_TRUE(strlen(tail) > 0);
+        TEST_ASSERT_TRUE(strlen(tail) < 8192);
+    }
+    cJSON_Delete(resp);
+    free_tr(&tr);
+}
+
+void test_check_complete_falls_back_to_summary_when_keys_overflow_cap(void) {
+    char name[601];
+    memset(name, 'k', 596);
+    name[600] = '\0';
+    size_t size = 70 * 700 + 16;
+    char *goal_state = malloc(size);
+    TEST_ASSERT_NOT_NULL(goal_state);
+    strcpy(goal_state, "{");
+    for (int i = 0; i < 70; i++) {
+        snprintf(name + 596, 5, "%04d", i);
+        char entry[700];
+        snprintf(entry, sizeof(entry), "%s\"%s\":{\"check\":\"false\"}", i ? "," : "", name);
+        strcat(goal_state, entry);
+    }
+    strcat(goal_state, "}");
+    char goal_id[40];
+    TEST_ASSERT_EQUAL(0, goal_store_insert(gs, "wide", "d", goal_state, "q", goal_id));
+    free(goal_state);
+
+    ToolResult tr = check_complete(goal_id);
+    TEST_ASSERT_EQUAL(1, tr.success);
+    TEST_ASSERT_TRUE(strlen(tr.result) < 32768);
+    cJSON *resp = parse_result(&tr);
+    TEST_ASSERT_NOT_NULL(resp);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(resp, "truncated")));
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(resp, "complete")));
+    TEST_ASSERT_EQUAL(0, cJSON_GetObjectItem(resp, "satisfied")->valueint);
+    TEST_ASSERT_EQUAL(70, cJSON_GetObjectItem(resp, "total")->valueint);
+    cJSON_Delete(resp);
+    free_tr(&tr);
+}
+
+void test_get_goal_includes_check_results(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id, NULL);
+    char args[128];
+    snprintf(args, sizeof(args), "{\"operation\":\"get_goal\",\"goal_id\":\"%s\"}", goal_id);
+    ToolResult tr = run_op(args);
+    cJSON *resp = parse_result(&tr);
+    cJSON *built = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItem(resp, "checks"), "built");
+    TEST_ASSERT_NOT_NULL(built);
+    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(built, "run")));
+    cJSON_Delete(resp);
+    free_tr(&tr);
+}
+
+void test_goal_state_param_documents_checks(void) {
+    ToolRegistry registry;
+    init_tool_registry(&registry);
+    TEST_ASSERT_EQUAL(0, register_goap_tools(&registry));
+    const char *description = NULL;
+    for (size_t i = 0; i < registry.functions.count; i++) {
+        ToolFunction *fn = &registry.functions.data[i];
+        if (strcmp(fn->name, "goap") != 0) continue;
+        for (int j = 0; j < fn->parameter_count; j++) {
+            if (strcmp(fn->parameters[j].name, "goal_state") == 0) {
+                description = fn->parameters[j].description;
+            }
+        }
+    }
+    TEST_ASSERT_NOT_NULL(description);
+    TEST_ASSERT_NOT_NULL(strstr(description, "{\"check\":"));
+    TEST_ASSERT_NOT_NULL(strstr(description, "true"));
+    cleanup_tool_registry(&registry);
+}
+
 int main(int argc, char **argv) {
     (void)argv;
     /* Spawned agents exec this test binary with agent flags; exit as a failed launch. */
@@ -1130,6 +1456,18 @@ int main(int argc, char **argv) {
     RUN_TEST(test_save_plan_document_missing_params);
     RUN_TEST(test_save_plan_document_nonexistent_goal);
     RUN_TEST(test_get_goal_includes_plan_document);
+    RUN_TEST(test_create_goal_rejects_malformed_goal_state);
+    RUN_TEST(test_create_goal_accepts_checks_as_object_and_string);
+    RUN_TEST(test_update_world_state_rejects_checked_key);
+    RUN_TEST(test_case_variant_key_does_not_satisfy_checked_key);
+    RUN_TEST(test_goal_state_unchanged_by_operations);
+    RUN_TEST(test_check_complete_completes_goal_when_checks_pass);
+    RUN_TEST(test_check_complete_does_not_use_earlier_pass);
+    RUN_TEST(test_check_complete_requires_unchecked_keys);
+    RUN_TEST(test_check_complete_response_fits_cap);
+    RUN_TEST(test_check_complete_falls_back_to_summary_when_keys_overflow_cap);
+    RUN_TEST(test_get_goal_includes_check_results);
+    RUN_TEST(test_goal_state_param_documents_checks);
 
     return UNITY_END();
 }

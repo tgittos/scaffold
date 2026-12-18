@@ -97,6 +97,7 @@ $(TEST_text_c_TARGET): $(TEST_text_c_OBJECTS)
 
 $(eval $(call def_test,cli_flags,ralph/test_cli_flags,))
 $(eval $(call def_test,interrupt,ralph/test_interrupt,$(LIBDIR)/util/interrupt.c))
+$(eval $(call def_test,process_spawn_check,utils/test_process_spawn_check,$(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c))
 $(eval $(call def_test,async_executor,ralph/test_async_executor,$(LIBDIR)/agent/async_executor.c $(LIBDIR)/util/interrupt.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(LIBDIR)/ipc/pipe_notifier.c $(TESTDIR)/stubs/ralph_stub.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,message_queue,ralph/test_message_queue,$(LIBDIR)/agent/message_queue.c))
 $(eval $(call def_test,pipe_notifier,utils/test_pipe_notifier,$(LIBDIR)/ipc/pipe_notifier.c))
@@ -114,12 +115,15 @@ $(eval $(call def_test,darray,test_darray,))
 $(eval $(call def_test,ptrarray,test_ptrarray,))
 $(eval $(call def_test,tool_cache,tools/test_tool_cache,$(LIBDIR)/tools/tool_cache.c))
 $(eval $(call def_test,prompt_mode,agent/test_prompt_mode,$(LIBDIR)/agent/prompt_mode.c))
-$(eval $(call def_test,change_report,agent/test_change_report,$(LIBDIR)/agent/change_report.c $(LIBDIR)/util/process_spawn.c))
+$(eval $(call def_test,change_report,agent/test_change_report,$(LIBDIR)/agent/change_report.c $(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c))
 $(eval $(call def_test,oauth_callback_server,auth/test_oauth_callback_server,$(LIBDIR)/auth/oauth_callback_server.c $(TESTDIR)/stubs/ui_stub.c))
 
 
 $(TEST_cli_flags_TARGET): $(TEST_cli_flags_OBJECTS) $(BUILDDIR)/.scaffold-linked
 	$(CC) -o $@ $(TEST_cli_flags_OBJECTS)
+
+$(TEST_process_spawn_check_TARGET): $(TEST_process_spawn_check_OBJECTS)
+	$(CC) -o $@ $(TEST_process_spawn_check_OBJECTS)
 
 $(TEST_interrupt_TARGET): $(TEST_interrupt_OBJECTS)
 	$(CC) -o $@ $(TEST_interrupt_OBJECTS)
@@ -279,8 +283,8 @@ $(TEST_message_store_TARGET): $(TEST_message_store_OBJECTS) $(SQLITE_LIB) $(OSSP
 $(eval $(call def_test,goal_store,db/test_goal_store,$(LIBDIR)/db/goal_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/uuid_utils.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/project_scope.c))
 $(eval $(call def_test,action_store,db/test_action_store,$(LIBDIR)/db/action_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/orchestrator/goap_state.c $(LIBDIR)/util/uuid_utils.c $(LIBDIR)/util/app_home.c))
 
-$(TEST_goal_store_TARGET): $(TEST_goal_store_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB)
-	$(CC) -o $@ $(TEST_goal_store_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) -lpthread -lm
+$(TEST_goal_store_TARGET): $(TEST_goal_store_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB)
+	$(CC) -o $@ $(TEST_goal_store_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB) -lpthread -lm
 
 $(TEST_action_store_TARGET): $(TEST_action_store_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_action_store_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB) -lpthread -lm
@@ -308,7 +312,7 @@ $(eval $(call def_test,jwt_decode,auth/test_jwt_decode,$(LIBDIR)/auth/jwt_decode
 $(TEST_jwt_decode_TARGET): $(TEST_jwt_decode_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS)
 	$(CC) -o $@ $(TEST_jwt_decode_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) -lm
 
-$(eval $(call def_test,orchestrator,orchestrator/test_orchestrator,$(LIBDIR)/orchestrator/orchestrator.c $(LIBDIR)/db/goal_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/uuid_utils.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/executable_path.c $(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/project_scope.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
+$(eval $(call def_test,orchestrator,orchestrator/test_orchestrator,$(LIBDIR)/orchestrator/orchestrator.c $(LIBDIR)/db/goal_store.c $(LIBDIR)/db/sqlite_dal.c $(LIBDIR)/util/uuid_utils.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/executable_path.c $(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c $(LIBDIR)/util/project_scope.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 
 $(TEST_orchestrator_TARGET): $(TEST_orchestrator_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_orchestrator_OBJECTS) $(SQLITE_LIB) $(OSSP_UUID_LIB) $(CJSON_LIB) -lpthread -lm
@@ -429,6 +433,7 @@ $(eval $(call def_test_lib,orchestrator_tool,tools/test_orchestrator_tool,))
 $(eval $(call def_test_lib,supervisor_message,orchestrator/test_supervisor_message,))
 $(eval $(call def_test_lib,goap_lifecycle,orchestrator/test_goap_lifecycle,))
 $(eval $(call def_test_lib,goap_state,orchestrator/test_goap_state,))
+$(eval $(call def_test_lib,check_runner,orchestrator/test_check_runner,))
 $(eval $(call def_test_lib,goal_progress,agent/test_goal_progress,))
 $(eval $(call def_test_lib,oneshot_wait,agent/test_oneshot_wait,))
 $(eval $(call def_test_lib,self_section,agent/test_self_section,))
@@ -454,7 +459,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status iterative_loop_hooks \
     slash_commands plugin_command task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context oauth_local image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
-    goap_state plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap
+    goap_state check_runner plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
@@ -536,13 +541,16 @@ test: all
 # Build tests without running them (for when you need to rebuild tests only)
 build-tests: $(ALL_TEST_TARGETS)
 
-check: test check-no-stdio check-embedded-docs
+check: test check-no-stdio check-embedded-docs check-goal-checks-owner
 
 check-no-stdio:
 	@CC="$(CC)" ./scripts/check_no_stdio.sh $(CFLAGS) $(NO_STDIO)
 
 check-embedded-docs: $(TARGET)
 	@./scripts/check_embedded_docs.sh $(TARGET)
+
+check-goal-checks-owner:
+	@./scripts/check_goal_checks_owner.sh
 
 # =============================================================================
 # VALGRIND
@@ -568,7 +576,7 @@ check-valgrind: $(ALL_TEST_TARGETS)
 	done
 	@echo "Valgrind tests completed"
 
-.PHONY: test check check-embedded-docs check-valgrind build-tests
+.PHONY: test check check-embedded-docs check-goal-checks-owner check-valgrind build-tests
 
 # Interactive REPL driven over a pty (C++: reads the screen through VtScreen);
 # Python tools need the embedded stdlib
