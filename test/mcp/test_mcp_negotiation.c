@@ -2,6 +2,7 @@
 #include "mcp/mcp_client.h"
 #include "mock_mcp_http_server.h"
 #include <stdio.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -9,12 +10,16 @@
 
 static const char *g_config_path = "/tmp/test_mcp_negotiation_config.json";
 static const char *g_script_path = "/tmp/test_mcp_negotiation_server.sh";
+static const char *g_child_pid_path = "/tmp/test_mcp_negotiation_child.pid";
+static const char *g_pid_path = "/tmp/test_mcp_negotiation_server.pid";
 static int g_port;
 
 void setUp(void) { g_port = 0; }
 void tearDown(void) {
     unlink(g_config_path);
     unlink(g_script_path);
+    unlink(g_pid_path);
+    unlink(g_child_pid_path);
 }
 
 static void write_file(const char *path, const char *content) {
@@ -166,6 +171,8 @@ static void write_stdio_server(void) {
     write_file(g_script_path,
         "#!/bin/sh\n"
         "[ -n \"$SPAWNS\" ] && echo x >> \"$SPAWNS\"\n"
+        "[ -n \"$PIDFILE\" ] && echo $$ > \"$PIDFILE\"\n"
+        "[ -n \"$CHILDPIDFILE\" ] && { sleep 60 >/dev/null 2>&1 & echo $! > \"$CHILDPIDFILE\"; }\n"
         "while IFS= read -r line; do\n"
         "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n"
         "  case \"$line\" in\n"
@@ -237,7 +244,86 @@ void test_stdio_server_closing_stdout_but_lingering_is_restarted(void) {
     check_stdio("eofsleep", MCP_ERA_LEGACY, 2);
 }
 
+static void ignore_signal(int sig) { (void)sig; }
+
+static pid_t read_pid(const char *path) {
+    FILE *f = fopen(path, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    int pid = 0;
+    TEST_ASSERT_EQUAL(1, fscanf(f, "%d", &pid));
+    fclose(f);
+    return (pid_t)pid;
+}
+
+/* A terminal Ctrl-C signals the foreground process group; the server must not be in it. */
+void test_stdio_server_runs_in_its_own_session_and_survives_group_sigint(void) {
+    write_stdio_server();
+    char json[640];
+    snprintf(json, sizeof(json),
+             "{\"mcpServers\":{\"srv\":{\"type\":\"stdio\",\"command\":\"%s\","
+             "\"env\":{\"MODE\":\"legacy\",\"PIDFILE\":\"%s\"}}}}",
+             g_script_path, g_pid_path);
+    write_file(g_config_path, json);
+    MCPClient client;
+    TEST_ASSERT_EQUAL(0, mcp_client_init(&client));
+    TEST_ASSERT_EQUAL(0, mcp_client_load_config(&client, g_config_path));
+    MCPServerState state;
+    TEST_ASSERT_EQUAL(0, connect_state(&client, &state));
+
+    pid_t server = read_pid(g_pid_path);
+    TEST_ASSERT_NOT_EQUAL(getsid(0), getsid(server));
+
+    /* A handler (not SIG_IGN) so the disposition resets to default across exec. */
+    struct sigaction sa = {.sa_handler = ignore_signal};
+    struct sigaction old;
+    sigemptyset(&sa.sa_mask);
+    TEST_ASSERT_EQUAL(0, sigaction(SIGINT, &sa, &old));
+    TEST_ASSERT_EQUAL(0, killpg(getpgrp(), SIGINT));
+    sigaction(SIGINT, &old, NULL);
+
+    assert_lists_echo(&state);
+    mcp_cleanup_server_state(&state);
+    mcp_client_cleanup(&client);
+    TEST_ASSERT_EQUAL(-1, kill(server, 0));
+}
+
+/* True once the process is gone or only a zombie awaiting a reaper. */
+static int process_dead(pid_t pid) {
+    char path[64], line[256];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        return 1;
+    }
+    char *got = fgets(line, sizeof(line), f);
+    fclose(f);
+    char *state = got ? strrchr(line, ')') : NULL;
+    return state && state[2] == 'Z';
+}
+
+void test_stdio_disconnect_kills_the_servers_own_children(void) {
+    write_stdio_server();
+    char json[640];
+    snprintf(json, sizeof(json),
+             "{\"mcpServers\":{\"srv\":{\"type\":\"stdio\",\"command\":\"%s\","
+             "\"env\":{\"MODE\":\"legacy\",\"CHILDPIDFILE\":\"%s\"}}}}",
+             g_script_path, g_child_pid_path);
+    write_file(g_config_path, json);
+    MCPClient client;
+    TEST_ASSERT_EQUAL(0, mcp_client_init(&client));
+    TEST_ASSERT_EQUAL(0, mcp_client_load_config(&client, g_config_path));
+    MCPServerState state;
+    TEST_ASSERT_EQUAL(0, connect_state(&client, &state));
+    pid_t child = read_pid(g_child_pid_path);
+    TEST_ASSERT_FALSE(process_dead(child));
+    mcp_cleanup_server_state(&state);
+    mcp_client_cleanup(&client);
+    TEST_ASSERT_TRUE(process_dead(child));
+}
+
 int main(void) {
+    /* Own process group, so the SIGINT above reaches only this test and its children. */
+    setpgid(0, 0);
     UNITY_BEGIN();
     RUN_TEST(test_modern_http_sends_meta_and_headers_and_reads_sse);
     RUN_TEST(test_legacy_streamable_http_initializes_and_echoes_session);
@@ -249,5 +335,7 @@ int main(void) {
     RUN_TEST(test_stdio_falls_back_to_initialize);
     RUN_TEST(test_stdio_server_exiting_on_probe_is_restarted_for_initialize);
     RUN_TEST(test_stdio_server_closing_stdout_but_lingering_is_restarted);
+    RUN_TEST(test_stdio_server_runs_in_its_own_session_and_survives_group_sigint);
+    RUN_TEST(test_stdio_disconnect_kills_the_servers_own_children);
     return UNITY_END();
 }

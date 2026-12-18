@@ -230,7 +230,10 @@ static int stdio_connect(MCPTransport *transport, const MCPServerConfig *config)
     }
 
     if (pid == 0) {
-        /* Child process: only async-signal-safe calls from here to exec. */
+        /* Child process: only async-signal-safe calls from here to exec. A new session keeps
+         * the terminal's Ctrl-C and Ctrl-Z, which go to the foreground group, away from the
+         * server. Teardown signals its whole group and closes its stdin. */
+        setsid();
         dup2(stdin_pipe[0], STDIN_FILENO);
         dup2(stdout_pipe[1], STDOUT_FILENO);
         if (stderr_fd >= 0) {
@@ -295,7 +298,7 @@ static int stdio_disconnect(MCPTransport *transport) {
     }
 
     if (data->process_id > 0) {
-        kill(data->process_id, SIGTERM);
+        kill(-data->process_id, SIGTERM);
         int status;
         pid_t reaped = 0;
         for (int i = 0; i < 100 && reaped == 0; i++) {
@@ -304,8 +307,9 @@ static int stdio_disconnect(MCPTransport *transport) {
                 usleep(10000);
             }
         }
+        /* The server leads its own group (setsid); SIGKILL sweeps any child that outlived it. */
+        kill(-data->process_id, SIGKILL);
         if (reaped == 0) {
-            kill(data->process_id, SIGKILL);
             waitpid(data->process_id, &status, 0);
         }
         data->process_id = 0;
