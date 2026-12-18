@@ -33,6 +33,9 @@ void speaker_reap(Speaker *s, const char *dir, char *err, size_t err_len);
 int speaker_say(const SpeakConfig *c, const char *text, int stdin_fd, int wake_fd, const char *dir,
                 const char *log_path, char *err, size_t err_len);
 
+/* 0 when the endpoint accepts a connection within 2 s (no request is sent), else -1 with err. */
+int speaker_reachable(const SpeakConfig *c, char *err, size_t err_len);
+
 /* Appends "YYYY-MM-DD HH:MM:SS msg" (local time) to log_path, creating its directory. */
 void speaker_log(const char *log_path, const char *msg);
 
