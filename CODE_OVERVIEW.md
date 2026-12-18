@@ -40,7 +40,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 #### `lib/agent/` - Agent Abstraction and Session Management
 - **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration; `agent_oneshot_turn()` runs the one-shot turn with Ctrl+C cancelling it (returns 130).
 - **`session.c/h`** - Thin coordinator delegating to extracted modules below, `SESSION_CONTEXT_FULL` (-3) return code for context pressure propagation
-- **`session_configurator.c/h`** - Configuration loading: API settings, type detection (including Codex URL), OAuth credential injection for Codex with credential provider registration for session-level token refresh, system prompt, context window
+- **`session_configurator.c/h`** - Configuration loading: API settings, type detection (including Codex URL), OAuth credential injection for Codex with credential provider registration for session-level token refresh, system prompt (with `session_configurator_self_section()`: built-in slash commands in interactive mode and one line per loaded plugin), context window
 - **`message_dispatcher.c/h`** - Dispatch path selection (streaming vs buffered) based on provider capabilities
 - **`message_processor.c/h`** - Buffered (non-streaming) response handling and tool call extraction
 - **`api_round_trip.c/h`** - Single LLM request-response cycle (payload build, HTTP, parse); a context overflow (`api_is_context_overflow()`) compacts via `session_compact_for_overflow()` and resends once; an optional `status_line` argument is appended to the outgoing request's newest message only (`api_common_append_status()`), never stored
@@ -149,7 +149,7 @@ Generic, CLI-independent components that can be reused. The ralph CLI is a thin 
 - **`terminal_width.c/h`** - Terminal width detection (`terminal_columns()`, 80 for non-TTY) and `tool_summary_budget()` for width-aware argument display; `terminal_set_columns_fd()` points the query at the terminal sink's copy of the terminal while stdout is captured; test hooks `terminal_set_columns_for_test()` and injectable clock support
 - **`spinner.c/h`** - Running-tool rows keyed by tool call id: `spinner_start()` (with `extract_arg_summary()`), `spinner_set_detail()` and `spinner_stop()` forward to `ui_tool_start`/`ui_tool_progress`/`ui_tool_stop`; a progress line goes to the row of the tool running on the calling thread
 - **`output_formatter.c/h`** - Response formatting and display for LLM responses; uses `tool_summary_budget()` for width-aware argument truncation (`vector_db` rows show the operation, index and query, text, ids or session; `forget_memory` rows show `#<memory_id>`; `python` the code, `apply_patch` the files it touches, `pip`/`goap`/`messaging`/`orchestrator` the action or operation and its target, `subagent_status` the subagent id; whitespace runs, newlines included, collapse to one space so a row stays one line); `print_formatted_response_improved()` (the `--no-stream` path) emits the same thinking/text/round-end events as a streamed response
-- **`no_stdio.h`** - Force-included into every C file in `lib/` and `src/` (except `json_output.c` and the `src/tools` Python files); poisons `printf`, `puts`, `putchar`, `stdout` and `stderr` so terminal output goes through `ui_printf`. `scripts/check_no_stdio.sh` (run by `make check`) confirms a direct `printf` fails to compile
+- **`no_stdio.h`** - Force-included into every C file in `lib/` and `src/` (except `json_output.c` and the `src/tools` Python files); poisons `printf`, `puts`, `putchar`, `stdout` and `stderr` so terminal output goes through `ui_printf`. `scripts/check_no_stdio.sh` (run by `make check`) confirms a direct `printf` fails to compile; `make check` also runs `scripts/check_embedded_docs.sh` on `out/scaffold`
 - **`json_output.c/h`** - JSON output mode for programmatic integration (--json flag)
 
 #### `lib/ui/tui/` - Terminal UI framework (C++20, namespace `tui`)
@@ -224,7 +224,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
 - **`env_expand.c/h`** - `${VAR}` / `${VAR:-default}` expansion, used by MCP server config and the config API keys
 - **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`; `effort` (`low`/`medium`/`high`/`xhigh`/`max`) is validated on load/set, an invalid value is rejected with a warning and left unset
-- **`prompt_loader.c/h`** - System prompt loading (core + skills + AGENTS.md)
+- **`prompt_loader.c/h`** - System prompt loading (core + caller's live section + platform + model tiers + skills + AGENTS.md)
 - **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list; the last root, `/zip/skills`, holds the built-in skills embedded in the binary
 - **`context_retriever.c/h`** - Vector database context retrieval for prompts
 - **`ansi_codes.h`** - Terminal color codes, box-drawing characters, and status symbols
@@ -435,6 +435,7 @@ The test directory mirrors the source structure:
 
 #### `test/agent/` - Agent Module Tests
 - **`test_prompt_mode.c`** - Prompt mode enum and parsing tests
+- **`test_self_section.c`** - System prompt self-description against a shell-script plugin: built-in commands, plugin command and tool lines, shadowed plugin commands, non-REPL output, nothing listed without plugins
 - **`test_context_mode_injection.c`** - Context mode injection tests
 - **`test_parallel_batch.c`** - Parallel batch execution tests
 - **`test_goal_progress.c`** - Goal progress channel tests (publish/subscribe project scoping, event-to-display-line formatting, REPL quit warning text)

@@ -278,6 +278,22 @@ _Static_assert(
     sizeof(SLASH_COMMAND_TABLE) / sizeof(SLASH_COMMAND_TABLE[0]),
     "g_builtin_handlers must have the same number of entries as SLASH_COMMAND_TABLE");
 
+int slash_command_plugin_shadowed(const PluginManager *mgr, int plugin, int command) {
+    const char *name = mgr->plugins[plugin].manifest.commands[command].name;
+    for (size_t i = 0; i < SLASH_COMMAND_COUNT; i++) {
+        if (strcmp(SLASH_COMMAND_TABLE[i].name, name) == 0) return 1;
+    }
+    for (int p = 0; p <= plugin; p++) {
+        const PluginProcess *proc = &mgr->plugins[p];
+        if (!proc->initialized) continue;
+        int end = p == plugin ? command : proc->manifest.command_count;
+        for (int c = 0; c < end; c++) {
+            if (strcmp(proc->manifest.commands[c].name, name) == 0) return 1;
+        }
+    }
+    return 0;
+}
+
 void slash_commands_init(AgentSession *session) {
     g_command_count = 0;
     int rc = 0;
@@ -298,6 +314,10 @@ void slash_commands_init(AgentSession *session) {
         if (!p->initialized) continue;
         for (int j = 0; j < p->manifest.command_count; j++) {
             PluginCommand *cmd = &p->manifest.commands[j];
+            if (slash_command_plugin_shadowed(mgr, i, j)) {
+                ui_printf(UI_ERR, "Warning: slash command '%s' refused (name already registered)\n", cmd->name);
+                continue;
+            }
             int reg = cmd->turn
                 ? slash_command_register_turn(cmd->name, cmd->description, NULL)
                 : slash_command_register(cmd->name, cmd->description, NULL);

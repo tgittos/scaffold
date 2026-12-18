@@ -17,6 +17,15 @@ int session_configurator_load(AgentSession* session);
 APIType session_configurator_detect_api_type(const char* api_url);
 
 /**
+ * Render the system prompt's live self-description: with repl, the built-in
+ * slash commands; then one line per started plugin with its commands (repl
+ * only, minus names a built-in or earlier plugin already holds) and its
+ * prefixed tool names. Returns NULL when there is nothing to list.
+ * Caller frees.
+ */
+char *session_configurator_self_section(const PluginManager *mgr, int repl);
+
+/**
  * Free module-level state (e.g. cached db path for credential provider).
  * Safe to call multiple times.
  */

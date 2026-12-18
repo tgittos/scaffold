@@ -128,6 +128,7 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     agent->session.mcp_trust_prompt_enabled =
         agent->config.mode == AGENT_MODE_INTERACTIVE && !agent->config.json_mode;
     agent->session.mcp_background = agent->session.mcp_trust_prompt_enabled;
+    agent->session.slash_commands_enabled = agent->config.mode == AGENT_MODE_INTERACTIVE;
     agent->session.mcp_json_summary = agent->config.json_mode;
 
     agent->session.mode_name = agent_mode_name(&agent->config);

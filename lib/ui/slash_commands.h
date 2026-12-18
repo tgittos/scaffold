@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include "../plugin/plugin_manager.h"
 
 /** Returned by slash_command_dispatch when the command is not found. */
 #define SLASH_NOT_FOUND (-2)
@@ -49,6 +50,11 @@ int slash_command_is_plugin(const char *line);
 /** async_turn_fn for a turn command: arg is the command line (a char *). */
 int slash_command_run_turn(AgentSession *session, void *line);
 void slash_commands_init(AgentSession *session);
+
+/** 1 when command `command` of started plugin `plugin` is refused because a
+ * built-in, an earlier started plugin, or an earlier command of the same
+ * plugin already holds its name. */
+int slash_command_plugin_shadowed(const PluginManager *mgr, int plugin, int command);
 void slash_commands_cleanup(void);
 
 /** Fills out with up to max registered commands (borrowed pointers) and

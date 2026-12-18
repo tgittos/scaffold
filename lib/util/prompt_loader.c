@@ -310,7 +310,7 @@ static char *load_skills_section(void) {
     return skills_prompt_section(root_ptrs, n);
 }
 
-int load_system_prompt(char **prompt_content) {
+int load_system_prompt(char **prompt_content, const char *live_section) {
     if (prompt_content == NULL) {
         return -1;
     }
@@ -364,7 +364,7 @@ int load_system_prompt(char **prompt_content) {
 
     const char *base_prompt = SYSTEM_PROMPT_TEXT;
 
-    size_t part1_len = strlen(base_prompt);
+    size_t part1_len = strlen(base_prompt) + (live_section ? strlen(live_section) : 0);
     size_t part2_len = strlen(SYSTEM_PROMPT_PART2);
     size_t user_len = user_prompt ? strlen(user_prompt) : 0;
     size_t total_len = part1_len + platform_len + model_table_len + skills_len + part2_len + user_len + 1;
@@ -379,6 +379,9 @@ int load_system_prompt(char **prompt_content) {
     }
 
     strcpy(combined_prompt, base_prompt);
+    if (live_section != NULL) {
+        strcat(combined_prompt, live_section);
+    }
 
     if (platform_info != NULL) {
         strcat(combined_prompt, platform_info);
