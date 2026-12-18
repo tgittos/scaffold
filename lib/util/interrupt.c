@@ -1,6 +1,10 @@
 #include "interrupt.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <string.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t g_interrupt_flag = 0;
 static volatile sig_atomic_t g_acknowledging = 0;
@@ -72,9 +76,33 @@ void interrupt_acknowledge(void) {
     g_acknowledging = 1;
 }
 
+static volatile sig_atomic_t g_wake_write_fd = -1;
+static int g_wake_read_fd = -1;
+static pthread_once_t g_wake_once = PTHREAD_ONCE_INIT;
+
+static void wake_pipe_init(void) {
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) != 0) return;
+    /* A full pipe must never block the signal handler. */
+    fcntl(fds[1], F_SETFL, O_NONBLOCK);
+    g_wake_read_fd = fds[0];
+    g_wake_write_fd = fds[1];
+}
+
+int interrupt_wake_fd(void) {
+    pthread_once(&g_wake_once, wake_pipe_init);
+    return g_wake_read_fd;
+}
+
 void interrupt_handler_trigger(void) {
     g_interrupt_flag = 1;
     g_acknowledging = 0;
+    const int fd = g_wake_write_fd;
+    if (fd >= 0) {
+        const int saved_errno = errno;
+        (void)!write(fd, "i", 1);
+        errno = saved_errno;
+    }
 }
 
 static void (*volatile g_winch_fn)(void) = NULL;

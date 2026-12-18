@@ -570,9 +570,12 @@ check-valgrind: $(ALL_TEST_TARGETS)
 
 .PHONY: test check check-embedded-docs check-valgrind build-tests
 
-# Interactive REPL driven over a pty (C++: reads the screen through VtScreen)
-TEST_repl_tty_OBJECTS := $(TESTDIR)/ui/test_repl_tty.o $(TESTDIR)/ui/repl_tty_child.o $(VT_SCREEN) $(TESTDIR)/mock_api_server.o $(UNITY:.c=.o)
+# Interactive REPL driven over a pty (C++: reads the screen through VtScreen);
+# Python tools need the embedded stdlib
+TEST_repl_tty_OBJECTS := $(TESTDIR)/ui/test_repl_tty.o $(TESTDIR)/ui/repl_tty_child.o $(VT_SCREEN) $(TESTDIR)/mock_api_server.o \
+    $(TOOL_SOURCES:.c=.o) $(UNITY:.c=.o)
 TEST_repl_tty_TARGET := $(TESTDIR)/test_repl_tty
 ALL_TEST_TARGETS += $(TEST_repl_tty_TARGET)
-$(TEST_repl_tty_TARGET): $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
+$(TEST_repl_tty_TARGET): $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS) $(PYTHON_DEFAULTS_FILES)
 	$(CXX) $(LDFLAGS) -o $@ $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
+	$(PYTHON_TEST_EMBED)

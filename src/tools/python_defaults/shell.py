@@ -11,6 +11,20 @@ boundary. This is by design for an agent development tool.
 """
 
 
+def _shell_kill_tree(proc):
+    """SIGKILL the command's whole process group so piped children die too."""
+    import os
+    import signal
+    if os.name == "posix":
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+    else:
+        proc.kill()
+    proc.wait()
+
+
 def shell(command: str, working_dir: str = None, timeout: int = 30,
           capture_stderr: bool = True, run_in_background: bool = False) -> dict:
     """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
@@ -121,17 +135,9 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
         finally:
             stream.close()
 
-    def _kill_tree(proc):
-        """SIGKILL the command's whole process group so piped children die too."""
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                proc.kill()
-        else:
-            proc.kill()
-        proc.wait()
-
+    proc = None
+    stdout_chunks = []
+    stderr_chunks = []
     try:
         proc = subprocess.Popen(
             command,
@@ -145,8 +151,6 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             start_new_session=(os.name == "posix"),
         )
 
-        stdout_chunks = []
-        stderr_chunks = []
         t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks))
         t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks))
         t_out.start()
@@ -157,7 +161,7 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True
-                _kill_tree(proc)
+                _shell_kill_tree(proc)
                 break
             try:
                 proc.wait(timeout=min(0.1, remaining))
@@ -165,7 +169,7 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             except subprocess.TimeoutExpired:
                 if _cancelled is not None and _cancelled():
                     cancelled = True
-                    _kill_tree(proc)
+                    _shell_kill_tree(proc)
                     break
 
         # Join the readers so all buffered output is captured, including the
@@ -178,6 +182,19 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
         stderr = ''.join(stderr_chunks) if capture_stderr else ""
         exit_code = -1 if timed_out or cancelled else proc.returncode
 
+    except KeyboardInterrupt:
+        # Raised when the user cancels the turn; the command must not outlive it.
+        cancelled = True
+        # Each further Ctrl+C raises again; the group must die regardless.
+        while proc is not None:
+            try:
+                _shell_kill_tree(proc)
+                break
+            except KeyboardInterrupt:
+                continue
+        stdout = ''.join(stdout_chunks)
+        stderr = ''.join(stderr_chunks) if capture_stderr else ""
+        exit_code = -1
     except Exception as e:
         stdout = ""
         stderr = str(e)

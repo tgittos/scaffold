@@ -4,6 +4,8 @@
 #include "agent/repl.h"
 #include "agent/session.h"
 #include "tools/background_task.h"
+#include "tools/python_tool.h"
+#include "tools/python_tool_files.h"
 #include "tools/tool_param_dsl.h"
 #include "tools/tool_result_builder.h"
 #include "services/services.h"
@@ -98,6 +100,24 @@ static const ToolDef FAKE_SHELL = {
     .execute = fake_shell,
 };
 
+/* The Python file tool spin_forever loops in pure Python until it is
+ * interrupted. */
+static void register_spin_tool(AgentSession* session) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/tools", app_home_get());
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/tools/spin_forever.py", app_home_get());
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "def spin_forever():\n"
+            "    \"\"\"Loop until interrupted.\"\"\"\n"
+            "    while True:\n"
+            "        pass\n");
+    fclose(f);
+    if (python_interpreter_init() == 0) python_register_tool_schemas(&session->tools);
+}
+
 static void swallow_sigint(int sig) { (void)sig; }
 
 /* One-shot runs never read the terminal, so it must stay cooked. */
@@ -120,7 +140,11 @@ int repl_tty_child_main(void) {
     if (getenv("REPL_TTY_IGNORE_HUP")) signal(SIGHUP, SIG_IGN);
     AgentSession session = {0};
     setup_session(&session);
-    register_tool_from_def(&session.tools, &FAKE_SHELL);
+    if (getenv("REPL_TTY_PYTHON")) {
+        register_spin_tool(&session);
+    } else {
+        register_tool_from_def(&session.tools, &FAKE_SHELL);
+    }
     slash_commands_init(&session);
     if (getenv("REPL_TTY_PROBE_CMD")) slash_command_register("zzprobe", "probe command", NULL);
     ui_init(UI_SINK_AUTO, 0, 0);
