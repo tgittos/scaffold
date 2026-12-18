@@ -126,6 +126,7 @@ struct Reducer {
         if (e.last_response_tokens) st.last_response_tokens = *e.last_response_tokens;
         if (e.mode) st.mode = *e.mode;
         if (e.agents) st.agents = std::move(*e.agents);
+        if (e.plugins) st.plugins = std::move(*e.plugins);
         if (e.invalidate_context) {
             st.context_known = false;
             st.prompt_tokens = 0;

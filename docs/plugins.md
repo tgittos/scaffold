@@ -230,6 +230,44 @@ When scaffold abandons a request without an answer while the plugin's stdout is 
 
 The plugin should exit after responding.
 
+### Plugin-initiated messages
+
+A plugin may write these JSON-RPC notifications (no `id`) on stdout at any time, between requests, while a request is in progress, and while scaffold is idle at the prompt. The interactive REPL reads them as they arrive; other modes read them only while a request to that plugin is in progress. Scaffold handles each plugin's messages in the order it wrote them and never replies to them. A line without an `id` that is none of these is discarded.
+
+```json
+{"jsonrpc":"2.0","method":"input/submit","params":{"text":"..."}}
+```
+
+- The text becomes a user message, exactly as if the user had typed it and pressed Enter, except that it is never parsed as a command: `/help` or `quit` reaches the model as text.
+- At an idle prompt it starts a turn and shows in the transcript like a typed line. During a running turn it steers that turn, like a line typed then; without a steering queue it waits for the turn to end.
+- Empty or whitespace-only text is ignored.
+- Only the interactive REPL accepts it. One-shot, `--json`, piped input, subagents, workers and supervisors drop it, with one debug log line per plugin.
+
+```json
+{"jsonrpc":"2.0","method":"status/set","params":{"text":"..."}}
+```
+
+- Sets the plugin's segment of the status footer; `""` clears it.
+- The text is cut to its first line and 32 display columns, with control characters removed (a tab becomes a space) and invalid UTF-8 replaced.
+- Segments appear at the start of the footer in plugin load order, two spaces apart.
+- A plugin's segment is cleared when it exits or is shut down.
+
+```json
+{"jsonrpc":"2.0","method":"notice","params":{"text":"..."}}
+```
+
+- Printed as `<plugin name>: <text>` under the same rules as a hook reply's `notice`.
+
+Scaffold sends one notification of its own, on every Ctrl-C press in the interactive REPL, idle or mid-turn, to every running plugin:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/interrupt"}
+```
+
+- It is in addition to Ctrl-C's usual effect, including `notifications/cancelled` for an abandoned request.
+- It never arrives while a request to that plugin is in progress: a press during one is sent when the request ends.
+- Scaffold never blocks on the write: when the plugin's stdin pipe is full, it is dropped with a warning.
+
 ## Hooks
 
 Hooks let plugins intercept and transform data at specific points in the agent pipeline.

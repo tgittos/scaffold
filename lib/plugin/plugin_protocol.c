@@ -453,33 +453,69 @@ int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *
     return 0;
 }
 
+PluginNotifyKind plugin_protocol_parse_notification(const char *json, char **text) {
+    *text = NULL;
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    if (!root || cJSON_GetObjectItem(root, "id")) {
+        cJSON_Delete(root);
+        return PLUGIN_NOTIFY_NONE;
+    }
+    static const struct { const char *method; PluginNotifyKind kind; } methods[] = {
+        {"input/submit", PLUGIN_NOTIFY_INPUT_SUBMIT},
+        {"status/set", PLUGIN_NOTIFY_STATUS_SET},
+        {"notice", PLUGIN_NOTIFY_NOTICE},
+    };
+    const char *method = cJSON_GetStringValue(cJSON_GetObjectItem(root, "method"));
+    const char *value = cJSON_GetStringValue(
+        cJSON_GetObjectItem(cJSON_GetObjectItem(root, "params"), "text"));
+    PluginNotifyKind kind = PLUGIN_NOTIFY_NONE;
+    for (size_t i = 0; method && value && i < sizeof(methods) / sizeof(methods[0]); i++) {
+        if (strcmp(method, methods[i].method) == 0) kind = methods[i].kind;
+    }
+    if (kind != PLUGIN_NOTIFY_NONE) {
+        *text = strdup(value);
+        if (!*text) kind = PLUGIN_NOTIFY_NONE;
+    }
+    cJSON_Delete(root);
+    return kind;
+}
+
+void plugin_protocol_sanitize_text(char *dst, size_t dst_size, const char *src, size_t max_cells) {
+    if (!dst || dst_size == 0) return;
+    dst[0] = '\0';
+    char *first = src ? strndup(src, strcspn(src, "\r\n")) : NULL;
+    if (!first) return;
+    /* Truncation leaves valid UTF-8, so a C1 control is exactly C2 80..9F. */
+    ui_text_truncate(dst, dst_size, first, max_cells, "");
+    free(first);
+
+    size_t n = 0;
+    for (const unsigned char *c = (const unsigned char *)dst; *c; c++) {
+        if (c[0] == 0xC2 && c[1] >= 0x80 && c[1] <= 0x9F) {
+            c++;
+        } else if (*c == '\t') {
+            dst[n++] = ' ';
+        } else if (*c >= 0x20 && *c != 0x7f) {
+            dst[n++] = (char)*c;
+        }
+    }
+    dst[n] = '\0';
+}
+
 #define NOTICE_MAX_BYTES 512
+
+void plugin_protocol_show_notice_text(const char *plugin_name, const char *text) {
+    char line[NOTICE_MAX_BYTES + 1];
+    plugin_protocol_sanitize_text(line, sizeof(line), text, NOTICE_MAX_BYTES);
+    if (line[0]) ui_notice(UI_WARN, "%s: %s", plugin_name ? plugin_name : "?", line);
+}
 
 void plugin_protocol_show_notice(const char *plugin_name, const char *json) {
     cJSON *root = json ? cJSON_Parse(json) : NULL;
     const char *notice = cJSON_GetStringValue(
         cJSON_GetObjectItem(cJSON_GetObjectItem(root, "result"), "notice"));
-    char *first = notice ? strndup(notice, strcspn(notice, "\r\n")) : NULL;
+    if (notice) plugin_protocol_show_notice_text(plugin_name, notice);
     cJSON_Delete(root);
-    if (!first) return;
-
-    /* Valid UTF-8 within NOTICE_MAX_BYTES, so a C1 control is exactly C2 80..9F. */
-    char line[NOTICE_MAX_BYTES + 1];
-    ui_text_truncate(line, sizeof(line), first, NOTICE_MAX_BYTES, "");
-    free(first);
-
-    size_t n = 0;
-    for (const unsigned char *c = (const unsigned char *)line; *c; c++) {
-        if (c[0] == 0xC2 && c[1] >= 0x80 && c[1] <= 0x9F) {
-            c++;
-        } else if (*c == '\t') {
-            line[n++] = ' ';
-        } else if (*c >= 0x20 && *c != 0x7f) {
-            line[n++] = (char)*c;
-        }
-    }
-    line[n] = '\0';
-    if (n > 0) ui_notice(UI_WARN, "%s: %s", plugin_name ? plugin_name : "?", line);
 }
 
 /* --------------------------------------------------------------------------

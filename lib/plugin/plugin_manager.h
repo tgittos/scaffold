@@ -3,6 +3,7 @@
 
 #include "plugin_protocol.h"
 #include "../tools/tools_system.h"
+#include "../ipc/pipe_notifier.h"
 #include <pthread.h>
 #include <sys/types.h>
 
@@ -15,6 +16,9 @@ extern "C" {
 #define PLUGIN_MAX_RESPONSE_BYTES (10 * 1024 * 1024)
 #define PLUGIN_TOOL_PREFIX "plugin_"
 #define PLUGIN_TOOL_PREFIX_LEN 7
+#define PLUGIN_STATUS_MAX_CELLS 32
+
+struct PluginManager;
 
 typedef struct {
     char *path;
@@ -25,13 +29,31 @@ typedef struct {
     int initialized;
     int request_id;
     pthread_mutex_t ipc_lock;
+    struct PluginManager *owner;
+    /* Bytes read from stdout_fd and not yet consumed: at most one partial line
+     * once a read is handled. Guarded by ipc_lock. */
+    char *rbuf;
+    size_t rbuf_used;
+    size_t rbuf_size;
+    /* An interrupt that found ipc_lock held, sent by the next holder of the
+     * lock to release it, or the next plugin_manager_pump(). Accessed only
+     * with __atomic builtins. */
+    int interrupt_owed;
+    int input_drop_logged;
+    char status[PLUGIN_STATUS_MAX_CELLS * 4 + 1]; /**< Footer segment; guarded by owner->events_lock */
 } PluginProcess;
 
-typedef struct {
+typedef struct PluginManager {
     PluginProcess plugins[MAX_PLUGINS];
     int count;
     char mode[16];         /**< Session mode sent in initialize; empty when unset */
     char session_id[40];   /**< Session id sent in initialize; empty when unset */
+    /* Guards status[] of every plugin, inbox and input_enabled. */
+    pthread_mutex_t events_lock;
+    int input_enabled;
+    PipeNotifier wake;     /**< Written when inbox gains a line; fds -1 while input is disabled */
+    char **inbox;          /**< input/submit texts, oldest first */
+    int inbox_count;
 } PluginManager;
 
 /**
@@ -65,7 +87,9 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry);
 
 /**
  * Gracefully shut down all plugin processes.
- * Sends shutdown message, waits briefly, then SIGTERM/SIGKILL.
+ * Sends shutdown message, waits briefly, then SIGTERM/SIGKILL. Also disables
+ * input and destroys the manager's lock: the manager needs
+ * plugin_manager_init() before further use.
  */
 void plugin_manager_shutdown_all(PluginManager *mgr);
 
@@ -116,6 +140,51 @@ void plugin_manager_shutdown_one(PluginManager *mgr, int index);
  * @return 1 if alive, 0 if dead or not initialized
  */
 int plugin_check_alive(PluginProcess *plugin);
+
+/* --- Messages plugins send unasked (see docs/plugins.md) --- */
+
+/**
+ * Accept input/submit texts into the inbox, and create the wake pipe written
+ * when one arrives. Without this, input/submit is dropped with one debug log
+ * line per plugin. Interactive REPL only.
+ */
+void plugin_manager_enable_input(PluginManager *mgr);
+
+/** Stop accepting input/submit, free the inbox and close the wake pipe. */
+void plugin_manager_disable_input(PluginManager *mgr);
+
+/** Read end of the wake pipe, -1 while input is disabled. */
+int plugin_manager_wake_fd(const PluginManager *mgr);
+
+/**
+ * Write the stdout fds of running plugins into fds (at most max) for a
+ * select() read set; returns how many. A plugin whose request is in flight
+ * on another thread is left out: that request reads its stdout, and the
+ * wake fd fires when it ends.
+ */
+int plugin_manager_fds(PluginManager *mgr, int *fds, int max);
+
+/**
+ * Handle whatever running plugins have written to stdout, without blocking:
+ * a plugin whose request is in flight on another thread is skipped (that
+ * request handles its lines). Drains the wake pipe.
+ */
+void plugin_manager_pump(PluginManager *mgr);
+
+/** Oldest input/submit text (caller frees), or NULL when the inbox is empty. */
+char *plugin_manager_take_input(PluginManager *mgr);
+
+/**
+ * Send notifications/interrupt to every running plugin without blocking: a
+ * full pipe drops it with a warning; a plugin whose request is in flight gets
+ * it when that request ends.
+ *
+ * @return Number of plugins it was written to now
+ */
+int plugin_manager_send_interrupt(PluginManager *mgr);
+
+/** The footer text: non-empty status segments in load order, two spaces apart. */
+void plugin_manager_format_status(PluginManager *mgr, char *buf, size_t size);
 
 #ifdef __cplusplus
 }

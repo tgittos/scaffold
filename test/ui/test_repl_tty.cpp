@@ -14,6 +14,10 @@ int repl_tty_child_main(void);
 #include <csignal>
 #include <fcntl.h>
 #include <cstring>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <vector>
 #include <poll.h>
 #include <pty.h>
 #include <string>
@@ -62,6 +66,15 @@ const char* kSpinCall =
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
     "data: [DONE]\n\n";
 
+const char* kPluginWaitCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"plugin_notifier_wait\",\"arguments\":\"{}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
 /* Replies with `reply` after `delay_ms`; with `tool_first`, the first request
  * gets `first_call` (a vector_db tool call by default) and only the later
  * rounds are delayed. `third_body` records the third request. */
@@ -72,10 +85,21 @@ struct Script {
     const char* first_call = kToolCall;
     std::atomic<int> calls{0};
     std::atomic<bool> third_has_result{false};
+    std::mutex bodies_mu;
+    std::vector<std::string> bodies;
+
+    std::string body(size_t i) {
+        std::lock_guard<std::mutex> lock(bodies_mu);
+        return i < bodies.size() ? bodies[i] : std::string();
+    }
 };
 
 char* respond(const char* body, void* data) {
     Script* s = static_cast<Script*>(data);
+    {
+        std::lock_guard<std::mutex> lock(s->bodies_mu);
+        s->bodies.push_back(body != nullptr ? body : "");
+    }
     const int n = s->calls++;
     if (s->tool_first && n == 0) return strdup(s->first_call);
     if (n == 2 && body != nullptr && strstr(body, "bg-done-42") && strstr(body, "Background task")) {
@@ -213,6 +237,53 @@ Tty& open_tty(int delay_ms = 0, bool tool_first = false, const char* reply = "He
     return *g_tty;
 }
 
+/* Files shared with the child's notifier plugin (see repl_tty_child.c). */
+std::string notifier_path(const char* ext) {
+    return "/tmp/repl_tty_plugin_" + std::to_string(getpid()) + ext;
+}
+
+void notifier_cleanup() {
+    for (const char* ext : {".fifo", ".log", ".gate", ".pid"}) unlink(notifier_path(ext).c_str());
+}
+
+Tty& open_notifier_tty(int delay_ms = 0, bool tool_first = false) {
+    notifier_cleanup();
+    Tty& t = open_tty(delay_ms, tool_first, "Hello there", "REPL_TTY_NOTIFIER");
+    g_script->first_call = kPluginWaitCall;
+    return t;
+}
+
+/* The plugin writes `json` on its stdout. */
+void notifier_send(const std::string& json) {
+    const int fd = open(notifier_path(".fifo").c_str(), O_WRONLY | O_NONBLOCK);
+    TEST_ASSERT_TRUE(fd >= 0);
+    const std::string line = json + "\n";
+    TEST_ASSERT_EQUAL((ssize_t)line.size(), write(fd, line.data(), line.size()));
+    close(fd);
+}
+
+int notifier_log_count(const std::string& needle) {
+    std::ifstream in(notifier_path(".log"));
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string log = ss.str();
+    int n = 0;
+    for (size_t at = log.find(needle); at != std::string::npos; at = log.find(needle, at + 1)) n++;
+    return n;
+}
+
+bool wait_log_count(Tty& t, const std::string& needle, int want) {
+    for (int i = 0; i < 100; i++) {
+        if (notifier_log_count(needle) >= want) return true;
+        t.pump(50);
+    }
+    return false;
+}
+
+std::string notification(const char* method, const char* text) {
+    return std::string("{\"jsonrpc\":\"2.0\",\"method\":\"") + method + "\",\"params\":{\"text\":\"" + text + "\"}}";
+}
+
 }  // namespace
 
 extern "C" void setUp(void) {}
@@ -221,6 +292,7 @@ extern "C" void tearDown(void) {
     g_tty = nullptr;
     delete g_script;
     g_script = nullptr;
+    notifier_cleanup();
 }
 
 static void test_typing_during_reply_survives(void) {
@@ -449,6 +521,95 @@ static void test_ctrl_c_returns_steering_then_cancels(void) {
     TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
 }
 
+/* A plugin's input/submit at an idle prompt is a user turn. */
+static void test_plugin_input_starts_turn(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("input/submit", "words from a plugin"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("words from a plugin") != std::string::npos,
+                             g_script->body(0).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.count("words from a plugin") >= 1, t.screen().c_str());
+}
+
+/* Sent while the plugin's own tool runs, the line is read by that request and
+ * steers the turn into its next round. */
+static void test_plugin_input_steers_running_turn(void) {
+    Tty& t = open_notifier_tty(0, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_count(t, "\"name\":\"wait\"", 1), t.screen().c_str());
+    notifier_send(notification("input/submit", "steer this"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("steer this  · steering"), t.screen().c_str());
+    const int fd = open(notifier_path(".gate").c_str(), O_WRONLY | O_CREAT, 0600);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(1).find("steer this") != std::string::npos, g_script->body(1).c_str());
+}
+
+static void test_plugin_status_in_footer(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("status/set", "seg-on"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("seg-on"), t.screen().c_str());
+    const std::string footer = t.vt.row(t.last_row());
+    TEST_ASSERT_TRUE_MESSAGE(footer.find("seg-on") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(footer.find("test-model") != std::string::npos, t.screen().c_str());
+    notifier_send(notification("status/set", ""));
+    for (int i = 0; i < 100 && t.count("seg-on") > 0; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("seg-on"), t.screen().c_str());
+}
+
+/* A plugin that dies at an idle prompt loses its footer segment. */
+static void test_plugin_status_cleared_on_exit(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("status/set", "seg-on"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("seg-on"), t.screen().c_str());
+    std::ifstream in(notifier_path(".pid"));
+    int pid = 0;
+    in >> pid;
+    TEST_ASSERT_TRUE(pid > 0);
+    /* The plugin leads its own process group, its forwarder included. */
+    TEST_ASSERT_EQUAL(0, kill(-pid, SIGKILL));
+    for (int i = 0; i < 100 && t.count("seg-on") > 0; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("seg-on"), t.screen().c_str());
+}
+
+static void test_ctrl_c_reaches_plugins(void) {
+    Tty& t = open_notifier_tty(800);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_count(t, "notifications/interrupt", 1), t.screen().c_str());
+    t.type("hi\r");
+    t.pump(200);
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_count(t, "notifications/interrupt", 2), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
+}
+
+/* Submitted text is never a slash command. */
+static void test_plugin_input_slash_reaches_model(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("input/submit", "/help"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("/help") != std::string::npos, g_script->body(0).c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Available Commands"), t.screen().c_str());
+}
+
+static void test_plugin_notice_printed(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("notice", "hello-notice"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("notifier: hello-notice"), t.screen().c_str());
+}
+
 static void test_one_shot_leaves_terminal_cooked(void) {
     Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_ONESHOT");
     int status = -1;
@@ -653,6 +814,13 @@ int main(void) {
     RUN_TEST(test_ctrl_c_returns_line_queued_behind_plugin_command);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
     RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
+    RUN_TEST(test_plugin_input_starts_turn);
+    RUN_TEST(test_plugin_input_steers_running_turn);
+    RUN_TEST(test_plugin_status_in_footer);
+    RUN_TEST(test_plugin_status_cleared_on_exit);
+    RUN_TEST(test_ctrl_c_reaches_plugins);
+    RUN_TEST(test_plugin_input_slash_reaches_model);
+    RUN_TEST(test_plugin_notice_printed);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_one_shot_renders_no_prompt_or_cursor);
     RUN_TEST(test_one_shot_ctrl_c_cancels);

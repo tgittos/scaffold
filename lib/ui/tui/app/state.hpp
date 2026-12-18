@@ -50,6 +50,7 @@ struct Status {
     int mode = 0;
     std::vector<RunningWork> agents;
     bool context_known = false;
+    std::string plugins;  // plugin status segments, already joined
 };
 
 /* A list of options shown in place of the prompt until one is picked. */
@@ -93,6 +94,7 @@ struct StatusPatch {
     std::optional<int> context_window, prompt_tokens, completion_tokens, last_response_tokens, mode;
     std::optional<std::vector<RunningWork>> agents;
     bool invalidate_context = false;
+    std::optional<std::string> plugins;
 };
 struct Print { bool is_err = false; std::string text; };  // one or more complete lines
 struct Queued { std::vector<std::string> pending; bool steering = false; };
