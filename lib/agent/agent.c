@@ -408,6 +408,7 @@ int agent_run(Agent* agent) {
                 }
             }
 
+            slash_commands_init(&agent->session);
             ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
             if (!agent->config.json_mode) {
                 ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
@@ -418,7 +419,6 @@ int agent_run(Agent* agent) {
                                   agent->session.session_data.config.context_window);
             repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
 
-            slash_commands_init(&agent->session);
             session_mcp_start_background(&agent->session);
 
             session_start_message_polling(&agent->session);

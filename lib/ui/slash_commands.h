@@ -21,6 +21,9 @@ typedef struct {
     bool turn; /* runs on the executor as an unsaved turn */
 } SlashCommandInfo;
 
+/** Capacity of the command registry. */
+#define MAX_SLASH_COMMANDS 256
+
 /** Read-only table of built-in slash commands, populated at compile time. */
 extern const SlashCommandInfo SLASH_COMMAND_TABLE[];
 extern const size_t SLASH_COMMAND_COUNT;

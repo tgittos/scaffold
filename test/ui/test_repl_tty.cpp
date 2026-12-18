@@ -276,6 +276,14 @@ static void test_slash_command_output_above_prompt(void) {
     t.assert_prompt_and_footer_at_bottom();
 }
 
+/* The picker lists commands registered at runtime, not only built-ins. */
+static void test_slash_picker_lists_registered_command(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_PROBE_CMD");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/zz");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("zzprobe"), t.screen().c_str());
+}
+
 /* A bare /mode opens a list in place of the prompt; picking switches mode
  * and brings the prompt back. */
 static void test_mode_choice(void) {
@@ -610,6 +618,7 @@ int main(void) {
     RUN_TEST(test_background_task_completion_after_turn);
     RUN_TEST(test_cancel_mid_follow_up_round);
     RUN_TEST(test_slash_command_output_above_prompt);
+    RUN_TEST(test_slash_picker_lists_registered_command);
     RUN_TEST(test_mode_choice);
     RUN_TEST(test_mode_choice_keeps_and_closes);
     RUN_TEST(test_cancel_recap);

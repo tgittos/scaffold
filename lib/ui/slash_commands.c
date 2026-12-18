@@ -24,8 +24,6 @@
 #include <time.h>
 #include <assert.h>
 
-#define MAX_SLASH_COMMANDS 256
-
 typedef struct {
     const char *name;
     const char *description;

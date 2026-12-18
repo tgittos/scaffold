@@ -122,6 +122,7 @@ int repl_tty_child_main(void) {
     setup_session(&session);
     register_tool_from_def(&session.tools, &FAKE_SHELL);
     slash_commands_init(&session);
+    if (getenv("REPL_TTY_PROBE_CMD")) slash_command_register("zzprobe", "probe command", NULL);
     ui_init(UI_SINK_AUTO, 0, 0);
     status_line_init();
     status_line_set_model(session.session_data.config.model, session.session_data.config.context_window);

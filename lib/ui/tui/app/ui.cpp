@@ -250,8 +250,9 @@ void close_choice(bool picked, const std::string& value) {
 
 std::vector<tui::SelectItem> slash_completions() {
     std::vector<tui::SelectItem> items;
-    for (size_t i = 0; i < SLASH_COMMAND_COUNT; i++)
-        items.push_back({.label = SLASH_COMMAND_TABLE[i].name, .hint = SLASH_COMMAND_TABLE[i].description});
+    SlashCommandInfo infos[MAX_SLASH_COMMANDS];
+    const int n = slash_commands_get_infos(infos, MAX_SLASH_COMMANDS);
+    for (int i = 0; i < n; i++) items.push_back({.label = infos[i].name, .hint = infos[i].description});
     return items;
 }
 
