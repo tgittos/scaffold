@@ -431,6 +431,7 @@ $(eval $(call def_test_lib,goap_lifecycle,orchestrator/test_goap_lifecycle,))
 $(eval $(call def_test_lib,goap_state,orchestrator/test_goap_state,))
 $(eval $(call def_test_lib,goal_progress,agent/test_goal_progress,))
 $(eval $(call def_test_lib,oneshot_wait,agent/test_oneshot_wait,))
+$(eval $(call def_test_lib,self_section,agent/test_self_section,))
 $(eval $(call def_test_lib,plugin_protocol,plugin/test_plugin_protocol,))
 $(eval $(call def_test_lib,plugin_manager,plugin/test_plugin_manager,))
 $(eval $(call def_test_lib,hook_dispatcher,plugin/test_hook_dispatcher,))
@@ -453,7 +454,7 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status iterative_loop_hooks \
     slash_commands plugin_command task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context oauth_local image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
-    goap_state plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait ui_sinks ui_capture recap
+    goap_state plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
@@ -535,10 +536,13 @@ test: all
 # Build tests without running them (for when you need to rebuild tests only)
 build-tests: $(ALL_TEST_TARGETS)
 
-check: test check-no-stdio
+check: test check-no-stdio check-embedded-docs
 
 check-no-stdio:
 	@CC="$(CC)" ./scripts/check_no_stdio.sh $(CFLAGS) $(NO_STDIO)
+
+check-embedded-docs: $(TARGET)
+	@./scripts/check_embedded_docs.sh $(TARGET)
 
 # =============================================================================
 # VALGRIND
@@ -564,7 +568,7 @@ check-valgrind: $(ALL_TEST_TARGETS)
 	done
 	@echo "Valgrind tests completed"
 
-.PHONY: test check check-valgrind build-tests
+.PHONY: test check check-embedded-docs check-valgrind build-tests
 
 # Interactive REPL driven over a pty (C++: reads the screen through VtScreen)
 TEST_repl_tty_OBJECTS := $(TESTDIR)/ui/test_repl_tty.o $(TESTDIR)/ui/repl_tty_child.o $(VT_SCREEN) $(TESTDIR)/mock_api_server.o $(UNITY:.c=.o)

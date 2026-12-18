@@ -115,7 +115,7 @@ Internal flags used by the orchestrator/subagent system (not for direct user inv
 
 **Fast tests**: Use mocks for external APIs in tests where possible.
 
-**Terminal output**: C code in `lib/` and `src/` writes to the terminal through `ui_printf`/`ui_notice` (`lib/ui/tui/app/ui.h`). `lib/ui/no_stdio.h` is force-included into those C files and poisons `printf`, `puts`, `putchar`, `stdout` and `stderr`; `fprintf` to a caller's `FILE*` still compiles. Format attributes use `format(__printf__, …)`. Only `lib/ui/json_output.c` and the `src/tools` Python translation units are exempt (`NO_STDIO` in `mk/lib.mk`). `make check` runs `scripts/check_no_stdio.sh`. Under the terminal sink fd 1 and fd 2 are pipes, so a raw `write(1, …)` or a child process's output still lands as a transcript line.
+**Terminal output**: C code in `lib/` and `src/` writes to the terminal through `ui_printf`/`ui_notice` (`lib/ui/tui/app/ui.h`). `lib/ui/no_stdio.h` is force-included into those C files and poisons `printf`, `puts`, `putchar`, `stdout` and `stderr`; `fprintf` to a caller's `FILE*` still compiles. Format attributes use `format(__printf__, …)`. Only `lib/ui/json_output.c` and the `src/tools` Python translation units are exempt (`NO_STDIO` in `mk/lib.mk`). `make check` runs `scripts/check_no_stdio.sh` and `scripts/check_embedded_docs.sh` (the built `out/scaffold` must embed every `docs/*.md` and `skills/scaffold-docs/SKILL.md`, and that skill must name every doc; `docs/plugins.md` needs a `### ` section per `plugins/<name>/`). Under the terminal sink fd 1 and fd 2 are pipes, so a raw `write(1, …)` or a child process's output still lands as a transcript line.
 
 **Segfaults are critical**: Fix segfaults immediately using all debugging tools at your disposal.
 
@@ -189,7 +189,7 @@ valgrind --leak-check=full ./test/test_foo.com.dbg      # x86_64
 
 ## System Prompts
 
-- `data/prompts/scaffold_system.txt` — main system prompt (embedded in binary at build time)
+- `data/prompts/scaffold_system.txt` — main system prompt (embedded in binary at build time). Its last section, `# About Scaffold`, tells the model that questions about scaffold's own features are about itself and are answered from that section or `/zip/docs`, never by searching the user's files. `session_configurator_self_section()` appends live lines to it when the config loads, after plugins have started: in interactive mode (`--json` included) a `REPL commands:` line with every built-in from `SLASH_COMMAND_TABLE` and its description, then in every mode one line per started plugin (`- <name> <version>: <description>. Commands: /<cmd> (<description>). Tools: plugin_<name>_<tool>.`) under a header pointing at `/zip/docs/plugins.md`. Commands appear only in interactive mode, and a plugin command whose name a built-in or earlier plugin holds is left out, as the registry refuses it. One-shot, subagent and supervisor runs list plugins with their tools only; `-p` and GOAP workers replace the whole prompt and get neither. The list is built once at session start; a plugin that dies later stays listed. Plugin-supplied text (name, version, descriptions, tool names) is cut to one line of valid UTF-8, whitespace and control runs collapsed to a space, at most 200 bytes per field. Which plugin commands are refused is `slash_command_plugin_shadowed()`, shared with `slash_commands_init()`.
 - `data/prompts/modes/` — behavioral mode prompts: `debug.txt`, `explore.txt`, `plan.txt`, `review.txt`
 
 ## Branching
