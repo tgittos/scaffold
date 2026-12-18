@@ -127,12 +127,10 @@ static int spawn_plugin(PluginProcess *plugin) {
 
         /* Cap resources for the plugin subprocess */
         struct rlimit rl;
-        rl.rlim_cur = 256 * 1024 * 1024; rl.rlim_max = 256 * 1024 * 1024;
-        setrlimit(RLIMIT_AS, &rl);    /* 256MB virtual memory */
+        rl.rlim_cur = 512 * 1024 * 1024; rl.rlim_max = 512 * 1024 * 1024;
+        setrlimit(RLIMIT_AS, &rl);    /* 512MB virtual memory */
         rl.rlim_cur = 30; rl.rlim_max = 30;
         setrlimit(RLIMIT_CPU, &rl);   /* 30s CPU time */
-        rl.rlim_cur = 10; rl.rlim_max = 10;
-        setrlimit(RLIMIT_NPROC, &rl); /* 10 child processes */
         rl.rlim_cur = 50 * 1024 * 1024; rl.rlim_max = 50 * 1024 * 1024;
         setrlimit(RLIMIT_FSIZE, &rl); /* 50MB file size */
 
@@ -177,11 +175,12 @@ static int spawn_plugin(PluginProcess *plugin) {
         static const char *safe_vars[] = {
             "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
             "TMPDIR", "TZ", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID",
+            "XDG_RUNTIME_DIR", "PULSE_SERVER",
             NULL
         };
-        char *safe_env[16] = {0};
+        char *safe_env[sizeof(safe_vars) / sizeof(safe_vars[0])] = {0};
         int env_idx = 0;
-        for (int v = 0; safe_vars[v] && env_idx < 15; v++) {
+        for (int v = 0; safe_vars[v]; v++) {
             char *val = getenv(safe_vars[v]);
             if (val) {
                 size_t klen = strlen(safe_vars[v]);
@@ -501,7 +500,7 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
         if (handshake_plugin(p, mgr) != 0) {
             LOG_ERROR("Plugin: failed to handshake %s, killing", p->path);
             if (p->pid > 0) {
-                kill(p->pid, SIGKILL);
+                kill(-p->pid, SIGKILL);
                 waitpid(p->pid, NULL, 0);
                 p->pid = 0;
             }
@@ -524,7 +523,7 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
         }
         if (duplicate) {
             if (p->pid > 0) {
-                kill(p->pid, SIGKILL);
+                kill(-p->pid, SIGKILL);
                 waitpid(p->pid, NULL, 0);
                 p->pid = 0;
             }
@@ -609,7 +608,9 @@ static void shutdown_plugin(PluginProcess *plugin) {
     }
 
     if (plugin->pid > 0) {
-        kill(plugin->pid, SIGTERM);
+        /* The plugin leads its own process group; signalling the group takes
+         * the processes it started with it. */
+        kill(-plugin->pid, SIGTERM);
 
         int status;
         int waited = 0;
@@ -621,10 +622,8 @@ static void shutdown_plugin(PluginProcess *plugin) {
             usleep(100000);
         }
 
-        if (!waited) {
-            kill(plugin->pid, SIGKILL);
-            waitpid(plugin->pid, &status, 0);
-        }
+        kill(-plugin->pid, SIGKILL);
+        if (!waited) waitpid(plugin->pid, &status, 0);
         plugin->pid = 0;
     }
 

@@ -46,7 +46,7 @@ Scaffold checks for plugin updates at startup by querying GitHub Releases for ea
 ## How it works
 
 1. Scaffold scans `~/.local/scaffold/plugins/` for executable files (hidden files are skipped)
-2. Each plugin is spawned as a child process with stdin/stdout pipes. Its environment holds only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, `HERDR_ENV`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID`; stderr goes to `/dev/null`
+2. Each plugin is spawned as a child process with stdin/stdout pipes. Its environment holds only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, `HERDR_ENV`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `XDG_RUNTIME_DIR` and `PULSE_SERVER`; stderr goes to `/dev/null`
 3. Scaffold sends an `initialize` request; the plugin responds with its manifest (name, hooks, tools, commands, priority)
 4. Plugin-provided tools are registered in the tool registry as `plugin_<name>_<tool>`
 5. During the agent loop, scaffold dispatches hook events to subscribed plugins
@@ -306,6 +306,18 @@ Priority 900: analytics        (runs last)
 Plugin tools are registered as `plugin_<pluginname>_<toolname>`. For example, a plugin named `git` with a tool named `log` becomes `plugin_git_log`.
 
 Plugin names must not contain underscores, forward slashes, or backslashes, and must be 1-64 characters. This is enforced during the handshake -- plugins with invalid names are rejected. The first `_` after the `plugin_` prefix is used as the delimiter for tool routing.
+
+## Environment and limits
+
+The plugin process's environment holds only the variables listed under "How it works"; every other variable, including credentials, is withheld. `XDG_RUNTIME_DIR` and `PULSE_SERVER` let a plugin reach the user's audio server.
+
+Each plugin process runs with these resource limits:
+
+- `RLIMIT_AS`: 512 MB of virtual memory
+- `RLIMIT_CPU`: 30 seconds of CPU time. This is the plugin process's lifetime budget, not a per-request limit; the kernel kills the process when it is spent.
+- `RLIMIT_FSIZE`: 50 MB per file
+
+There is no process-count limit, so a plugin can spawn child processes. They share the plugin's process group, and shutdown signals the whole group (SIGTERM, then SIGKILL after up to 1 s), so they stop with the plugin. If scaffold dies without shutting down, the plugin sees EOF on stdin; a plugin that starts long-running children should stop them when that happens.
 
 ## Limits
 

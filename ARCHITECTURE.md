@@ -547,7 +547,7 @@ graph TB
 Three layers:
 
 1. **Plugin Protocol** (`lib/plugin/plugin_protocol.c/h`) - JSON-RPC 2.0 message serialization for initialize, hook events, tool execution, and shutdown
-2. **Plugin Manager** (`lib/plugin/plugin_manager.c/h`) - Directory scanning (rejects symlinks via `lstat`), process spawning via fork/pipe with O_CLOEXEC, handshake with name validation, tool registration (thread_safe=0 for serialized execution), crash detection via lazy `waitpid`, 10 MB response limit, and graceful shutdown (SIGTERM → wait → SIGKILL)
+2. **Plugin Manager** (`lib/plugin/plugin_manager.c/h`) - Directory scanning (rejects symlinks via `lstat`), process spawning via fork/pipe with O_CLOEXEC (child limits `RLIMIT_AS` 512 MB, `RLIMIT_CPU` 30 s lifetime, `RLIMIT_FSIZE` 50 MB; no `RLIMIT_NPROC`, so plugins can fork; environment allowlist includes `XDG_RUNTIME_DIR` and `PULSE_SERVER`), handshake with name validation, tool registration (thread_safe=0 for serialized execution), crash detection via lazy `waitpid`, 10 MB response limit, and graceful shutdown (SIGTERM to the plugin's process group → wait → SIGKILL to the group)
 3. **Hook Dispatcher** (`lib/plugin/hook_dispatcher.c/h`) - Generic callback-driven dispatch: each hook defines a context struct, `build_params()` callback, and `apply_result()` callback. A single `hook_dispatch_generic()` loop handles subscriber ordering, event send/receive, response parsing, and STOP/SKIP/CONTINUE chain semantics. `hook_rewrite_post_llm_text()` wraps `post_llm_response` for the three round sites: it fires with the visible text ("" when there is none) and replaces the text only when the round had some
 
 ### Plugin Lifecycle
@@ -557,7 +557,7 @@ Three layers:
 3. **Handshake**: Send `initialize` request (params: `protocol_version`, the session `mode` — `repl`, `oneshot`, `json`, `subagent`, `worker` or `supervisor` — and `session_id`, set from `AgentSession.mode_name` through `plugin_manager_set_context()`), receive manifest (name, version, hooks, tools, commands, priority; a command is `name`, `description`, `turn`, `timeout_ms`, clamped to 120000 when `turn` else 5000; entries with an invalid name are dropped with a warning). Plugin names are validated: must not contain underscores, forward slashes, or backslashes, must be 1-64 chars. Duplicate names are rejected (second plugin is killed)
 4. **Tool Registration**: Plugin tools registered as `plugin_<pluginname>_<toolname>` in the ToolRegistry as schema-only entries (`execute_func=NULL`). Execution is dispatched explicitly by `tool_batch_executor.c` via `plugin_manager_execute_tool()`, following the same pattern as MCP tools
 5. **Runtime**: Hook dispatcher routes pipeline events to subscribed plugins via IPC. Declared commands become slash commands (see CLI Commands). `turn_end` fires from the one place a REPL turn settles, the async executor thread (`async_executor.c`), with status `completed`, `interrupted` or `error`, before the executor reports the turn finished. Crash detection via lazy `waitpid` before each request
-6. **Shutdown**: Send `shutdown` request, SIGTERM, wait, SIGKILL if needed
+6. **Shutdown**: Send `shutdown` request, SIGTERM the plugin's process group, wait up to 1 s for the plugin, then SIGKILL the group, so processes the plugin started stop with it
 
 ### Hook Points
 
