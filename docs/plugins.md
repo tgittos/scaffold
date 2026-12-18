@@ -108,7 +108,30 @@ Manifest fields:
 | `description` | no | `""` | Human-readable description |
 | `hooks` | no | `[]` | Hook names this plugin subscribes to |
 | `tools` | no | `[]` | Tools this plugin provides |
+| `commands` | no | `[]` | Slash commands this plugin provides |
 | `priority` | no | `500` | Execution order (lower runs first) |
+
+### Commands
+
+A plugin can add slash commands (`/deploy`) through the manifest's `commands` array:
+
+```json
+{
+  "commands": [
+    {"name":"deploy","description":"Deploy the thing","turn":false,"timeout_ms":5000}
+  ]
+}
+```
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `name` | yes | -- | Letter-start, 1-64 chars, `[a-zA-Z0-9-]` (same rules as tools) |
+| `description` | no | `""` | Shown in the slash picker |
+| `turn` | no | `false` | When true the command runs on the async executor as an unsaved turn (like `/recap`): output is printed at the end, no streaming |
+| `timeout_ms` | no | `5000` | Timeout for the `command/execute` request. Capped at `120000` with `turn: true`, `5000` otherwise: a non-turn command blocks the REPL while it runs |
+
+- Built-in commands win name collisions; plugin-vs-plugin and intra-plugin duplicates are first-registered-wins. A refused registration prints a warning and the plugin keeps the rest of its manifest.
+- Commands are registered when the REPL starts (including `--json`). One-shot runs get no plugin commands, consistent with built-ins.
 
 ### Hook events
 
@@ -149,6 +172,34 @@ On error:
 ```json
 {"jsonrpc":"2.0","id":3,"result":{"success":false,"result":"error message"}}
 ```
+
+### Command execution
+
+When the user runs a plugin command, scaffold sends the raw string after the command name as `args`; the plugin parses it:
+
+```json
+{"jsonrpc":"2.0","method":"command/execute","params":{"name":"deploy","args":"staging --fast"},"id":5}
+```
+
+Plugin responds with output:
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"output":"deployed"}}
+```
+
+or an error:
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"error":"deploy failed"}}
+```
+
+- `output` is printed and the command succeeds. A non-empty `error` wins: it is printed to stderr as `Error: /<command>: plugin '<name>': <error>`, the command fails, and `output`/`submit` are ignored. `error` is the plugin's only failure signal; a top-level JSON-RPC `error` object is handled defensively, not required. A response with none of `output`, `submit` or `error` fails with `plugin returned no output`.
+- A turn command may add `"submit":"text"`. When its turn completes, the REPL sends that text as the next user message (never as a slash command). `submit` from a non-turn command is ignored with a warning.
+- Plugins never write to the terminal; all output flows through scaffold.
+- A command waits at most its `timeout_ms`; every other request keeps 5000. Responses must echo the request's `id`: scaffold discards a response whose `id` does not match, so an answer sent after the timeout is dropped.
+- Turn commands run as an unsaved turn with one output at the end. Ctrl-C abandons the in-flight request and the turn ends as cancelled, like any other turn; the plugin is not signalled and its eventual answer is discarded. Ctrl-C while lines are queued behind the command only returns them to the prompt: the command keeps running.
+- A plugin command typed while a turn is running is queued and runs when that turn ends.
+- Scaffold sends a plugin nothing new until it has abandoned the current request, so a line readable on stdin while a request is in progress means that request was abandoned. A plugin doing long work should poll stdin and stop early.
 
 ### Shutdown
 
