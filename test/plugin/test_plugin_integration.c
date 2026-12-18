@@ -563,6 +563,129 @@ static void test_ctrl_c_cancels_slow_plugin_tool(void) {
     free(result.result);
 }
 
+
+static char g_recv_log[300];
+
+/* Logs every line it receives; answers "ping", never answers "hang", and
+ * answers "big" with a line over PLUGIN_MAX_RESPONSE_BYTES. */
+static void start_recording_plugin(PluginManager *mgr) {
+    snprintf(g_recv_log, sizeof(g_recv_log), "/tmp/scaffold_plugin_recv_%d", (int)getpid());
+    unlink(g_recv_log);
+    char script[2048];
+    snprintf(script, sizeof(script),
+        "#!/bin/bash\n"
+        "while IFS= read -r line; do\n"
+        "  printf '%%s\\n' \"$line\" >> '%s'\n"
+        "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+        "  case \"$line\" in\n"
+        "    *'\"method\":\"initialize\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"hooks\":[],\"tools\":[]}}' ;;\n"
+        "    *'\"method\":\"big\"'*)\n"
+        "      head -c 11000000 /dev/zero | tr '\\0' a; echo ;;\n"
+        "    *'\"method\":\"ping\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"pong\":true}}' ;;\n"
+        "    *'\"method\":\"shutdown\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+        "  esac\n"
+        "done\n", g_recv_log);
+    setup_test_env_with(script);
+    plugin_manager_init(mgr);
+    plugin_manager_discover(mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(mgr, NULL));
+}
+
+static char *read_recv_log(void) {
+    FILE *f = fopen(g_recv_log, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    static char buf[16384];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return buf;
+}
+
+static void stop_recording_plugin(PluginManager *mgr) {
+    plugin_manager_shutdown_all(mgr);
+    unlink(g_recv_log);
+    cleanup_test_env();
+}
+
+static const char *HANG_REQUEST = "{\"jsonrpc\":\"2.0\",\"method\":\"hang\",\"params\":{},\"id\":0}";
+static const char *PING_REQUEST = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{},\"id\":0}";
+
+/* The plugin handles lines in order, so once ping is answered every earlier
+ * line is in the log. */
+static void ping_ok(PluginManager *mgr) {
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(0, plugin_send_stamped_request(&mgr->plugins[0], PING_REQUEST, 0, 1, &response));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"pong\":true"));
+    free(response);
+}
+
+static void assert_cancel_logged(const char *log, int id, const char *reason) {
+    char expected[256];
+    snprintf(expected, sizeof(expected),
+             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+             "\"params\":{\"requestId\":%d,\"reason\":\"%s\"}}\n", id, reason);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(log, expected), log);
+}
+
+static void test_interrupted_request_notifies_plugin(void) {
+    PluginManager mgr;
+    start_recording_plugin(&mgr);
+    const int id = mgr.plugins[0].request_id;
+
+    char *response = NULL;
+    interrupt_handler_trigger();
+    const int rc = plugin_send_stamped_request(&mgr.plugins[0], HANG_REQUEST, 0, 1, &response);
+    interrupt_clear();
+    TEST_ASSERT_EQUAL(-1, rc);
+    TEST_ASSERT_NULL(response);
+
+    ping_ok(&mgr);
+    assert_cancel_logged(read_recv_log(), id, "cancelled");
+    stop_recording_plugin(&mgr);
+}
+
+static void test_timed_out_request_notifies_plugin(void) {
+    PluginManager mgr;
+    start_recording_plugin(&mgr);
+    const int id = mgr.plugins[0].request_id;
+
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(-1, plugin_send_stamped_request(&mgr.plugins[0], HANG_REQUEST, 200, 1, &response));
+    TEST_ASSERT_NULL(response);
+
+    ping_ok(&mgr);
+    assert_cancel_logged(read_recv_log(), id, "timeout");
+    stop_recording_plugin(&mgr);
+}
+
+static void test_oversized_response_notifies_plugin(void) {
+    PluginManager mgr;
+    start_recording_plugin(&mgr);
+    const int id = mgr.plugins[0].request_id;
+
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(-1, plugin_send_stamped_request(&mgr.plugins[0],
+        "{\"jsonrpc\":\"2.0\",\"method\":\"big\",\"params\":{},\"id\":0}", 0, 1, &response));
+    TEST_ASSERT_NULL(response);
+
+    ping_ok(&mgr);
+    assert_cancel_logged(read_recv_log(), id, "error");
+    stop_recording_plugin(&mgr);
+}
+
+static void test_answered_request_sends_no_notification(void) {
+    PluginManager mgr;
+    start_recording_plugin(&mgr);
+
+    ping_ok(&mgr);
+    ping_ok(&mgr);
+    TEST_ASSERT_NULL(strstr(read_recv_log(), "notifications/cancelled"));
+    stop_recording_plugin(&mgr);
+}
+
 /* A plugin runs in its own process group, so the terminal's Ctrl+C reaches
  * scaffold and not the plugin. */
 static void test_plugin_outside_terminal_process_group(void) {
@@ -802,6 +925,10 @@ int main(void) {
     RUN_TEST(test_plugin_env_passes_audio_vars);
     RUN_TEST(test_shutdown_not_interruptible);
     RUN_TEST(test_ctrl_c_cancels_slow_plugin_tool);
+    RUN_TEST(test_interrupted_request_notifies_plugin);
+    RUN_TEST(test_timed_out_request_notifies_plugin);
+    RUN_TEST(test_oversized_response_notifies_plugin);
+    RUN_TEST(test_answered_request_sends_no_notification);
     RUN_TEST(test_plugin_outside_terminal_process_group);
     RUN_TEST(test_shutdown_kills_plugin_children);
     RUN_TEST(test_notice_shown_with_plugin_name);
