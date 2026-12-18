@@ -6,7 +6,10 @@
 #include "ui/tui/testing.hpp"
 #include "ui/tui/text/text.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <ctime>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -296,16 +299,33 @@ static void test_prompt_keeps_input_when_rows_change(void) {
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.screen().c_str(), "> abc"), r.screen().c_str());
 }
 
-static void test_long_text_item_renders_linearly(void) {
+static int64_t cpu_ns(void) {
+    timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return int64_t{ts.tv_sec} * 1000000000 + ts.tv_nsec;
+}
+
+/* Best-of-three CPU time to render `lines` lines; CPU time excludes scheduling delay from other processes. */
+static int64_t render_cpu_ns(int lines) {
     AppState s;
     std::string text;
-    for (int i = 0; i < 20000; i++) text += "line " + std::to_string(i) + "\n";
+    for (int i = 0; i < lines; i++) text += "line " + std::to_string(i) + "\n";
     reduce(s, ev::Print{false, text}, 0);
-    const auto start = std::chrono::steady_clock::now();
-    const std::string out = view(s, 60, 20);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "line 19999"));
-    TEST_ASSERT_LESS_THAN(800, ms);
+    int64_t best = INT64_MAX;
+    for (int run = 0; run < 3; run++) {
+        const int64_t start = cpu_ns();
+        const std::string out = view(s, 60, 20);
+        best = std::min(best, cpu_ns() - start);
+        TEST_ASSERT_NOT_NULL(strstr(out.c_str(), ("line " + std::to_string(lines - 1)).c_str()));
+    }
+    return best;
+}
+
+/* Linear rendering scales 4x with 4x the lines; quadratic scales 16x. */
+static void test_long_text_item_renders_linearly(void) {
+    const int64_t small = render_cpu_ns(5000);
+    const int64_t large = render_cpu_ns(20000);
+    TEST_ASSERT_LESS_THAN_MESSAGE(8 * std::max<int64_t>(small, 1000000), large, "rendering is super-linear in line count");
 }
 
 static void test_table_item_snapshot(void) {
