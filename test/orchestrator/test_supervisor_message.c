@@ -107,6 +107,66 @@ void test_message_unknown_goal_returns_null(void) {
     TEST_ASSERT_NULL(msg);
 }
 
+static void create_checked_goal(char *out_id) {
+    goal_store_insert(gs, "Checked goal", "Has checks",
+                      "{\"docs\":true,\"tests_pass\":{\"check\":\"make test\"},"
+                      "\"lint\":{\"check\":\"make lint\"}}", "test-q", out_id);
+}
+
+void test_message_describes_checked_assertions(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id);
+    GoalCheckRun failing = { .goal_id = goal_id, .key = "lint", .command = "make lint",
+                             .exit_status = 2, .started_at = 10, .finished_at = 11,
+                             .tree_dirty = -1, .output_tail = "src/x.c:3: unused variable" };
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(gs, &failing));
+
+    char *msg = build_supervisor_message(&session, goal_id);
+    TEST_ASSERT_NOT_NULL(msg);
+    TEST_ASSERT_NOT_NULL(strstr(msg, "Checked assertions: tests_pass, lint."));
+    TEST_ASSERT_NOT_NULL(strstr(msg, "update_world_state cannot set them"));
+    TEST_ASSERT_NOT_NULL(strstr(msg, "only when a check_complete call runs every check"));
+    TEST_ASSERT_NOT_NULL(strstr(msg, "src/x.c:3: unused variable"));
+    TEST_ASSERT_NULL(strstr(msg, "every acceptance-criteria assertion holds in the world state"));
+    free(msg);
+}
+
+void test_message_without_checks_keeps_world_state_rule(void) {
+    char goal_id[40];
+    create_test_goal(goal_id);
+    char *msg = build_supervisor_message(&session, goal_id);
+    TEST_ASSERT_NOT_NULL(strstr(msg, "every acceptance-criteria assertion holds in the world state"));
+    TEST_ASSERT_NULL(strstr(msg, "Checked assertions"));
+    free(msg);
+}
+
+void test_goal_with_checks_completes_only_by_status(void) {
+    char goal_id[40];
+    create_checked_goal(goal_id);
+    GoalCheckRun pass_a = { .goal_id = goal_id, .key = "tests_pass", .command = "make test",
+                            .exit_status = 0, .started_at = 10, .finished_at = 11,
+                            .tree_dirty = -1, .output_tail = "" };
+    GoalCheckRun pass_b = pass_a;
+    pass_b.key = "lint";
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(gs, &pass_a));
+    TEST_ASSERT_EQUAL(0, goal_store_record_check(gs, &pass_b));
+    TEST_ASSERT_EQUAL(0, goal_store_update_world_state(gs, goal_id, "{\"docs\":true}"));
+
+    TEST_ASSERT_FALSE(supervisor_goal_is_complete(&session, goal_id));
+
+    TEST_ASSERT_EQUAL(0, goal_store_update_status(gs, goal_id, GOAL_STATUS_COMPLETED));
+    TEST_ASSERT_TRUE(supervisor_goal_is_complete(&session, goal_id));
+}
+
+void test_goal_without_checks_completes_from_world_state(void) {
+    char goal_id[40];
+    create_test_goal(goal_id);
+    TEST_ASSERT_FALSE(supervisor_goal_is_complete(&session, goal_id));
+    TEST_ASSERT_EQUAL(0, goal_store_update_world_state(gs, goal_id,
+                                                       "{\"shipped\":true,\"tested\":true}"));
+    TEST_ASSERT_TRUE(supervisor_goal_is_complete(&session, goal_id));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_message_contains_goal_name_and_state);
@@ -114,5 +174,9 @@ int main(void) {
     RUN_TEST(test_message_omits_plan_document_when_absent);
     RUN_TEST(test_message_reports_action_counts);
     RUN_TEST(test_message_unknown_goal_returns_null);
+    RUN_TEST(test_message_describes_checked_assertions);
+    RUN_TEST(test_message_without_checks_keeps_world_state_rule);
+    RUN_TEST(test_goal_with_checks_completes_only_by_status);
+    RUN_TEST(test_goal_without_checks_completes_from_world_state);
     return UNITY_END();
 }

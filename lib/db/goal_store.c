@@ -2,6 +2,7 @@
 #include "sqlite_dal.h"
 #include "util/project_scope.h"
 #include "util/uuid_utils.h"
+#include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,21 @@ static const char *MIGRATION_ADD_HEARTBEAT =
  * todos the task store leaves behind. */
 static const char *MIGRATION_ADD_PROJECT =
     "ALTER TABLE goals ADD COLUMN project TEXT;";
+
+static const char *SCHEMA_GOAL_CHECKS =
+    "CREATE TABLE IF NOT EXISTS goal_checks ("
+    "    id INTEGER PRIMARY KEY,"
+    "    goal_id TEXT NOT NULL,"
+    "    key TEXT NOT NULL,"
+    "    command TEXT NOT NULL,"
+    "    exit_status INTEGER NOT NULL,"
+    "    started_at INTEGER NOT NULL,"
+    "    finished_at INTEGER NOT NULL,"
+    "    commit_sha TEXT,"
+    "    tree_dirty INTEGER,"
+    "    output_tail TEXT NOT NULL"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_goal_checks_goal ON goal_checks(goal_id, key);";
 
 static const char *INDEX_PROJECT =
     "CREATE INDEX IF NOT EXISTS idx_goals_project ON goals(project);";
@@ -193,6 +209,7 @@ goal_store_t *goal_store_create(const char *db_path) {
     sqlite_dal_exec(store->dal, MIGRATION_ADD_HEARTBEAT);
     sqlite_dal_exec(store->dal, MIGRATION_ADD_PROJECT);
     sqlite_dal_exec(store->dal, INDEX_PROJECT);
+    sqlite_dal_exec(store->dal, SCHEMA_GOAL_CHECKS);
 
     return store;
 }
@@ -213,6 +230,7 @@ goal_store_t *goal_store_create_with_dal(sqlite_dal_t *dal) {
     sqlite_dal_exec(dal, MIGRATION_ADD_HEARTBEAT);
     sqlite_dal_exec(dal, MIGRATION_ADD_PROJECT);
     sqlite_dal_exec(dal, INDEX_PROJECT);
+    sqlite_dal_exec(dal, SCHEMA_GOAL_CHECKS);
 
     store->dal = sqlite_dal_retain(dal);
     return store;
@@ -434,4 +452,81 @@ GoalStatus goal_status_from_string(const char *status_str) {
     if (strcmp(status_str, "completed") == 0) return GOAL_STATUS_COMPLETED;
     if (strcmp(status_str, "failed") == 0) return GOAL_STATUS_FAILED;
     return GOAL_STATUS_PLANNING;
+}
+
+int goal_store_record_check(goal_store_t *store, const GoalCheckRun *run) {
+    if (!store || !run || !run->goal_id || !run->key || !run->command) return -1;
+
+    sqlite_dal_lock(store->dal);
+    sqlite3 *db = sqlite_dal_get_db(store->dal);
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db,
+        "INSERT INTO goal_checks (goal_id, key, command, exit_status, started_at, "
+        "finished_at, commit_sha, tree_dirty, output_tail) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) { sqlite_dal_unlock(store->dal); return -1; }
+
+    sqlite3_bind_text(stmt, 1, run->goal_id, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, run->key, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 3, run->command, -1, SQLITE_STATIC);
+    sqlite3_bind_int(stmt, 4, run->exit_status);
+    sqlite3_bind_int64(stmt, 5, (sqlite3_int64)run->started_at);
+    sqlite3_bind_int64(stmt, 6, (sqlite3_int64)run->finished_at);
+    if (run->commit_sha) sqlite3_bind_text(stmt, 7, run->commit_sha, -1, SQLITE_STATIC);
+    else sqlite3_bind_null(stmt, 7);
+    if (run->tree_dirty >= 0) sqlite3_bind_int(stmt, 8, run->tree_dirty);
+    else sqlite3_bind_null(stmt, 8);
+    sqlite3_bind_text(stmt, 9, run->output_tail ? run->output_tail : "", -1, SQLITE_STATIC);
+
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    sqlite_dal_unlock(store->dal);
+    return (rc == SQLITE_DONE) ? 0 : -1;
+}
+
+char *goal_store_latest_checks(goal_store_t *store, const char *goal_id) {
+    if (!store || !goal_id) return NULL;
+
+    cJSON *latest = cJSON_CreateObject();
+    if (latest == NULL) return NULL;
+
+    sqlite_dal_lock(store->dal);
+    sqlite3 *db = sqlite_dal_get_db(store->dal);
+    sqlite3_stmt *stmt = NULL;
+    /* Ascending order: each later row replaces the key's earlier one. */
+    int rc = sqlite3_prepare_v2(db,
+        "SELECT key, exit_status, finished_at, output_tail FROM goal_checks "
+        "WHERE goal_id = ? ORDER BY started_at, id;", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite_dal_unlock(store->dal);
+        cJSON_Delete(latest);
+        return NULL;
+    }
+    sqlite3_bind_text(stmt, 1, goal_id, -1, SQLITE_STATIC);
+
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *key = (const char *)sqlite3_column_text(stmt, 0);
+        if (key == NULL) continue;
+        int exit_status = sqlite3_column_int(stmt, 1);
+        const char *tail = (const char *)sqlite3_column_text(stmt, 3);
+
+        cJSON *entry = cJSON_CreateObject();
+        if (entry == NULL) continue;
+        cJSON_AddBoolToObject(entry, "passed", exit_status == 0);
+        cJSON_AddNumberToObject(entry, "exit_status", exit_status);
+        cJSON_AddNumberToObject(entry, "finished_at", (double)sqlite3_column_int64(stmt, 2));
+        cJSON_AddStringToObject(entry, "output_tail", tail ? tail : "");
+
+        if (cJSON_GetObjectItemCaseSensitive(latest, key) != NULL) {
+            cJSON_ReplaceItemInObjectCaseSensitive(latest, key, entry);
+        } else {
+            cJSON_AddItemToObject(latest, key, entry);
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite_dal_unlock(store->dal);
+
+    char *json = cJSON_PrintUnformatted(latest);
+    cJSON_Delete(latest);
+    return json;
 }

@@ -459,6 +459,51 @@ void test_config_shell_max_timeout(void) {
     TEST_ASSERT_EQUAL(1800, config_get_int("shell_max_timeout", -1));
 }
 
+void test_config_check_timeout_defaults_to_shell_max_timeout(void) {
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(300, config_get_int("check_timeout", -1));
+
+    FILE *f = fopen("test_config.json", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"shell_max_timeout\": 600}", f);
+    fclose(f);
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(600, config_get_int("check_timeout", -1));
+
+    f = fopen("test_config.json", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"check_timeout\": 1200}", f);
+    fclose(f);
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(1200, config_get_int("check_timeout", -1));
+    TEST_ASSERT_EQUAL(600, config_get_int("shell_max_timeout", -1));
+
+    TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(1200, config_get_int("check_timeout", -1));
+}
+
+void test_config_check_output_tail_bytes(void) {
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(8192, config_get_int("check_output_tail_bytes", -1));
+
+    FILE *f = fopen("test_config.json", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"check_output_tail_bytes\": 1024}", f);
+    fclose(f);
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(1024, config_get_int("check_output_tail_bytes", -1));
+
+    f = fopen("test_config.json", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"check_output_tail_bytes\": 0}", f);
+    fclose(f);
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(1024, config_get_int("check_output_tail_bytes", -1));
+}
+
 void test_config_theme_color_keybindings(void) {
     TEST_ASSERT_EQUAL(0, config_init());
     TEST_ASSERT_NULL(config_get_json("keybindings"));
@@ -508,6 +553,8 @@ int main(void) {
     RUN_TEST(test_config_resolve_model_raw_id);
     RUN_TEST(test_config_resolve_model_null);
     RUN_TEST(test_config_shell_max_timeout);
+    RUN_TEST(test_config_check_timeout_defaults_to_shell_max_timeout);
+    RUN_TEST(test_config_check_output_tail_bytes);
     RUN_TEST(test_config_theme_color_keybindings);
 
     return UNITY_END();

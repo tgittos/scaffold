@@ -115,6 +115,21 @@ A goal is a named objective with explicit completion criteria:
 }
 ```
 
+### Checked assertions
+
+An assertion can carry a check: a shell command whose exit status decides it, instead of the supervisor marking it true.
+
+```json
+"goal_state": {
+  "auth_middleware_exists": true,
+  "auth_tests_passing": {"check": "npm test -- auth"}
+}
+```
+
+The command runs with `/bin/sh -c` in the project directory (the nearest git root). Exit 0 means the assertion holds; any other status, or running longer than `check_timeout` seconds, means it does not. A checked assertion cannot be set through world state. A goal with checks completes only when the supervisor's `check_complete` call runs every check, they all pass, and every other assertion is true. Every run is recorded with its exit status, the commit it ran against and the end of its output, and `/goals <id>` shows each check's latest result.
+
+Checks guard against a model claiming work is done; they do not sandbox anything. A worker can still edit the files a check runs, or write the goal database directly.
+
 ### Actions
 
 Actions are the steps to achieve a goal. They can be **compound** (containing sub-actions) or **primitive** (dispatched to a worker):
@@ -152,7 +167,7 @@ World state is a set of boolean assertions that track what exists:
 }
 ```
 
-Supervisors update world state as workers complete actions. When world state satisfies goal state, the goal is complete.
+Supervisors update world state as workers complete actions. When world state satisfies goal state, the goal is complete. Checked assertions are never part of world state; see [Checked assertions](#checked-assertions).
 
 ### Persistent goals
 

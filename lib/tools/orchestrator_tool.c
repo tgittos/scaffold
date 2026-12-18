@@ -6,7 +6,7 @@
 #include "db/action_store.h"
 #include "services/services.h"
 #include "orchestrator/orchestrator.h"
-#include "orchestrator/goap_state.h"
+#include "orchestrator/check_runner.h"
 #include "orchestrator/supervisor.h"
 #include <cJSON.h>
 #include <stdio.h>
@@ -88,8 +88,7 @@ int execute_list_goals(const ToolCall *tc, ToolResult *result) {
         cJSON_AddStringToObject(g, "name", goals[i]->name);
         cJSON_AddStringToObject(g, "status", goal_status_to_string(goals[i]->status));
 
-        GoapProgress gp = goap_check_progress(goals[i]->goal_state,
-                                               goals[i]->world_state);
+        GoapProgress gp = check_runner_progress(gs, goals[i]);
         char progress[32];
         snprintf(progress, sizeof(progress), "%d/%d", gp.satisfied, gp.total);
         cJSON_AddStringToObject(g, "progress", progress);
@@ -211,7 +210,10 @@ int execute_goal_status(const ToolCall *tc, ToolResult *result) {
         if (wst) cJSON_AddItemToObject(json, "world_state", wst);
     }
 
-    GoapProgress gp = goap_check_progress(goal->goal_state, goal->world_state);
+    cJSON *checks = check_runner_latest_results(gs, goal, false);
+    if (checks) cJSON_AddItemToObject(json, "checks", checks);
+
+    GoapProgress gp = check_runner_progress(gs, goal);
     cJSON_AddNumberToObject(json, "assertions_satisfied", gp.satisfied);
     cJSON_AddNumberToObject(json, "assertions_total", gp.total);
 
