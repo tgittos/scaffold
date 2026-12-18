@@ -590,6 +590,7 @@ JSON-RPC 2.0 over stdin/stdout, newline-terminated messages. Same framing as MCP
 - `hook/<hook_name>` → action + transformed data
 - `tool/execute` → success + result
 - `command/execute` → `output`, `submit` or `error`
+- Any `hook/<hook_name>` or `command/execute` result may carry `notice`: `plugin_protocol_show_notice()` prints its first line, cut to 512 bytes on a UTF-8 boundary, with C0/C1 controls removed and invalid UTF-8 replaced (`ui_text_truncate()`), as `<plugin name>: <notice>` through `ui_notice(UI_WARN, …)` (thread-safe, so hooks on the executor thread use it). `hook_dispatch_generic()` and `handle_plugin_command()` call it on every reply before acting on it, so it is independent of `action`, `output`, `submit` and `error`; it never reaches the model or conversation history
 - `shutdown` → acknowledgment
 
 Plugins must be standalone executables compiled with Cosmopolitan to match scaffold's zero-dependency, cross-platform philosophy.

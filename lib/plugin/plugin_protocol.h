@@ -83,6 +83,12 @@ int plugin_protocol_parse_hook_response(const char *json, HookResponse *out);
 int plugin_protocol_parse_tool_result(const char *json, PluginToolResult *out);
 int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *out);
 
+/* Shows a reply's result.notice as "<plugin_name>: <notice>" through ui_notice:
+ * first line only, at most 512 bytes, C0/C1 controls removed (TAB becomes a
+ * space), invalid UTF-8 replaced by U+FFFD. Ignores a reply without a
+ * non-empty string notice. */
+void plugin_protocol_show_notice(const char *plugin_name, const char *json);
+
 /* --- Cleanup --- */
 
 void plugin_manifest_cleanup(PluginManifest *manifest);

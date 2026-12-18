@@ -105,6 +105,7 @@ static HookAction hook_dispatch_generic(PluginManager *mgr,
         }
         free(event);
 
+        plugin_protocol_show_notice(p->manifest.name, response);
         HookResponse hr;
         if (plugin_protocol_parse_hook_response(response, &hr) != 0) {
             free(response);

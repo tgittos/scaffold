@@ -153,6 +153,8 @@ Actions:
 | `stop` | Halt the hook chain. For `pre_tool_execute`, the plugin provides the tool result. |
 | `skip` | Discard the event entirely (`post_user_input` only) |
 
+Any hook response may add `"notice":"text"`. Scaffold prints it once as `<plugin name>: <notice>` in the transcript, as a warning: the first line only, cut to 512 bytes, with control characters removed (a tab becomes a space) and invalid UTF-8 replaced. An empty or non-string `notice` is ignored. It is independent of `action` and of the hook's other fields, and is never sent to the model or stored in conversation history. A plugin can only send a notice in a reply, so a failure that happens after it replied is reported on its next hook reply.
+
 ### Tool execution
 
 When the LLM calls a plugin tool, scaffold sends:
@@ -195,6 +197,7 @@ or an error:
 
 - `output` is printed and the command succeeds. A non-empty `error` wins: it is printed to stderr as `Error: /<command>: plugin '<name>': <error>`, the command fails, and `output`/`submit` are ignored. `error` is the plugin's only failure signal; a top-level JSON-RPC `error` object is handled defensively, not required. A response with none of `output`, `submit` or `error` fails with `plugin returned no output`.
 - A turn command may add `"submit":"text"`. When its turn completes, the REPL sends that text as the next user message (never as a slash command). `submit` from a non-turn command is ignored with a warning.
+- Any response may add `"notice":"text"`, shown under the same rules as a hook notice (`<plugin name>: <notice>`, first line, control characters removed, never sent to the model). It is independent of `output`, `submit` and `error`; a command uses it, for example, to report a rejected config.
 - Plugins never write to the terminal; all output flows through scaffold.
 - A command waits at most its `timeout_ms`; every other request keeps 5000. Responses must echo the request's `id`: scaffold discards a response whose `id` does not match, so an answer sent after the timeout is dropped.
 - Turn commands run as an unsaved turn with one output at the end. Ctrl-C abandons the in-flight request and the turn ends as cancelled, like any other turn; the plugin is not signalled and its eventual answer is discarded. Ctrl-C while lines are queued behind the command only returns them to the prompt: the command keeps running.
