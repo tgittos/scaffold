@@ -92,6 +92,11 @@ $(TESTDIR)/%.o: $(TESTDIR)/%.c | $(COMPILE_DEPS)
 $(TESTDIR)/%.o: $(TESTDIR)/%.cpp | $(COMPILE_DEPS)
 	$(CXX) $(CXXFLAGS_TUI) $(TEST_INCLUDES) -I$(LIBDIR) -c $< -o $@
 
+# Plugin objects wait only for the libraries whose headers they include, so
+# `make plugins` never builds scaffold's own dependencies.
+plugins/voice-capture/%.o: plugins/voice-capture/%.c | $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
+	$(CC) $(CFLAGS) -I$(CJSON_DIR) -I$(CURL_DIR)/include -c $< -o $@
+
 $(TESTDIR)/unity/%.o: $(TESTDIR)/unity/%.c
 	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
 
@@ -106,6 +111,7 @@ clean:
 	rm -f $(OBJECTS) $(ALL_TEST_TARGETS)
 	rm -f src/*.o src/*/*.o src/*/*/*.o test/*.o test/*/*.o test/unity/*.o
 	rm -f src/*.o.d src/*/*.o.d src/*/*/*.o.d test/*.o.d test/*/*.o.d test/unity/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d
+	rm -f plugins/*/*.o plugins/*/*.o.d
 	rm -f *.aarch64.elf *.com.dbg *.dbg
 	rm -f src/*.aarch64.elf src/*/*.aarch64.elf src/*.com.dbg src/*/*.com.dbg src/*.dbg src/*/*.dbg
 	rm -f test/*.aarch64.elf test/*/*.aarch64.elf test/*.com.dbg test/*/*.com.dbg test/*.dbg test/*/*.dbg
@@ -140,7 +146,8 @@ $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
 -include $(wildcard src/*.o.d src/*/*.o.d src/*/*/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d lib/*/*/*/*.o.d \
     test/*.o.d test/*/*.o.d test/*/*/*.o.d test/unity/*.o.d \
     src/*/.aarch64/*.o.d lib/*/.aarch64/*.o.d lib/*/*/.aarch64/*.o.d lib/*/*/*/.aarch64/*.o.d \
-    test/*/.aarch64/*.o.d test/*/*/.aarch64/*.o.d test/unity/.aarch64/*.o.d)
+    test/*/.aarch64/*.o.d test/*/*/.aarch64/*.o.d test/unity/.aarch64/*.o.d \
+    plugins/*/*.o.d)
 
 # =============================================================================
 # PLUGINS
