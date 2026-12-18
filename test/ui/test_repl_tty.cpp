@@ -12,6 +12,7 @@ int repl_tty_child_main(void);
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <fcntl.h>
 #include <cstring>
 #include <poll.h>
 #include <pty.h>
@@ -275,6 +276,14 @@ static void test_slash_command_output_above_prompt(void) {
     t.assert_prompt_and_footer_at_bottom();
 }
 
+/* The picker lists commands registered at runtime, not only built-ins. */
+static void test_slash_picker_lists_registered_command(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_PROBE_CMD");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/zz");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("zzprobe"), t.screen().c_str());
+}
+
 /* A bare /mode opens a list in place of the prompt; picking switches mode
  * and brings the prompt back. */
 static void test_mode_choice(void) {
@@ -332,6 +341,52 @@ static void test_recap_queued_during_turn(void) {
     t.pump(200);
     t.type("/recap\r");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> /recap  · queued"), t.screen().c_str());
+}
+
+/* A plugin command typed during a turn waits for it, so a turn holding the
+ * plugin can never block the REPL thread. */
+static void test_plugin_command_queued_during_turn(void) {
+    Tty& t = open_tty(800, false, "Hello there", "REPL_TTY_PLUGIN_CMD");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    t.pump(200);
+    t.type("/zzplug\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> /zzplug  · queued"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("plugin-ran"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("plugin-ran"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+}
+
+/* Ctrl+C with a line queued behind a running plugin turn command only puts
+ * the line back: the command keeps waiting and prints its answer. */
+static void test_ctrl_c_returns_line_queued_behind_plugin_command(void) {
+    char gate[64];
+    snprintf(gate, sizeof(gate), "/tmp/repl_tty_gate_%d", (int)getpid());
+    unlink(gate);
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_PLUGIN_CMD");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/zzlisten\r");
+    t.pump(200);
+    t.type("later\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> later  · steering"), t.screen().c_str());
+    t.type("\x03");
+    for (int i = 0; i < 40 && t.prompt_row() != "> later"; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("> later", t.prompt_row().c_str(), t.screen().c_str());
+
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("listened"), t.screen().c_str());
+
+    const int fd = open(gate, O_WRONLY | O_CREAT, 0600);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    const bool answered = t.wait_for("listened");
+    unlink(gate);
+    TEST_ASSERT_TRUE_MESSAGE(answered, t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Cancelled"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Error"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("> later", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(0, g_script->calls.load());
 }
 
 /* A turn with no tool rounds never takes the steering line, so it runs as
@@ -563,10 +618,13 @@ int main(void) {
     RUN_TEST(test_background_task_completion_after_turn);
     RUN_TEST(test_cancel_mid_follow_up_round);
     RUN_TEST(test_slash_command_output_above_prompt);
+    RUN_TEST(test_slash_picker_lists_registered_command);
     RUN_TEST(test_mode_choice);
     RUN_TEST(test_mode_choice_keeps_and_closes);
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
+    RUN_TEST(test_plugin_command_queued_during_turn);
+    RUN_TEST(test_ctrl_c_returns_line_queued_behind_plugin_command);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
     RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);

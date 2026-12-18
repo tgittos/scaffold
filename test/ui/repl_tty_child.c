@@ -16,16 +16,46 @@
 
 #include <limits.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
+
+/* A plugin declaring the non-turn command /zzplug, which prints plugin-ran,
+ * and the turn command /zzlisten, which prints listened once the file
+ * /tmp/repl_tty_gate_<test pid> exists. */
+static void write_command_plugin(const char* home) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/plugins/cmds", home);
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "#!/bin/bash\n"
+            "reply() { echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":'\"$1\"'}'; }\n"
+            "while IFS= read -r line; do\n"
+            "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*) reply '{\"name\":\"cmds\",\"version\":\"1.0.0\",\"hooks\":[],"
+            "\"tools\":[],\"commands\":[{\"name\":\"zzplug\"},{\"name\":\"zzlisten\",\"turn\":true}]}' ;;\n"
+            "    *'\"name\":\"zzlisten\"'*) until [ -e /tmp/repl_tty_gate_%d ]; do sleep 0.05; done; reply '{\"output\":\"listened\"}' ;;\n"
+            "    *'\"method\":\"command/execute\"'*) reply '{\"output\":\"plugin-ran\"}' ;;\n"
+            "    *'\"method\":\"shutdown\"'*) reply '{}'; exit 0 ;;\n"
+            "  esac\n"
+            "done\n", (int)getppid());
+    fclose(f);
+    chmod(path, 0755);
+}
 
 /* Session configured against the mock server: never a real endpoint, never a
  * real key. */
 static void setup_session(AgentSession* session) {
     char home[] = "/tmp/repl_tty_home_XXXXXX";
     app_home_init(mkdtemp(home));
+    if (getenv("REPL_TTY_PLUGIN_CMD")) write_command_plugin(home);
     session->services = services_create_default();
     session_init(session);
     session_load_config(session);
@@ -92,6 +122,7 @@ int repl_tty_child_main(void) {
     setup_session(&session);
     register_tool_from_def(&session.tools, &FAKE_SHELL);
     slash_commands_init(&session);
+    if (getenv("REPL_TTY_PROBE_CMD")) slash_command_register("zzprobe", "probe command", NULL);
     ui_init(UI_SINK_AUTO, 0, 0);
     status_line_init();
     status_line_set_model(session.session_data.config.model, session.session_data.config.context_window);

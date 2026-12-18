@@ -21,10 +21,16 @@ typedef struct {
     bool turn; /* runs on the executor as an unsaved turn */
 } SlashCommandInfo;
 
+/** Capacity of the command registry. */
+#define MAX_SLASH_COMMANDS 256
+
 /** Read-only table of built-in slash commands, populated at compile time. */
 extern const SlashCommandInfo SLASH_COMMAND_TABLE[];
 extern const size_t SLASH_COMMAND_COUNT;
 
+/** Refuses, with a printed warning and -1, a name already registered or a
+ * full table. handler is NULL for a plugin entry, which dispatch routes to
+ * its plugin. */
 int slash_command_register(const char *name, const char *description,
                            SlashCommandHandler handler);
 int slash_command_dispatch(const char *line, AgentSession *session);
@@ -37,10 +43,22 @@ int slash_command_register_turn(const char *name, const char *description,
 /** 1 when line names a command registered with slash_command_register_turn. */
 int slash_command_is_turn(const char *line);
 
+/** 1 when line names a command a plugin declared. */
+int slash_command_is_plugin(const char *line);
+
 /** async_turn_fn for a turn command: arg is the command line (a char *). */
 int slash_command_run_turn(AgentSession *session, void *line);
 void slash_commands_init(AgentSession *session);
 void slash_commands_cleanup(void);
+
+/** Fills out with up to max registered commands (borrowed pointers) and
+ * returns the total registered count. */
+int slash_commands_get_infos(SlashCommandInfo *out, int max);
+
+/** Takes the submit text stored by the last plugin turn command. Returns it
+ * (caller frees) when event is ASYNC_EVENT_COMPLETE; otherwise discards it
+ * and returns NULL. */
+char *slash_command_take_submit(int event);
 
 /**
  * Returns true when a REPL input line should be forwarded to the LLM.

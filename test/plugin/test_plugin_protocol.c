@@ -3,6 +3,8 @@
 #include <cJSON.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <unistd.h>
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -285,6 +287,226 @@ static void test_parse_tool_result_error(void) {
     plugin_tool_result_cleanup(&tr);
 }
 
+static int parse_cmds(const char *cmds_json, PluginManifest *m) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "{\"result\":{\"name\":\"p\",\"commands\":%s}}", cmds_json);
+    return plugin_protocol_parse_manifest(buf, m);
+}
+
+static void test_parse_manifest_commands_full(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_cmds("[{\"name\":\"deploy\",\"description\":\"Ship it\",\"turn\":true,\"timeout_ms\":30000}]", &m));
+    TEST_ASSERT_EQUAL(1, m.command_count);
+    TEST_ASSERT_EQUAL_STRING("deploy", m.commands[0].name);
+    TEST_ASSERT_EQUAL_STRING("Ship it", m.commands[0].description);
+    TEST_ASSERT_EQUAL(1, m.commands[0].turn);
+    TEST_ASSERT_EQUAL(30000, m.commands[0].timeout_ms);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_commands_defaults(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_cmds("[{\"name\":\"deploy\"}]", &m));
+    TEST_ASSERT_EQUAL(1, m.command_count);
+    TEST_ASSERT_EQUAL_STRING("", m.commands[0].description);
+    TEST_ASSERT_EQUAL(0, m.commands[0].turn);
+    TEST_ASSERT_EQUAL(5000, m.commands[0].timeout_ms);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_commands_timeout_clamped(void) {
+    PluginManifest m;
+    const char *cases[] = {
+        "[{\"name\":\"a\",\"turn\":true}]",
+        "[{\"name\":\"a\",\"turn\":true,\"timeout_ms\":0}]",
+        "[{\"name\":\"a\",\"turn\":true,\"timeout_ms\":-5}]",
+        "[{\"name\":\"a\",\"turn\":true,\"timeout_ms\":999999}]",
+        "[{\"name\":\"a\",\"turn\":true,\"timeout_ms\":\"abc\"}]",
+        "[{\"name\":\"a\",\"turn\":true,\"timeout_ms\":0.5}]",
+    };
+    int expect[] = {5000, 5000, 5000, 120000, 5000, 5000};
+    for (int i = 0; i < 6; i++) {
+        TEST_ASSERT_EQUAL(0, parse_cmds(cases[i], &m));
+        TEST_ASSERT_EQUAL(1, m.command_count);
+        TEST_ASSERT_EQUAL(expect[i], m.commands[0].timeout_ms);
+        plugin_manifest_cleanup(&m);
+    }
+}
+
+static void test_parse_manifest_commands_non_turn_timeout_capped(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_cmds("[{\"name\":\"a\",\"timeout_ms\":30000},{\"name\":\"b\",\"turn\":false,\"timeout_ms\":2000}]", &m));
+    TEST_ASSERT_EQUAL(2, m.command_count);
+    TEST_ASSERT_EQUAL(5000, m.commands[0].timeout_ms);
+    TEST_ASSERT_EQUAL(2000, m.commands[1].timeout_ms);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_commands_turn_requires_bool(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_cmds("[{\"name\":\"a\",\"turn\":1}]", &m));
+    TEST_ASSERT_EQUAL(0, m.commands[0].turn);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_commands_invalid_name_dropped(void) {
+    PluginManifest m;
+    char err[1024];
+    FILE *capture = tmpfile();
+    TEST_ASSERT_NOT_NULL(capture);
+    fflush(stderr);
+    int saved = dup(STDERR_FILENO);
+    dup2(fileno(capture), STDERR_FILENO);
+    int rc = parse_cmds("[{\"name\":\"9bad\"},{\"name\":\"bad name\"},{\"name\":\"ok-cmd\"}]", &m);
+    fflush(stderr);
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+    rewind(capture);
+    err[fread(err, 1, sizeof(err) - 1, capture)] = '\0';
+    fclose(capture);
+    TEST_ASSERT_EQUAL(0, rc);
+    TEST_ASSERT_NOT_NULL(strstr(err, "Warning: plugin 'p': command '9bad' refused (invalid name)"));
+    TEST_ASSERT_NOT_NULL(strstr(err, "Warning: plugin 'p': command 'bad name' refused (invalid name)"));
+    TEST_ASSERT_EQUAL(1, m.command_count);
+    TEST_ASSERT_EQUAL_STRING("ok-cmd", m.commands[0].name);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_no_commands(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, plugin_protocol_parse_manifest("{\"result\":{\"name\":\"p\"}}", &m));
+    TEST_ASSERT_EQUAL(0, m.command_count);
+    TEST_ASSERT_NULL(m.commands);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_cleanup_frees_commands(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_cmds("[{\"name\":\"a\",\"description\":\"d\"},{\"name\":\"b\"}]", &m));
+    plugin_manifest_cleanup(&m);
+    TEST_ASSERT_NULL(m.commands);
+    TEST_ASSERT_EQUAL(0, m.command_count);
+}
+
+static void parse_cr(const char *json, PluginCommandResult *r, int rc) {
+    TEST_ASSERT_EQUAL(rc, plugin_protocol_parse_command_result(json, r));
+}
+
+static void test_build_command_execute(void) {
+    char *json = plugin_protocol_build_command_execute("deploy", "a b c");
+    TEST_ASSERT_NOT_NULL(json);
+    cJSON *root = cJSON_Parse(json);
+    TEST_ASSERT_NOT_NULL(root);
+    TEST_ASSERT_EQUAL_STRING("command/execute", cJSON_GetObjectItem(root, "method")->valuestring);
+    cJSON *params = cJSON_GetObjectItem(root, "params");
+    TEST_ASSERT_EQUAL_STRING("deploy", cJSON_GetObjectItem(params, "name")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("a b c", cJSON_GetObjectItem(params, "args")->valuestring);
+    cJSON_Delete(root);
+    free(json);
+}
+
+static void test_build_command_execute_null_args(void) {
+    char *json = plugin_protocol_build_command_execute("deploy", NULL);
+    TEST_ASSERT_NOT_NULL(json);
+    cJSON *root = cJSON_Parse(json);
+    cJSON *args = cJSON_GetObjectItem(cJSON_GetObjectItem(root, "params"), "args");
+    TEST_ASSERT_TRUE(cJSON_IsString(args));
+    TEST_ASSERT_EQUAL_STRING("", args->valuestring);
+    cJSON_Delete(root);
+    free(json);
+}
+
+static void test_parse_command_result_success(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"output\":\"deployed!\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("deployed!", r.output);
+    TEST_ASSERT_NULL(r.error);
+    TEST_ASSERT_NULL(r.submit);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_error_wins(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"output\":\"ignored\",\"error\":\"boom\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("boom", r.error);
+    TEST_ASSERT_NULL(r.output);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_neither(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("plugin returned no output", r.error);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_rpc_error(void) {
+    PluginCommandResult r;
+    parse_cr("{\"error\":{\"code\":-1,\"message\":\"bad\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("bad", r.error);
+    plugin_command_result_cleanup(&r);
+    parse_cr("{\"error\":{}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("Plugin error", r.error);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_malformed(void) {
+    PluginCommandResult r;
+    parse_cr("not json", &r, -1);
+    parse_cr("{\"jsonrpc\":\"2.0\"}", &r, -1);
+    parse_cr("{\"result\":\"x\"}", &r, -1);
+}
+
+static void test_parse_command_result_empty_output(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"output\":\"\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("", r.output);
+    TEST_ASSERT_NULL(r.error);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_submit(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"submit\":\"hello\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("hello", r.submit);
+    TEST_ASSERT_NULL(r.output);
+    TEST_ASSERT_NULL(r.error);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_output_and_submit(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"output\":\"o\",\"submit\":\"s\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("o", r.output);
+    TEST_ASSERT_EQUAL_STRING("s", r.submit);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_error_beats_submit(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"submit\":\"s\",\"error\":\"boom\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("boom", r.error);
+    TEST_ASSERT_NULL(r.submit);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_parse_command_result_empty_submit(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"submit\":\"\"}}", &r, 0);
+    TEST_ASSERT_EQUAL_STRING("plugin returned no output", r.error);
+    TEST_ASSERT_NULL(r.submit);
+    plugin_command_result_cleanup(&r);
+}
+
+static void test_cleanup_command_result(void) {
+    PluginCommandResult r;
+    parse_cr("{\"result\":{\"output\":\"o\",\"submit\":\"s\"}}", &r, 0);
+    plugin_command_result_cleanup(&r);
+    TEST_ASSERT_NULL(r.output);
+    TEST_ASSERT_NULL(r.submit);
+    plugin_command_result_cleanup(NULL);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -295,12 +517,33 @@ int main(void) {
     RUN_TEST(test_build_hook_event_null_params);
     RUN_TEST(test_build_tool_execute);
     RUN_TEST(test_build_shutdown);
+    RUN_TEST(test_build_command_execute);
+    RUN_TEST(test_build_command_execute_null_args);
 
     /* Parse tests */
     RUN_TEST(test_parse_manifest_basic);
     RUN_TEST(test_parse_manifest_with_tools);
     RUN_TEST(test_parse_manifest_defaults);
     RUN_TEST(test_parse_manifest_invalid);
+    RUN_TEST(test_parse_manifest_commands_full);
+    RUN_TEST(test_parse_manifest_commands_defaults);
+    RUN_TEST(test_parse_manifest_commands_timeout_clamped);
+    RUN_TEST(test_parse_manifest_commands_non_turn_timeout_capped);
+    RUN_TEST(test_parse_manifest_commands_turn_requires_bool);
+    RUN_TEST(test_parse_manifest_commands_invalid_name_dropped);
+    RUN_TEST(test_parse_manifest_no_commands);
+    RUN_TEST(test_cleanup_frees_commands);
+    RUN_TEST(test_parse_command_result_success);
+    RUN_TEST(test_parse_command_result_error_wins);
+    RUN_TEST(test_parse_command_result_neither);
+    RUN_TEST(test_parse_command_result_rpc_error);
+    RUN_TEST(test_parse_command_result_malformed);
+    RUN_TEST(test_parse_command_result_empty_output);
+    RUN_TEST(test_parse_command_result_submit);
+    RUN_TEST(test_parse_command_result_output_and_submit);
+    RUN_TEST(test_parse_command_result_error_beats_submit);
+    RUN_TEST(test_parse_command_result_empty_submit);
+    RUN_TEST(test_cleanup_command_result);
     RUN_TEST(test_parse_hook_response_continue);
     RUN_TEST(test_parse_hook_response_stop);
     RUN_TEST(test_parse_hook_response_skip);

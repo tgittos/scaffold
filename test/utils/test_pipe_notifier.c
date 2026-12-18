@@ -16,6 +16,14 @@ void test_init_creates_valid_fds(void) {
     pipe_notifier_destroy(&notifier);
 }
 
+void test_init_fds_close_on_exec(void) {
+    PipeNotifier notifier = {0};
+    TEST_ASSERT_EQUAL_INT(0, pipe_notifier_init(&notifier));
+    TEST_ASSERT_TRUE(fcntl(notifier.read_fd, F_GETFD) & FD_CLOEXEC);
+    TEST_ASSERT_TRUE(fcntl(notifier.write_fd, F_GETFD) & FD_CLOEXEC);
+    pipe_notifier_destroy(&notifier);
+}
+
 void test_init_null_returns_error(void) {
     TEST_ASSERT_EQUAL_INT(-1, pipe_notifier_init(NULL));
 }
@@ -156,6 +164,7 @@ int main(void) {
     UNITY_BEGIN();
 
     RUN_TEST(test_init_creates_valid_fds);
+    RUN_TEST(test_init_fds_close_on_exec);
     RUN_TEST(test_init_null_returns_error);
     RUN_TEST(test_destroy_closes_fds);
     RUN_TEST(test_destroy_null_is_safe);

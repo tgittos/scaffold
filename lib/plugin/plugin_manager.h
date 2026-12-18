@@ -75,10 +75,13 @@ void plugin_manager_shutdown_all(PluginManager *mgr);
  *
  * @param plugin Target plugin process
  * @param json_template JSON-RPC string with a placeholder "id" field
- * @param response Output: heap-allocated response string (caller frees)
- * @return 0 on success, -1 on error/timeout
+ * @param timeout_ms Wait limit; <= 0 means PLUGIN_TIMEOUT_MS
+ * @param interruptible Nonzero aborts the wait when interrupt_pending()
+ * @param response Output: heap-allocated response line with the stamped id (caller frees)
+ * @return 0 on success, -1 on error/timeout/interrupt
  */
-int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template, char **response);
+int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template, int timeout_ms,
+                                int interruptible, char **response);
 
 /**
  * Execute a plugin-provided tool via IPC.
@@ -105,14 +108,6 @@ char *plugin_manager_get_plugins_dir(void);
  * @param index Plugin index (0-based)
  */
 void plugin_manager_shutdown_one(PluginManager *mgr, int index);
-
-/**
- * Validate a plugin name.
- * Must start with a letter, be 1-64 chars, and contain only [a-zA-Z0-9-].
- *
- * @return 0 if valid, -1 if invalid
- */
-int plugin_validate_name(const char *name);
 
 /**
  * Check if a plugin process is still alive (non-blocking waitpid).

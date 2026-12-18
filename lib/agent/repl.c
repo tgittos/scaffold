@@ -20,7 +20,10 @@
 #include "../orchestrator/orchestrator.h"
 #include "../orchestrator/goal_progress.h"
 #include "../services/services.h"
+#include "../ipc/pipe_notifier.h"
 #include <cJSON.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +46,11 @@ static bool g_repl_owns_turn = false;
 /* Partial line of non-terminal input (the plain sink reads stdin itself). */
 static char* g_input_buf = NULL;
 static size_t g_input_len = 0;
+
+/* A Ctrl+C during a turn is only recorded here; the loop decides what it
+ * cancels. */
+static volatile sig_atomic_t g_turn_ctrl_c = 0;
+static PipeNotifier g_ctrl_c_wake = {-1, -1};
 
 static void repl_line_callback(char* line);
 static void restore_queued_input(void);
@@ -162,13 +170,16 @@ static void repl_line_callback(char* line) {
     }
 
     if (!repl_should_forward_to_llm(line)) {
+        /* Turn and plugin commands wait for a running turn, which may hold
+         * the plugin's IPC lock. */
+        if (g_executor != NULL && async_executor_is_running(g_executor) &&
+            (slash_command_is_turn(line) || slash_command_is_plugin(line))) {
+            message_queue_push(g_pending_queue, line);
+            free(line);
+            return;
+        }
         if (slash_command_is_turn(line) && g_executor != NULL) {
-            if (async_executor_is_running(g_executor)) {
-                message_queue_push(g_pending_queue, line);
-                free(line);
-            } else {
-                start_command_turn(line);
-            }
+            start_command_turn(line);
             return;
         }
         slash_command_dispatch(line, g_repl_session);
@@ -325,6 +336,19 @@ static void process_pending_notifications(AgentSession* session) {
     notification_bundle_destroy(bundle);
 }
 
+/* SIGINT handler. At an idle prompt it raises the interrupt, so work running
+ * on the REPL thread (a plugin command) stops. */
+static void repl_on_ctrl_c(void) {
+    if (g_executor == NULL || !async_executor_is_running(g_executor)) {
+        interrupt_handler_trigger();
+        return;
+    }
+    const int saved_errno = errno;
+    g_turn_ctrl_c = 1;
+    pipe_notifier_send(&g_ctrl_c_wake, 'c');
+    errno = saved_errno;
+}
+
 static void add_fd(int fd, fd_set* set, int* max_fd) {
     if (fd < 0) return;
     FD_SET(fd, set);
@@ -350,6 +374,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     }
 
     g_executor = async_executor_create(session);
+    if (pipe_notifier_init(&g_ctrl_c_wake) != 0) {
+        ui_notice(UI_WARN, "Failed to initialize interrupt handling");
+    }
+    interrupt_set_press_handler(repl_on_ctrl_c);
     /* Only this loop polls background tasks, so only the REPL offers them. */
     if (register_background_task_tools(&session->tools, session->services) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to register background task tools\n");
@@ -386,6 +414,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         const int input_fd = tty_input ? ui_input_fd() : STDIN_FILENO;
         add_fd(input_fd, &read_fds, &max_fd);
         add_fd(ui_wake_fd(), &read_fds, &max_fd);
+        add_fd(g_ctrl_c_wake.read_fd, &read_fds, &max_fd);
         add_fd(notify_fd, &read_fds, &max_fd);
         const int executor_fd = (g_executor != NULL) ? async_executor_get_notify_fd(g_executor) : -1;
         add_fd(executor_fd, &read_fds, &max_fd);
@@ -408,22 +437,27 @@ int repl_run_session(AgentSession* session, bool json_mode) {
          * interrupted select() makes ready < 0 (and the fd_sets undefined),
          * but a signal landing right as select() times out or returns data
          * is still possible. Press-sensitive: with lines queued for the
-         * running turn, Ctrl+C only puts them back into the prompt; otherwise
-         * a turn in flight means Ctrl+C aborts it (the executor thread's own
-         * cooperative checks do the actual abort+acknowledge; this only
-         * requests it and must not call interrupt_acknowledge() itself). An
-         * idle prompt means Ctrl+C clears the input, like a shell. */
-        if (interrupt_pending()) {
-            const bool running = g_executor != NULL && async_executor_is_running(g_executor);
+         * running turn, Ctrl+C only puts them back into the prompt and the
+         * interrupt is never raised; otherwise a running turn is cancelled
+         * (its own cooperative checks abort it). An idle prompt means Ctrl+C
+         * clears the input, like a shell. */
+        char wake;
+        while (pipe_notifier_recv(&g_ctrl_c_wake, &wake) == 1) {
+        }
+        const bool running = g_executor != NULL && async_executor_is_running(g_executor);
+        if (g_turn_ctrl_c) {
+            g_turn_ctrl_c = 0;
             if (running && (message_queue_count(g_steer_queue) > 0 || message_queue_count(g_pending_queue) > 0)) {
-                interrupt_clear();
                 restore_queued_input();
             } else if (running) {
                 async_executor_cancel(g_executor);
             } else {
-                interrupt_clear();
                 ui_input_clear();
             }
+        }
+        if (!running && interrupt_pending()) {
+            interrupt_clear();
+            ui_input_clear();
         }
 
         if (ready < 0) {
@@ -476,8 +510,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     free(progress_channel);
 
     /* Cancels any in-flight turn and joins the thread before returning. */
+    interrupt_set_press_handler(NULL);
     async_executor_destroy(g_executor);
     g_executor = NULL;
+    pipe_notifier_destroy(&g_ctrl_c_wake);
     background_tasks_cleanup();
     session->steering_queue = NULL;
     message_queue_destroy(g_steer_queue);
@@ -522,8 +558,8 @@ static void restore_queued_input(void) {
 
 /* Handle one event from the async executor's notification pipe: end the
  * turn the REPL opened (a turn command ends its own), and start the next
- * queued message (if any): steering the turn never took first, then
- * follow-ups, then agent messages that arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
+ * queued message (if any): a plugin turn command's submit text first, then
+ * steering the turn never took, then follow-ups, then agent messages that arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
  * INTERRUPTED; 0 means no event was available and -1 means
  * pipe_notifier_recv() itself failed — both are no-ops here. */
 static void repl_handle_executor_event(int event) {
@@ -531,11 +567,6 @@ static void repl_handle_executor_event(int event) {
         event != ASYNC_EVENT_ERROR &&
         event != ASYNC_EVENT_INTERRUPTED) {
         return;
-    }
-
-    if (event == ASYNC_EVENT_INTERRUPTED) {
-        /* Reset for the next SIGINT now that the turn has fully stopped. */
-        interrupt_clear();
     }
 
     if (g_repl_owns_turn) {
@@ -547,6 +578,13 @@ static void repl_handle_executor_event(int event) {
         const int context_full = async_executor_get_result(g_executor) == SESSION_CONTEXT_FULL;
         ui_turn_end(event == ASYNC_EVENT_COMPLETE, event == ASYNC_EVENT_INTERRUPTED, context_full, err);
         g_repl_owns_turn = false;
+    }
+
+    char* submit = slash_command_take_submit(event);
+    if (submit != NULL) {
+        start_user_turn(submit);
+        free(submit);
+        return;
     }
 
     if (event == ASYNC_EVENT_INTERRUPTED && g_steer_queue != NULL) {
@@ -562,6 +600,11 @@ static void repl_handle_executor_event(int event) {
     }
 
     char* next = message_queue_pop(g_pending_queue);
+    while (next != NULL && !slash_command_is_turn(next) && slash_command_is_plugin(next)) {
+        slash_command_dispatch(next, g_repl_session);
+        free(next);
+        next = message_queue_pop(g_pending_queue);
+    }
     if (next != NULL) {
         if (slash_command_is_turn(next)) {
             start_command_turn(next);

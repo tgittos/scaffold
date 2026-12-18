@@ -3,6 +3,8 @@
 #include "agent/session.h"
 #include "session/conversation_tracker.h"
 #include "session/rolling_summary.h"
+#include "plugin/plugin_protocol.h"
+#include <pthread.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <fcntl.h>
@@ -41,6 +43,34 @@ static int mock_handler_returns_error(const char *args, AgentSession *session) {
     return -1;
 }
 
+static AgentSession g_plugin_session;
+static void free_fake_plugins(AgentSession *session);
+
+static char g_err_path[64];
+static int g_saved_err = -1;
+
+static void begin_err_capture(void) {
+    strcpy(g_err_path, "/tmp/test_slash_stderr.XXXXXX");
+    int fd = mkstemp(g_err_path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    fflush(stderr);
+    g_saved_err = dup(STDERR_FILENO);
+    dup2(fd, STDERR_FILENO);
+    close(fd);
+}
+
+static void end_err_capture(char *err, size_t err_size) {
+    fflush(stderr);
+    dup2(g_saved_err, STDERR_FILENO);
+    close(g_saved_err);
+    FILE *in = fopen(g_err_path, "r");
+    TEST_ASSERT_NOT_NULL(in);
+    size_t n = fread(err, 1, err_size - 1, in);
+    err[n] = '\0';
+    fclose(in);
+    remove(g_err_path);
+}
+
 void setUp(void) {
     slash_commands_cleanup();
     reset_tracking();
@@ -48,6 +78,7 @@ void setUp(void) {
 
 void tearDown(void) {
     slash_commands_cleanup();
+    free_fake_plugins(&g_plugin_session);
     conversation_tracker_set_session_id(NULL);
 }
 
@@ -129,12 +160,18 @@ void test_dispatch_returns_handler_result(void) {
 }
 
 void test_register_overflow(void) {
-    /* Fill to capacity */
-    for (int i = 0; i < 16; i++) {
-        TEST_ASSERT_EQUAL_INT(0, slash_command_register("x", "desc", mock_handler_a));
+    static char names[257][8];
+    for (int i = 0; i < 256; i++) {
+        snprintf(names[i], sizeof(names[i]), "x-%d", i);
+        TEST_ASSERT_EQUAL_INT(0, slash_command_register(names[i], "desc", mock_handler_a));
     }
-    /* 17th should fail */
-    TEST_ASSERT_EQUAL_INT(-1, slash_command_register("overflow", "desc", mock_handler_a));
+    snprintf(names[256], sizeof(names[256]), "x-256");
+    char err[256] = {0};
+    begin_err_capture();
+    int rc = slash_command_register(names[256], "desc", mock_handler_a);
+    end_err_capture(err, sizeof(err));
+    TEST_ASSERT_EQUAL_INT(-1, rc);
+    TEST_ASSERT_NOT_NULL(strstr(err, "Warning: slash command 'x-256' refused (command table full)"));
 }
 
 void test_cleanup_resets(void) {
@@ -342,6 +379,166 @@ void test_compact_small_conversation_is_noop(void) {
     free_session(session);
 }
 
+void test_get_infos_reflects_registration(void) {
+    slash_command_register("foo", "desc", mock_handler_a);
+    SlashCommandInfo infos[256];
+    int n = slash_commands_get_infos(infos, 256);
+    TEST_ASSERT_TRUE(n >= 1);
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(infos[i].name, "foo") == 0) found = 1;
+    }
+    TEST_ASSERT_TRUE(found);
+}
+
+typedef struct {
+    const char *name;
+    int turn;
+} FakeCommand;
+
+static AgentSession *make_plugin_session(void) {
+    memset(&g_plugin_session, 0, sizeof(g_plugin_session));
+    return &g_plugin_session;
+}
+
+static void add_fake_plugin(AgentSession *session, const char *name,
+                            const FakeCommand *cmds, int count) {
+    PluginManager *mgr = &session->plugin_manager;
+    PluginProcess *p = &mgr->plugins[mgr->count++];
+    p->initialized = 1;
+    p->manifest.name = strdup(name);
+    p->manifest.commands = calloc((size_t)count, sizeof(PluginCommand));
+    for (int i = 0; i < count; i++) {
+        p->manifest.commands[i].name = strdup(cmds[i].name);
+        p->manifest.commands[i].description = strdup("Deploy it");
+        p->manifest.commands[i].turn = cmds[i].turn;
+        p->manifest.commands[i].timeout_ms = 5000;
+    }
+    p->manifest.command_count = count;
+    pthread_mutex_init(&p->ipc_lock, NULL);
+}
+
+static void free_fake_plugins(AgentSession *session) {
+    PluginManager *mgr = &session->plugin_manager;
+    for (int i = 0; i < mgr->count; i++) {
+        plugin_manifest_cleanup(&mgr->plugins[i].manifest);
+        pthread_mutex_destroy(&mgr->plugins[i].ipc_lock);
+    }
+    mgr->count = 0;
+}
+
+static int count_infos_named(const char *name) {
+    SlashCommandInfo infos[256];
+    int n = slash_commands_get_infos(infos, 256);
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(infos[i].name, name) == 0) count++;
+    }
+    return count;
+}
+
+static void read_capture(const char *path, char *out, size_t out_size) {
+    FILE *in = fopen(path, "r");
+    TEST_ASSERT_NOT_NULL(in);
+    size_t n = fread(out, 1, out_size - 1, in);
+    out[n] = '\0';
+    fclose(in);
+    remove(path);
+}
+
+/* Dispatches line with stdout and stderr captured into out and err. */
+static int dispatch_captured(AgentSession *session, const char *line,
+                             char *out, size_t out_size, char *err, size_t err_size) {
+    char out_path[] = "/tmp/test_slash_stdout.XXXXXX";
+    char err_path[] = "/tmp/test_slash_stderr.XXXXXX";
+    int out_fd = mkstemp(out_path);
+    int err_fd = mkstemp(err_path);
+    TEST_ASSERT_TRUE(out_fd >= 0 && err_fd >= 0);
+    fflush(stdout);
+    fflush(stderr);
+    int saved_out = dup(STDOUT_FILENO);
+    int saved_err = dup(STDERR_FILENO);
+    dup2(out_fd, STDOUT_FILENO);
+    dup2(err_fd, STDERR_FILENO);
+    close(out_fd);
+    close(err_fd);
+
+    int rc = slash_command_dispatch(line, session);
+
+    fflush(stdout);
+    fflush(stderr);
+    dup2(saved_out, STDOUT_FILENO);
+    dup2(saved_err, STDERR_FILENO);
+    close(saved_out);
+    close(saved_err);
+
+    read_capture(out_path, out, out_size);
+    read_capture(err_path, err, err_size);
+    return rc;
+}
+
+void test_built_in_wins_over_plugin_command(void) {
+    AgentSession *session = make_plugin_session();
+    const FakeCommand cmds[] = {{"deploy", 0}, {"help", 0}};
+    add_fake_plugin(session, "voice-a", cmds, 2);
+    char init_err[512] = {0};
+    begin_err_capture();
+    slash_commands_init(session);
+    end_err_capture(init_err, sizeof(init_err));
+    TEST_ASSERT_NOT_NULL(strstr(init_err, "Warning: slash command 'help' refused (name already registered)"));
+
+    TEST_ASSERT_EQUAL_INT(1, count_infos_named("help"));
+    TEST_ASSERT_EQUAL_INT(1, count_infos_named("deploy"));
+
+    char out[4096] = {0};
+    char err[1024] = {0};
+    TEST_ASSERT_EQUAL_INT(0, dispatch_captured(session, "/help", out, sizeof(out), err, sizeof(err)));
+    TEST_ASSERT_NOT_NULL(strstr(out, "/help"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "/deploy"));
+}
+
+void test_plugin_vs_plugin_first_wins(void) {
+    AgentSession *session = make_plugin_session();
+    const FakeCommand cmds[] = {{"deploy", 0}};
+    add_fake_plugin(session, "voice-a", cmds, 1);
+    add_fake_plugin(session, "voice-b", cmds, 1);
+    char init_err[512] = {0};
+    begin_err_capture();
+    slash_commands_init(session);
+    end_err_capture(init_err, sizeof(init_err));
+    TEST_ASSERT_NOT_NULL(strstr(init_err, "Warning: slash command 'deploy' refused (name already registered)"));
+
+    char out[1024] = {0};
+    char err[1024] = {0};
+    TEST_ASSERT_EQUAL_INT(-1, dispatch_captured(session, "/deploy", out, sizeof(out), err, sizeof(err)));
+    TEST_ASSERT_NOT_NULL(strstr(err, "Error: /deploy: plugin 'voice-a': communication failed"));
+    TEST_ASSERT_NULL(strstr(err, "plugin 'voice-b'"));
+}
+
+void test_intra_plugin_duplicate_first_wins(void) {
+    AgentSession *session = make_plugin_session();
+    const FakeCommand cmds[] = {{"deploy", 0}, {"deploy", 1}};
+    add_fake_plugin(session, "voice-a", cmds, 2);
+    char init_err[512] = {0};
+    begin_err_capture();
+    slash_commands_init(session);
+    end_err_capture(init_err, sizeof(init_err));
+    TEST_ASSERT_NOT_NULL(strstr(init_err, "Warning: slash command 'deploy' refused (name already registered)"));
+
+    TEST_ASSERT_EQUAL_INT(1, count_infos_named("deploy"));
+    TEST_ASSERT_EQUAL_INT(0, slash_command_is_turn("/deploy"));
+}
+
+void test_plugin_command_turn_flag(void) {
+    AgentSession *session = make_plugin_session();
+    const FakeCommand cmds[] = {{"deploy", 1}, {"status", 0}};
+    add_fake_plugin(session, "voice-a", cmds, 2);
+    slash_commands_init(session);
+
+    TEST_ASSERT_EQUAL_INT(1, slash_command_is_turn("/deploy"));
+    TEST_ASSERT_EQUAL_INT(0, slash_command_is_turn("/status"));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -368,6 +565,11 @@ int main(void) {
     RUN_TEST(test_compact_is_turn_command);
     RUN_TEST(test_compact_keeps_conversation_when_summary_fails);
     RUN_TEST(test_compact_small_conversation_is_noop);
+    RUN_TEST(test_get_infos_reflects_registration);
+    RUN_TEST(test_built_in_wins_over_plugin_command);
+    RUN_TEST(test_plugin_vs_plugin_first_wins);
+    RUN_TEST(test_intra_plugin_duplicate_first_wins);
+    RUN_TEST(test_plugin_command_turn_flag);
 
     return UNITY_END();
 }

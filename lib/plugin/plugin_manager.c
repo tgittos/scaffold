@@ -3,6 +3,7 @@
 #include "../util/log.h"
 #include "plugin_manager.h"
 #include "../util/app_home.h"
+#include "../util/interrupt.h"
 #include "../ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <pthread.h>
@@ -120,14 +121,16 @@ static int spawn_plugin(PluginProcess *plugin) {
     if (pid == 0) {
         /* Child process */
 
+        /* Its own session keeps the terminal's Ctrl+C and Ctrl+Z away
+         * from the plugin; scaffold decides what a Ctrl+C cancels. */
+        setsid();
+
         /* Cap resources for the plugin subprocess */
         struct rlimit rl;
-        rl.rlim_cur = 256 * 1024 * 1024; rl.rlim_max = 256 * 1024 * 1024;
-        setrlimit(RLIMIT_AS, &rl);    /* 256MB virtual memory */
+        rl.rlim_cur = 512 * 1024 * 1024; rl.rlim_max = 512 * 1024 * 1024;
+        setrlimit(RLIMIT_AS, &rl);    /* 512MB virtual memory */
         rl.rlim_cur = 30; rl.rlim_max = 30;
         setrlimit(RLIMIT_CPU, &rl);   /* 30s CPU time */
-        rl.rlim_cur = 10; rl.rlim_max = 10;
-        setrlimit(RLIMIT_NPROC, &rl); /* 10 child processes */
         rl.rlim_cur = 50 * 1024 * 1024; rl.rlim_max = 50 * 1024 * 1024;
         setrlimit(RLIMIT_FSIZE, &rl); /* 50MB file size */
 
@@ -172,11 +175,12 @@ static int spawn_plugin(PluginProcess *plugin) {
         static const char *safe_vars[] = {
             "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
             "TMPDIR", "TZ", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID",
+            "XDG_RUNTIME_DIR", "PULSE_SERVER",
             NULL
         };
-        char *safe_env[16] = {0};
+        char *safe_env[sizeof(safe_vars) / sizeof(safe_vars[0])] = {0};
         int env_idx = 0;
-        for (int v = 0; safe_vars[v] && env_idx < 15; v++) {
+        for (int v = 0; safe_vars[v]; v++) {
             char *val = getenv(safe_vars[v]);
             if (val) {
                 size_t klen = strlen(safe_vars[v]);
@@ -213,7 +217,34 @@ static int spawn_plugin(PluginProcess *plugin) {
     return 0;
 }
 
-static int plugin_manager_send_request(PluginProcess *plugin, const char *json, char **response) {
+/* Consumes complete lines from buf; returns a heap copy of the first whose
+ * numeric "id" is expected_id (bytes after it are dropped), else NULL. */
+static char *take_matching_line(PluginProcess *plugin, char *buf, size_t *used, int expected_id, int *oom) {
+    for (;;) {
+        char *nl = memchr(buf, '\n', *used);
+        if (!nl) return NULL;
+        size_t len = (size_t)(nl - buf);
+        *nl = '\0';
+        cJSON *msg = cJSON_Parse(buf);
+        const cJSON *id = msg ? cJSON_GetObjectItemCaseSensitive(msg, "id") : NULL;
+        int match = cJSON_IsNumber(id) && id->valuedouble == (double)expected_id;
+        cJSON_Delete(msg);
+        if (match) {
+            char *line = malloc(len + 1);
+            if (line) memcpy(line, buf, len + 1);
+            *used = 0;
+            *oom = (line == NULL);
+            return line;
+        }
+        LOG_DEBUG("Plugin %s: discarding line without id %d", plugin->path, expected_id);
+        size_t consumed = len + 1;
+        memmove(buf, buf + consumed, *used - consumed);
+        *used -= consumed;
+    }
+}
+
+static int plugin_manager_send_request(PluginProcess *plugin, const char *json, int expected_id,
+                                       int timeout_ms, int interruptible, char **response) {
     if (!plugin || !json || !response) return -1;
     if (plugin->stdin_fd < 0 || plugin->stdout_fd < 0) return -1;
 
@@ -245,10 +276,11 @@ static int plugin_manager_send_request(PluginProcess *plugin, const char *json, 
     fd_set read_fds;
     struct timeval tv;
 
+    if (timeout_ms <= 0) timeout_ms = PLUGIN_TIMEOUT_MS;
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += PLUGIN_TIMEOUT_MS / 1000;
-    deadline.tv_nsec += (PLUGIN_TIMEOUT_MS % 1000) * 1000000L;
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (timeout_ms % 1000) * 1000000L;
     if (deadline.tv_nsec >= 1000000000L) {
         deadline.tv_sec++;
         deadline.tv_nsec -= 1000000000L;
@@ -265,6 +297,12 @@ static int plugin_manager_send_request(PluginProcess *plugin, const char *json, 
         long remaining_ms = (deadline.tv_sec - now.tv_sec) * 1000
                           + (deadline.tv_nsec - now.tv_nsec) / 1000000;
         if (remaining_ms <= 0) break;
+
+        if (interruptible && interrupt_pending()) {
+            LOG_DEBUG("Plugin %s: request aborted by interrupt", plugin->path);
+            free(buffer);
+            return -1;
+        }
 
         /* Cap each select at 100ms for responsiveness */
         if (remaining_ms > 100) remaining_ms = 100;
@@ -306,7 +344,17 @@ static int plugin_manager_send_request(PluginProcess *plugin, const char *json, 
                 free(buffer);
                 return -1;
             }
-            if (buf_used > 0 && buffer[buf_used - 1] == '\n') break;
+            int oom = 0;
+            char *line = take_matching_line(plugin, buffer, &buf_used, expected_id, &oom);
+            if (oom) {
+                free(buffer);
+                return -1;
+            }
+            if (line) {
+                free(buffer);
+                *response = line;
+                return 0;
+            }
             continue;
         }
 
@@ -317,25 +365,18 @@ static int plugin_manager_send_request(PluginProcess *plugin, const char *json, 
             return -1;
         }
 
-        /* EOF */
-        if (buf_used > 0) break;
         LOG_ERROR("Plugin %s: unexpected EOF", plugin->path);
         free(buffer);
         return -1;
     }
 
-    if (buf_used == 0) {
-        LOG_WARN("Plugin %s: timeout waiting for response", plugin->path);
-        free(buffer);
-        return -1;
-    }
-
-    buffer[buf_used] = '\0';
-    *response = buffer;
-    return 0;
+    LOG_WARN("Plugin %s: timeout waiting for response", plugin->path);
+    free(buffer);
+    return -1;
 }
 
-int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template, char **response) {
+int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template, int timeout_ms,
+                                int interruptible, char **response) {
     if (!plugin || !json_template || !response) return -1;
 
     pthread_mutex_lock(&plugin->ipc_lock);
@@ -351,7 +392,8 @@ int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template
         return -1;
     }
 
-    cJSON_ReplaceItemInObject(root, "id", cJSON_CreateNumber(plugin->request_id++));
+    int id = plugin->request_id++;
+    cJSON_ReplaceItemInObject(root, "id", cJSON_CreateNumber(id));
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!json) {
@@ -359,27 +401,11 @@ int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template
         return -1;
     }
 
-    int rc = plugin_manager_send_request(plugin, json, response);
+    int rc = plugin_manager_send_request(plugin, json, id, timeout_ms, interruptible, response);
     free(json);
 
     pthread_mutex_unlock(&plugin->ipc_lock);
     return rc;
-}
-
-int plugin_validate_name(const char *name) {
-    if (!name || name[0] == '\0') return -1;
-    size_t len = strlen(name);
-    if (len > 64) return -1;
-    /* Must start with a letter */
-    if (!((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'))) return -1;
-    /* Allowlist: [a-zA-Z0-9-] */
-    for (size_t i = 0; i < len; i++) {
-        char c = name[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-') continue;
-        return -1;
-    }
-    return 0;
 }
 
 int plugin_check_alive(PluginProcess *plugin) {
@@ -408,7 +434,7 @@ static int handshake_plugin(PluginProcess *plugin, const PluginManager *mgr) {
     if (!init_msg) return -1;
 
     char *response = NULL;
-    int rc = plugin_send_stamped_request(plugin, init_msg, &response);
+    int rc = plugin_send_stamped_request(plugin, init_msg, PLUGIN_TIMEOUT_MS, 0, &response);
     free(init_msg);
 
     if (rc != 0 || !response) {
@@ -474,7 +500,7 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
         if (handshake_plugin(p, mgr) != 0) {
             LOG_ERROR("Plugin: failed to handshake %s, killing", p->path);
             if (p->pid > 0) {
-                kill(p->pid, SIGKILL);
+                kill(-p->pid, SIGKILL);
                 waitpid(p->pid, NULL, 0);
                 p->pid = 0;
             }
@@ -497,7 +523,7 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
         }
         if (duplicate) {
             if (p->pid > 0) {
-                kill(p->pid, SIGKILL);
+                kill(-p->pid, SIGKILL);
                 waitpid(p->pid, NULL, 0);
                 p->pid = 0;
             }
@@ -566,7 +592,7 @@ static void shutdown_plugin(PluginProcess *plugin) {
         char *shutdown_msg = plugin_protocol_build_shutdown();
         if (shutdown_msg) {
             char *response = NULL;
-            plugin_send_stamped_request(plugin, shutdown_msg, &response);
+            plugin_send_stamped_request(plugin, shutdown_msg, PLUGIN_TIMEOUT_MS, 0, &response);
             free(shutdown_msg);
             free(response);
         }
@@ -582,7 +608,9 @@ static void shutdown_plugin(PluginProcess *plugin) {
     }
 
     if (plugin->pid > 0) {
-        kill(plugin->pid, SIGTERM);
+        /* The plugin leads its own process group; signalling the group takes
+         * the processes it started with it. */
+        kill(-plugin->pid, SIGTERM);
 
         int status;
         int waited = 0;
@@ -594,10 +622,8 @@ static void shutdown_plugin(PluginProcess *plugin) {
             usleep(100000);
         }
 
-        if (!waited) {
-            kill(plugin->pid, SIGKILL);
-            waitpid(plugin->pid, &status, 0);
-        }
+        kill(-plugin->pid, SIGKILL);
+        if (!waited) waitpid(plugin->pid, &status, 0);
         plugin->pid = 0;
     }
 
@@ -663,12 +689,14 @@ int plugin_manager_execute_tool(PluginManager *mgr, const ToolCall *tool_call, T
     }
 
     char *response = NULL;
-    int rc = plugin_send_stamped_request(target, request, &response);
+    int rc = plugin_send_stamped_request(target, request, PLUGIN_TIMEOUT_MS, 1, &response);
     free(request);
 
     if (rc != 0 || !response) {
         result->tool_call_id = tool_call->id ? strdup(tool_call->id) : NULL;
-        result->result = strdup("Plugin communication failed");
+        result->result = strdup(interrupt_pending()
+                                    ? "{\"error\": \"interrupted\", \"message\": \"Cancelled by user\"}"
+                                    : "Plugin communication failed");
         result->success = 0;
         return -1;
     }

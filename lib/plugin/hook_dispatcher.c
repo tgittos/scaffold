@@ -55,7 +55,7 @@ static int *get_sorted_subscribers(PluginManager *mgr, const char *hook_name, in
 
 /* Send a hook event to a plugin, thread-safe via plugin_send_stamped_request */
 static int send_hook_event(PluginProcess *plugin, const char *json_template, char **response) {
-    return plugin_send_stamped_request(plugin, json_template, response);
+    return plugin_send_stamped_request(plugin, json_template, PLUGIN_TIMEOUT_MS, 1, response);
 }
 
 /* ========================================================================

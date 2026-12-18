@@ -6,10 +6,20 @@ static volatile sig_atomic_t g_interrupt_flag = 0;
 static volatile sig_atomic_t g_acknowledging = 0;
 static struct sigaction g_old_action;
 static int g_handler_installed = 0;
+static void (*volatile g_press_fn)(void) = NULL;
 
 static void interrupt_handler(int sig) {
     (void)sig;
-    g_interrupt_flag = 1;
+    void (*fn)(void) = g_press_fn;
+    if (fn != NULL) {
+        fn();
+    } else {
+        interrupt_handler_trigger();
+    }
+}
+
+void interrupt_set_press_handler(void (*fn)(void)) {
+    g_press_fn = fn;
 }
 
 int interrupt_init(void) {
@@ -64,6 +74,7 @@ void interrupt_acknowledge(void) {
 
 void interrupt_handler_trigger(void) {
     g_interrupt_flag = 1;
+    g_acknowledging = 0;
 }
 
 static void (*volatile g_winch_fn)(void) = NULL;

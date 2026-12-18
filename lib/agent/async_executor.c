@@ -6,6 +6,7 @@
 #include "../plugin/hook_dispatcher.h"
 #include "../util/interrupt.h"
 #include "../ipc/pipe_notifier.h"
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -40,6 +41,7 @@ struct async_executor {
     atomic_int running;
     atomic_int cancel_requested;
     atomic_int thread_started;  /* Set when thread has been created */
+    int settled;                /* Under mutex: the turn has stopped and cancel is a no-op */
     async_turn_fn turn_fn;
     void* turn_arg;
     void (*turn_free)(void*);
@@ -62,17 +64,22 @@ static void* executor_thread_func(void* arg) {
     executor->turn_arg = NULL;
 
     /* The single place a turn settles: every outcome below passes here, and
-     * the next turn cannot start until the event after it is consumed. */
-    const char *status = (atomic_load(&executor->cancel_requested) || result == -2) ? "interrupted"
-                         : result == 0 ? "completed" : "error";
-    hook_dispatch_turn_end(&executor->session->plugin_manager, executor->session, status);
+     * the next turn cannot start until the event after it is consumed. The
+     * turn has stopped, so the Ctrl+C that stopped it is spent: turn_end is
+     * delivered, and only a new Ctrl+C cuts it short. */
+    const bool cancelled = atomic_load(&executor->cancel_requested) || result == -2;
+    interrupt_clear();
+    hook_dispatch_turn_end(&executor->session->plugin_manager, executor->session,
+                           cancelled ? "interrupted" : result == 0 ? "completed" : "error");
 
     pthread_mutex_lock(&executor->mutex);
+    executor->settled = 1;
+    interrupt_clear();
     executor->last_result = result;
     free(executor->last_error);
     executor->last_error = NULL;
 
-    if (atomic_load(&executor->cancel_requested) || result == -2) {
+    if (cancelled) {
         LOG_INFO("async_executor: Execution was cancelled");
         send_event(executor, ASYNC_EVENT_INTERRUPTED);
     } else if (result == SESSION_CONTEXT_FULL) {
@@ -192,6 +199,7 @@ int async_executor_run(async_executor_t* executor, async_turn_fn fn, void* arg, 
     free(executor->last_error);
     executor->last_error = NULL;
     executor->last_result = 0;
+    executor->settled = 0;
     atomic_store(&executor->cancel_requested, 0);
     atomic_store(&executor->running, 1);
     pthread_mutex_unlock(&executor->mutex);
@@ -267,16 +275,17 @@ void async_executor_cancel(async_executor_t* executor) {
         return;
     }
 
-    if (!atomic_load(&executor->running)) {
-        return;
+    /* Under the mutex, so a cancel after the turn settled cannot raise the
+     * interrupt for the next turn. */
+    pthread_mutex_lock(&executor->mutex);
+    if (atomic_load(&executor->running) && !executor->settled) {
+        LOG_INFO("async_executor: Cancel requested");
+        atomic_store(&executor->cancel_requested, 1);
+        /* Also set the global interrupt flag so existing interrupt_pending() checks
+         * in tool_executor.c and other places will trigger */
+        interrupt_handler_trigger();
     }
-
-    LOG_INFO("async_executor: Cancel requested");
-    atomic_store(&executor->cancel_requested, 1);
-
-    /* Also set the global interrupt flag so existing interrupt_pending() checks
-     * in tool_executor.c and other places will trigger */
-    interrupt_handler_trigger();
+    pthread_mutex_unlock(&executor->mutex);
 }
 
 int async_executor_wait(async_executor_t* executor) {

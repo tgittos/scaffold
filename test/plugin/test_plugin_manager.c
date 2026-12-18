@@ -188,7 +188,7 @@ static void test_send_request_bad_fds(void) {
     pthread_mutex_init(&p.ipc_lock, NULL);
 
     char *response = NULL;
-    TEST_ASSERT_EQUAL(-1, plugin_send_stamped_request(&p, "{\"id\":0}", &response));
+    TEST_ASSERT_EQUAL(-1, plugin_send_stamped_request(&p, "{\"id\":0}", 0, 0, &response));
     TEST_ASSERT_NULL(response);
 
     pthread_mutex_destroy(&p.ipc_lock);

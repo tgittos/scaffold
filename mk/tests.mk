@@ -208,6 +208,7 @@ $(eval $(call def_test,debug_output,utils/test_debug_output,$(LIBDIR)/util/debug
 $(eval $(call def_test,log,utils/test_log,$(LIBDIR)/util/log.c $(LIBDIR)/util/debug_output.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,terminal,utils/test_terminal,$(LIBDIR)/ui/terminal.c $(LIBDIR)/util/common_utils.c $(TESTDIR)/stubs/output_formatter_stub.c))
 $(eval $(call def_test_lib,slash_commands,ui/test_slash_commands,))
+$(eval $(call def_test_lib,plugin_command,ui/test_plugin_command,))
 
 $(TEST_config_TARGET): $(TEST_config_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_config_OBJECTS) $(CJSON_LIB) -lpthread
@@ -430,16 +431,13 @@ $(eval $(call def_test_lib,goap_lifecycle,orchestrator/test_goap_lifecycle,))
 $(eval $(call def_test_lib,goap_state,orchestrator/test_goap_state,))
 $(eval $(call def_test_lib,goal_progress,agent/test_goal_progress,))
 $(eval $(call def_test_lib,oneshot_wait,agent/test_oneshot_wait,))
-$(eval $(call def_test,plugin_protocol,plugin/test_plugin_protocol,$(LIBDIR)/plugin/plugin_protocol.c))
+$(eval $(call def_test_lib,plugin_protocol,plugin/test_plugin_protocol,))
 $(eval $(call def_test_lib,plugin_manager,plugin/test_plugin_manager,))
 $(eval $(call def_test_lib,hook_dispatcher,plugin/test_hook_dispatcher,))
 $(eval $(call def_test_lib,plugin_integration,plugin/test_plugin_integration,))
 $(eval $(call def_test_lib,turn_end,plugin/test_turn_end,))
 $(eval $(call def_test_lib,ui_sinks,ui/test_ui_sinks,))
 $(eval $(call def_test_lib,ui_capture,ui/test_ui_capture,))
-
-$(TEST_plugin_protocol_TARGET): $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
-	$(CC) -o $@ $(TEST_plugin_protocol_OBJECTS) $(CJSON_LIB)
 
 # Drives the built out/plugins/herdr-state binary, so the plugins target runs first.
 $(eval $(call def_test,herdr_state,plugin/test_herdr_state,))
@@ -453,9 +451,9 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status iterative_loop_hooks \
-    slash_commands task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
+    slash_commands plugin_command task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context oauth_local image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
-    goap_state plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait ui_sinks ui_capture recap
+    goap_state plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait ui_sinks ui_capture recap
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
@@ -554,7 +552,7 @@ VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_ralph_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
-    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_turn_end_TARGET) \
+    $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_turn_end_TARGET) \
     $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))

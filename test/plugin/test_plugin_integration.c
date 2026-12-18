@@ -1,16 +1,45 @@
+#define _GNU_SOURCE /* prctl */
 #include "unity/unity.h"
 #include "plugin/plugin_manager.h"
 #include "plugin/plugin_protocol.h"
 #include "plugin/hook_dispatcher.h"
 #include "util/app_home.h"
+#include "util/interrupt.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
 
-void setUp(void) {}
-void tearDown(void) {}
+static char saved_xdg[256];
+static char saved_pulse[256];
+static int had_xdg, had_pulse;
+
+static void save_var(const char *name, char *buf, size_t n, int *had) {
+    const char *v = getenv(name);
+    *had = v != NULL;
+    snprintf(buf, n, "%s", v ? v : "");
+}
+
+static void restore_var(const char *name, const char *buf, int had) {
+    if (had) setenv(name, buf, 1);
+    else unsetenv(name);
+}
+
+void setUp(void) {
+    save_var("XDG_RUNTIME_DIR", saved_xdg, sizeof(saved_xdg), &had_xdg);
+    save_var("PULSE_SERVER", saved_pulse, sizeof(saved_pulse), &had_pulse);
+}
+
+void tearDown(void) {
+    restore_var("XDG_RUNTIME_DIR", saved_xdg, had_xdg);
+    restore_var("PULSE_SERVER", saved_pulse, had_pulse);
+}
 
 static char tmpdir[256];
 static char plugins_path[300];
@@ -19,26 +48,27 @@ static char plugin_script_path[320];
 /* Shell script plugin that handles JSON-RPC protocol.
  * Uses simple string matching to parse requests and respond. */
 static const char *PLUGIN_SCRIPT =
-    "#!/bin/sh\n"
+    "#!/bin/bash\n"
     "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
     "  case \"$line\" in\n"
     "    *'\"method\":\"initialize\"'*)\n"
-    "      echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"Integration test plugin\",\"priority\":500,\"hooks\":[\"post_user_input\",\"pre_tool_execute\",\"post_tool_execute\"],\"tools\":[{\"name\":\"echo\",\"description\":\"Echo tool\",\"parameters\":[{\"name\":\"text\",\"type\":\"string\",\"description\":\"Text to echo\",\"required\":true}]}]}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"Integration test plugin\",\"priority\":500,\"hooks\":[\"post_user_input\",\"pre_tool_execute\",\"post_tool_execute\"],\"tools\":[{\"name\":\"echo\",\"description\":\"Echo tool\",\"parameters\":[{\"name\":\"text\",\"type\":\"string\",\"description\":\"Text to echo\",\"required\":true}]}]}}'\n"
     "      ;;\n"
     "    *'\"method\":\"hook/post_user_input\"'*)\n"
-    "      echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"action\":\"continue\",\"message\":\"modified by plugin\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"action\":\"continue\",\"message\":\"modified by plugin\"}}'\n"
     "      ;;\n"
     "    *'\"method\":\"hook/pre_tool_execute\"'*)\n"
-    "      echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"action\":\"continue\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"action\":\"continue\"}}'\n"
     "      ;;\n"
     "    *'\"method\":\"hook/post_tool_execute\"'*)\n"
-    "      echo '{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"action\":\"continue\",\"result\":\"transformed result\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"action\":\"continue\",\"result\":\"transformed result\"}}'\n"
     "      ;;\n"
     "    *'\"method\":\"tool/execute\"'*)\n"
-    "      echo '{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"success\":true,\"result\":\"echo: hello world\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"success\":true,\"result\":\"echo: hello world\"}}'\n"
     "      ;;\n"
     "    *'\"method\":\"shutdown\"'*)\n"
-    "      echo '{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"status\":\"ok\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'\n"
     "      exit 0\n"
     "      ;;\n"
     "  esac\n"
@@ -46,14 +76,51 @@ static const char *PLUGIN_SCRIPT =
 
 /* Reports the variables it received in its manifest description. */
 static const char *ENV_PLUGIN_SCRIPT =
-    "#!/bin/sh\n"
+    "#!/bin/bash\n"
     "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
     "  case \"$line\" in\n"
     "    *'\"method\":\"initialize\"'*)\n"
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s|%s|%s|%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$HERDR_ENV\" \"$HERDR_SOCKET_PATH\" \"$HERDR_PANE_ID\" \"$OPENAI_API_KEY\"\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s|%s|%s|%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$HERDR_ENV\" \"$HERDR_SOCKET_PATH\" \"$HERDR_PANE_ID\" \"$OPENAI_API_KEY\"\n"
     "      ;;\n"
     "    *'\"method\":\"shutdown\"'*)\n"
-    "      echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"status\":\"ok\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'\n"
+    "      exit 0\n"
+    "      ;;\n"
+    "  esac\n"
+    "done\n";
+
+/* Reports the soft "Max processes" limit, then the soft and hard "Max address
+ * space" limits, in its manifest description as nproc|as_soft|as_hard. */
+static const char *NPROC_PLUGIN_SCRIPT =
+    "#!/bin/bash\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      nproc=$(awk '/Max processes/ {print $3}' /proc/self/limits 2>/dev/null)\n"
+    "      [ -n \"$nproc\" ] || nproc=unreadable\n"
+    "      as=$(awk '/Max address space/ {print $4 \"|\" $5}' /proc/self/limits 2>/dev/null)\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s|%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$nproc\" \"$as\"\n"
+    "      ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'\n"
+    "      exit 0\n"
+    "      ;;\n"
+    "  esac\n"
+    "done\n";
+
+/* Reports the audio variables it received in its manifest description. */
+static const char *AUDIO_PLUGIN_SCRIPT =
+    "#!/bin/bash\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s|%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$XDG_RUNTIME_DIR\" \"$PULSE_SERVER\"\n"
+    "      ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'\n"
     "      exit 0\n"
     "      ;;\n"
     "  esac\n"
@@ -306,6 +373,228 @@ static void test_plugin_env_passes_herdr_vars_only(void) {
     cleanup_test_env();
 }
 
+/* RLIMIT_NPROC is not set (root ignores it on Linux, so the limit itself is
+ * what the plugin reports, not whether a fork succeeds), and RLIMIT_AS is
+ * 512 MB soft and hard. */
+static void test_plugin_has_no_nproc_limit(void) {
+    setup_test_env_with(NPROC_PLUGIN_SCRIPT);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(1, mgr.count);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    const char *desc = mgr.plugins[0].manifest.description;
+    TEST_ASSERT_NOT_NULL(desc);
+    const char *as = strchr(desc, '|');
+    TEST_ASSERT_NOT_NULL(as);
+    TEST_ASSERT_EQUAL_STRING("|536870912|536870912", as);
+    char v[64];
+    snprintf(v, sizeof(v), "%.*s", (int)(as - desc), desc);
+    TEST_ASSERT_TRUE(v[0] != '\0');
+    TEST_ASSERT_TRUE(strcmp("unreadable", v) != 0);
+    if (strcmp("unlimited", v) != 0) {
+        char *end = NULL;
+        long n = strtol(v, &end, 10);
+        TEST_ASSERT_TRUE(*end == '\0' && end != v);
+        TEST_ASSERT_TRUE(n != 10);
+    }
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void audio_plugin_reports(const char *expected) {
+    setup_test_env_with(AUDIO_PLUGIN_SCRIPT);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(1, mgr.count);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING(expected, mgr.plugins[0].manifest.description);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+/* Sound-server variables reach the plugin when set and are empty when unset */
+static void test_plugin_env_passes_audio_vars(void) {
+    unsetenv("XDG_RUNTIME_DIR");
+    unsetenv("PULSE_SERVER");
+    audio_plugin_reports("|");
+
+    setenv("XDG_RUNTIME_DIR", "/tmp/xdg-test", 1);
+    setenv("PULSE_SERVER", "unix:/tmp/p", 1);
+    audio_plugin_reports("/tmp/xdg-test|unix:/tmp/p");
+}
+
+/* A pending interrupt must not cut shutdown short: the plugin finishes its
+ * shutdown work (marker file) before the harness closes it. */
+static void test_shutdown_not_interruptible(void) {
+    char marker[300];
+    char script[2048];
+    snprintf(marker, sizeof(marker), "/tmp/scaffold_plugin_shutdown_marker_%d", (int)getpid());
+    unlink(marker);
+    snprintf(script, sizeof(script),
+        "#!/bin/bash\n"
+        "while IFS= read -r line; do\n"
+        "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+        "  case \"$line\" in\n"
+        "    *'\"method\":\"initialize\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"hooks\":[],\"tools\":[]}}' ;;\n"
+        "    *'\"method\":\"shutdown\"'*)\n"
+        "      trap 'exit 0' TERM; sleep 0.3 & wait $!; touch '%s'\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+        "  esac\n"
+        "done\n", marker);
+    setup_test_env_with(script);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+
+    interrupt_handler_trigger();
+    plugin_manager_shutdown_all(&mgr);
+    interrupt_clear();
+
+    TEST_ASSERT_EQUAL(0, access(marker, F_OK));
+    unlink(marker);
+    cleanup_test_env();
+}
+
+static char g_started_path[300];
+
+/* Raises the interrupt once the plugin has started working on the call. */
+static void *ctrl_c_when_started(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 500 && access(g_started_path, F_OK) != 0; i++) usleep(10000);
+    interrupt_handler_trigger();
+    return NULL;
+}
+
+static double now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* Ctrl+C during a plugin tool that would run for 60 s returns a cancelled
+ * result before the 5 s request timeout and leaves the plugin free for the
+ * next request. */
+static void test_ctrl_c_cancels_slow_plugin_tool(void) {
+    snprintf(g_started_path, sizeof(g_started_path), "/tmp/scaffold_plugin_tool_started_%d", (int)getpid());
+    unlink(g_started_path);
+    char script[2048];
+    snprintf(script, sizeof(script),
+        "#!/bin/bash\n"
+        "while IFS= read -r line; do\n"
+        "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+        "  case \"$line\" in\n"
+        "    *'\"method\":\"initialize\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"hooks\":[],"
+        "\"tools\":[{\"name\":\"slow\",\"description\":\"Slow tool\",\"parameters\":[]}]}}' ;;\n"
+        "    *'\"method\":\"tool/execute\"'*)\n"
+        "      touch '%s'; sleep 60 ;;\n"
+        "  esac\n"
+        "done\n", g_started_path);
+    setup_test_env_with(script);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+
+    ToolCall call = {.id = "call-1", .name = "plugin_test-ipc_slow", .arguments = "{}"};
+    ToolResult result = {0};
+    pthread_t thread;
+    TEST_ASSERT_EQUAL(0, pthread_create(&thread, NULL, ctrl_c_when_started, NULL));
+    const double start = now_seconds();
+    const int rc = plugin_manager_execute_tool(&mgr, &call, &result);
+    const double elapsed = now_seconds() - start;
+    pthread_join(thread, NULL);
+    interrupt_clear();
+
+    const int lock_free = pthread_mutex_trylock(&mgr.plugins[0].ipc_lock) == 0;
+    if (lock_free) pthread_mutex_unlock(&mgr.plugins[0].ipc_lock);
+    kill(-mgr.plugins[0].pid, SIGKILL);
+    plugin_manager_shutdown_all(&mgr);
+    unlink(g_started_path);
+    cleanup_test_env();
+
+    TEST_ASSERT_EQUAL(-1, rc);
+    TEST_ASSERT_TRUE(elapsed < PLUGIN_TIMEOUT_MS / 1000.0);
+    TEST_ASSERT_EQUAL_STRING("call-1", result.tool_call_id);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "\"interrupted\""));
+    TEST_ASSERT_EQUAL(0, result.success);
+    TEST_ASSERT_TRUE(lock_free);
+    free(result.tool_call_id);
+    free(result.result);
+}
+
+/* A plugin runs in its own process group, so the terminal's Ctrl+C reaches
+ * scaffold and not the plugin. */
+static void test_plugin_outside_terminal_process_group(void) {
+    setup_test_env();
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    const pid_t group = getpgid(mgr.plugins[0].pid);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+    TEST_ASSERT_TRUE(group > 0);
+    TEST_ASSERT_NOT_EQUAL(getpgrp(), group);
+}
+
+/* Shutdown takes the plugin's children with it. The test is the subreaper,
+ * so the orphaned child is reparented here and its death can be reaped. */
+static void test_shutdown_kills_plugin_children(void) {
+    setup_test_env_with(
+        "#!/bin/bash\n"
+        "sleep 600 &\n"
+        "child=$!\n"
+        "while IFS= read -r line; do\n"
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+        "  case \"$line\" in\n"
+        "    *'\"method\":\"initialize\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"'$child'\",\"hooks\":[],\"tools\":[]}}' ;;\n"
+        "    *'\"method\":\"shutdown\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+        "  esac\n"
+        "done\n");
+    TEST_ASSERT_EQUAL(0, prctl(PR_SET_CHILD_SUBREAPER, 1));
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    const pid_t child = (pid_t)atoi(mgr.plugins[0].manifest.description);
+    plugin_manager_shutdown_all(&mgr);
+
+    /* Bounded by the 600 s sleep: a surviving child never shows up here. */
+    int status = 0;
+    pid_t reaped = 0;
+    for (int i = 0; i < 500 && reaped == 0; i++) {
+        reaped = waitpid(child, &status, WNOHANG);
+        if (reaped == 0) usleep(10000);
+    }
+    if (reaped == 0) {
+        kill(child, SIGKILL);
+        waitpid(child, NULL, 0);
+    }
+    prctl(PR_SET_CHILD_SUBREAPER, 0);
+    cleanup_test_env();
+
+    TEST_ASSERT_TRUE(child > 0);
+    TEST_ASSERT_EQUAL(child, reaped);
+    TEST_ASSERT_TRUE(WIFSIGNALED(status));
+    TEST_ASSERT_EQUAL(-1, kill(child, 0));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -317,6 +606,12 @@ int main(void) {
     RUN_TEST(test_multiple_hooks_sequentially);
     RUN_TEST(test_alive_check);
     RUN_TEST(test_plugin_env_passes_herdr_vars_only);
+    RUN_TEST(test_plugin_has_no_nproc_limit);
+    RUN_TEST(test_plugin_env_passes_audio_vars);
+    RUN_TEST(test_shutdown_not_interruptible);
+    RUN_TEST(test_ctrl_c_cancels_slow_plugin_tool);
+    RUN_TEST(test_plugin_outside_terminal_process_group);
+    RUN_TEST(test_shutdown_kills_plugin_children);
 
     return UNITY_END();
 }
