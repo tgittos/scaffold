@@ -1,0 +1,8 @@
+#!/bin/bash
+echo "play $1 $$" >> "$FAKE_LOG"
+[ -n "$FAKE_FD_LOG" ] && ls -l /proc/$$/fd > "$FAKE_FD_LOG"
+echo $$ > "$FAKE_PID_FILE"
+secs=${FAKE_PLAY_SECS:-0}
+[ -s "$FAKE_PLAY_SECS_FILE" ] && secs=$(<"$FAKE_PLAY_SECS_FILE")
+trap 'exit 0' TERM
+sleep $secs & wait

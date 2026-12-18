@@ -404,6 +404,7 @@ The test directory mirrors the source structure:
 - **`test_plugin_integration.c`** - Plugin integration tests
 - **`test_herdr_state.c`** - Drives the built `out/plugins/herdr-state` binary against a mock Unix-socket server (message contents, repl-only gating, dead and slow sockets, state coalescing, retry, no reply to a notification)
 - **`test_speak.c`** - Speak plugin config parsing and rejection notes, endpoint redaction, text cleanup, chunking and request body
+- **`test_speaker.c`** - Speak plugin speaker child against the mock HTTP server and fake `paplay`/`pw-play` scripts (chunk order, stop and death-pipe kill the player's group, death pipe aborts an in-flight request, request failures logged without the API key, player failures logged with the player's name and first stderr line, fds 0/1 off the caller's pipes, no inherited fds reach the player, `speaker_say` result, setup and child-exit reasons and abandonment, non-http endpoints refused, endpoint credentials kept out of errors, stale-directory sweep)
 - **`test_turn_end.c`** - `initialize` mode/session id and `turn_end` firing once per turn (completed, interrupted, error, context full) through the async executor; after a Ctrl+C the executor waits for the `turn_end` reply, and a Ctrl+C while it hangs cuts it short
 - **`test_hook_dispatcher.c`** - Hook dispatch tests (11 tests: no-plugin, no-subscriber, priority ordering, uninitialized skip)
 

@@ -449,6 +449,10 @@ $(eval $(call def_test,speak,plugin/test_speak,plugins/speak/speak.c))
 $(TEST_speak_TARGET): $(TEST_speak_OBJECTS) $(CJSON_LIB)
 	$(CC) -o $@ $(TEST_speak_OBJECTS) $(CJSON_LIB)
 
+$(eval $(call def_test,speaker,plugin/test_speaker,plugins/speak/speaker.c plugins/speak/speak.c $(TESTDIR)/mock_api_server.c $(CACERT_SOURCE)))
+$(TEST_speaker_TARGET): $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
+	$(CC) -o $@ $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) -lpthread
+
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
