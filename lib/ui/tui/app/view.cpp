@@ -241,8 +241,9 @@ std::string footer_right(const Status& s) {
     } else if (!s.model.empty()) {
         ctx = "?";
     }
-    if (s.model.empty()) return ctx;
-    return ctx + "  " + s.model;
+    if (!s.model.empty()) ctx += "  " + s.model;
+    if (s.plugins.empty()) return ctx;
+    return ctx.empty() ? s.plugins : s.plugins + "  " + ctx;
 }
 
 Element App(const AppProps& p, Hooks& h) {

@@ -151,6 +151,38 @@ static void repl_quit(void) {
 
 static void repl_on_eof(void) { repl_line_callback(NULL); }
 
+/* Takes ownership of line: a message for the model. */
+static void submit_message(char* line) {
+    /* A turn is already running in the background: the line enters it before
+     * its next model request, or waits for it to end without a steering queue. */
+    if (g_executor != NULL && async_executor_is_running(g_executor)) {
+        message_queue_push(g_steer_queue != NULL ? g_steer_queue : g_pending_queue, line);
+        free(line);
+        return;
+    }
+
+    if (g_executor == NULL || start_user_turn(line) != 0) {
+        /* No executor available (creation failed at startup): fall back to
+         * the synchronous path rather than silently dropping the message. */
+        if (g_executor == NULL) ui_turn_start(UI_TURN_USER, line);
+        int result = session_process_message(g_repl_session, line);
+        ui_turn_end(result == 0, result == -2, result == SESSION_CONTEXT_FULL,
+                    result == SESSION_CONTEXT_FULL ? "Context window full. Try /compact or start a new session."
+                    : result != 0 && result != -2 ? "Failed to process message" : NULL);
+        g_repl_owns_turn = false;
+    }
+
+    free(line);
+}
+
+/* Text a plugin submitted: a typed line that is never a command. */
+static void submit_plugin_inputs(PluginManager* plugins) {
+    char* text;
+    while (g_repl_running && (text = plugin_manager_take_input(plugins)) != NULL) {
+        submit_message(text);
+    }
+}
+
 static void repl_line_callback(char* line) {
     if (line == NULL) {
         repl_quit();
@@ -187,26 +219,7 @@ static void repl_line_callback(char* line) {
         return;
     }
 
-    /* A turn is already running in the background: the line enters it before
-     * its next model request, or waits for it to end without a steering queue. */
-    if (g_executor != NULL && async_executor_is_running(g_executor)) {
-        message_queue_push(g_steer_queue != NULL ? g_steer_queue : g_pending_queue, line);
-        free(line);
-        return;
-    }
-
-    if (g_executor == NULL || start_user_turn(line) != 0) {
-        /* No executor available (creation failed at startup): fall back to
-         * the synchronous path rather than silently dropping the message. */
-        if (g_executor == NULL) ui_turn_start(UI_TURN_USER, line);
-        int result = session_process_message(g_repl_session, line);
-        ui_turn_end(result == 0, result == -2, result == SESSION_CONTEXT_FULL,
-                    result == SESSION_CONTEXT_FULL ? "Context window full. Try /compact or start a new session."
-                    : result != 0 && result != -2 ? "Failed to process message" : NULL);
-        g_repl_owns_turn = false;
-    }
-
-    free(line);
+    submit_message(line);
 }
 
 /* Drain and render any goal progress events published since the last poll.
@@ -337,14 +350,15 @@ static void process_pending_notifications(AgentSession* session) {
 }
 
 /* SIGINT handler. At an idle prompt it raises the interrupt, so work running
- * on the REPL thread (a plugin command) stops. */
+ * on the REPL thread (a plugin command) stops. Every press writes one wake
+ * byte, so the loop can tell plugins about each. */
 static void repl_on_ctrl_c(void) {
+    const int saved_errno = errno;
     if (g_executor == NULL || !async_executor_is_running(g_executor)) {
         interrupt_handler_trigger();
-        return;
+    } else {
+        g_turn_ctrl_c = 1;
     }
-    const int saved_errno = errno;
-    g_turn_ctrl_c = 1;
     pipe_notifier_send(&g_ctrl_c_wake, 'c');
     errno = saved_errno;
 }
@@ -388,6 +402,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         g_steer_queue = message_queue_create();
         message_queue_observe(g_steer_queue, show_steering, NULL);
         session->steering_queue = g_steer_queue;
+        plugin_manager_enable_input(&session->plugin_manager);
     }
 
     int notify_fd = -1;
@@ -418,6 +433,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         add_fd(notify_fd, &read_fds, &max_fd);
         const int executor_fd = (g_executor != NULL) ? async_executor_get_notify_fd(g_executor) : -1;
         add_fd(executor_fd, &read_fds, &max_fd);
+        add_fd(plugin_manager_wake_fd(&session->plugin_manager), &read_fds, &max_fd);
+        int plugin_fds[MAX_PLUGINS];
+        const int plugin_fd_count = plugin_manager_fds(&session->plugin_manager, plugin_fds, MAX_PLUGINS);
+        for (int i = 0; i < plugin_fd_count; i++) add_fd(plugin_fds[i], &read_fds, &max_fd);
 
         SubagentManager* mgr = &session->subagent_manager;
 
@@ -443,6 +462,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
          * clears the input, like a shell. */
         char wake;
         while (pipe_notifier_recv(&g_ctrl_c_wake, &wake) == 1) {
+            plugin_manager_send_interrupt(&session->plugin_manager);
         }
         const bool running = g_executor != NULL && async_executor_is_running(g_executor);
         if (g_turn_ctrl_c) {
@@ -504,6 +524,8 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         if (input_ready && !tty_input) {
             read_plain_input();
         }
+        plugin_manager_pump(&session->plugin_manager);
+        submit_plugin_inputs(&session->plugin_manager);
         ui_pump(0);
     }
 
@@ -513,6 +535,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     interrupt_set_press_handler(NULL);
     async_executor_destroy(g_executor);
     g_executor = NULL;
+    plugin_manager_disable_input(&session->plugin_manager);
     pipe_notifier_destroy(&g_ctrl_c_wake);
     background_tasks_cleanup();
     session->steering_queue = NULL;

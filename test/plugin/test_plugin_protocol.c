@@ -507,6 +507,60 @@ static void test_cleanup_command_result(void) {
     plugin_command_result_cleanup(NULL);
 }
 
+/* --- Plugin-initiated messages --- */
+
+static void assert_notification(const char *json, PluginNotifyKind kind, const char *text) {
+    char *got = NULL;
+    TEST_ASSERT_EQUAL_INT(kind, plugin_protocol_parse_notification(json, &got));
+    if (text) {
+        TEST_ASSERT_EQUAL_STRING(text, got);
+    } else {
+        TEST_ASSERT_NULL(got);
+    }
+    free(got);
+}
+
+static void test_parse_notification_methods(void) {
+    assert_notification("{\"jsonrpc\":\"2.0\",\"method\":\"input/submit\",\"params\":{\"text\":\"hi there\"}}",
+                        PLUGIN_NOTIFY_INPUT_SUBMIT, "hi there");
+    assert_notification("{\"jsonrpc\":\"2.0\",\"method\":\"status/set\",\"params\":{\"text\":\"busy\"}}",
+                        PLUGIN_NOTIFY_STATUS_SET, "busy");
+    assert_notification("{\"jsonrpc\":\"2.0\",\"method\":\"status/set\",\"params\":{\"text\":\"\"}}",
+                        PLUGIN_NOTIFY_STATUS_SET, "");
+    assert_notification("{\"jsonrpc\":\"2.0\",\"method\":\"notice\",\"params\":{\"text\":\"done\"}}",
+                        PLUGIN_NOTIFY_NOTICE, "done");
+}
+
+static void test_parse_notification_rejects(void) {
+    /* A reply carries an id; a notification never does. */
+    assert_notification("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"notice\",\"params\":{\"text\":\"x\"}}",
+                        PLUGIN_NOTIFY_NONE, NULL);
+    assert_notification("{\"jsonrpc\":\"2.0\",\"method\":\"other\",\"params\":{\"text\":\"x\"}}",
+                        PLUGIN_NOTIFY_NONE, NULL);
+    assert_notification("{\"jsonrpc\":\"2.0\",\"method\":\"notice\",\"params\":{\"text\":7}}",
+                        PLUGIN_NOTIFY_NONE, NULL);
+    assert_notification("{\"jsonrpc\":\"2.0\",\"method\":\"notice\"}", PLUGIN_NOTIFY_NONE, NULL);
+    assert_notification("not json", PLUGIN_NOTIFY_NONE, NULL);
+    assert_notification(NULL, PLUGIN_NOTIFY_NONE, NULL);
+}
+
+static void test_sanitize_text_first_line_without_controls(void) {
+    char out[160];
+    plugin_protocol_sanitize_text(out, sizeof(out), "a\tb\x01" "c\xc2\x85" "d\nsecond", 32);
+    TEST_ASSERT_EQUAL_STRING("a bcd", out);
+}
+
+static void test_sanitize_text_caps_columns(void) {
+    char out[160];
+    plugin_protocol_sanitize_text(out, sizeof(out), "0123456789012345678901234567890123456789", 32);
+    TEST_ASSERT_EQUAL_STRING("01234567890123456789012345678901", out);
+    /* A wide character is two columns: 16 of them fill 32. */
+    char wide[64] = "";
+    for (int i = 0; i < 20; i++) strcat(wide, "\xe4\xb8\xad");
+    plugin_protocol_sanitize_text(out, sizeof(out), wide, 32);
+    TEST_ASSERT_EQUAL_size_t(16 * 3, strlen(out));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -551,6 +605,10 @@ int main(void) {
     RUN_TEST(test_parse_tool_result_success);
     RUN_TEST(test_parse_tool_result_failure);
     RUN_TEST(test_parse_tool_result_error);
+    RUN_TEST(test_parse_notification_methods);
+    RUN_TEST(test_parse_notification_rejects);
+    RUN_TEST(test_sanitize_text_first_line_without_controls);
+    RUN_TEST(test_sanitize_text_caps_columns);
 
     return UNITY_END();
 }

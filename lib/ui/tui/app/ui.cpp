@@ -534,6 +534,8 @@ void ui_status_agents(int count, const char* const* tasks, const int* elapsed_se
 
 void ui_status_invalidate_context(void) { dispatch(ev::StatusPatch{.invalidate_context = true}); }
 
+void ui_status_plugins(const char* text) { dispatch(ev::StatusPatch{.plugins = str(text)}); }
+
 void ui_queued(const char* const* pending, int count) {
     std::vector<std::string> q;
     for (int i = 0; i < count && pending; i++) q.push_back(str(pending[i]));

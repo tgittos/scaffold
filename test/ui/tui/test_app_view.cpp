@@ -67,6 +67,12 @@ static void test_footer_text(void) {
     TEST_ASSERT_EQUAL_STRING("  1 agent, 2 tasks: review (5s), make test (1m01s), sleep 30 (3s)",
                              footer_agents(st).c_str());
     TEST_ASSERT_EQUAL_STRING("", footer_right(Status{}).c_str());
+    Status plugged = with_status().status;
+    plugged.plugins = "seg-a  seg-b";
+    TEST_ASSERT_EQUAL_STRING("seg-a  seg-b  50.0%/1.0k  gpt-x", footer_right(plugged).c_str());
+    Status only;
+    only.plugins = "seg-a";
+    TEST_ASSERT_EQUAL_STRING("seg-a", footer_right(only).c_str());
 }
 
 static void test_idle_prompt_and_footer(void) {

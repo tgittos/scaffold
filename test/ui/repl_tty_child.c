@@ -52,12 +52,50 @@ static void write_command_plugin(const char* home) {
     chmod(path, 0755);
 }
 
+/* A plugin named notifier that makes the FIFO
+ * /tmp/repl_tty_plugin_<test pid>.fifo and forwards each line written to it
+ * to its stdout, writes its pid to <same>.pid, appends each line it
+ * receives to <same>.log, and offers the tool `wait`, which replies once the
+ * file <same>.gate exists. */
+static void write_notifier_plugin(const char* home) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/plugins/notifier", home);
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "#!/bin/bash\n"
+            "base=/tmp/repl_tty_plugin_%d\n"
+            "echo $$ > \"$base.pid\"\n"
+            "mkfifo \"$base.fifo\"\n"
+            "exec 3<>\"$base.fifo\"\n"
+            "cat <&3 &\n"
+            "feeder=$!\n"
+            "reply() { echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":'\"$1\"'}'; }\n"
+            "while IFS= read -r line; do\n"
+            "  printf '%%s\\n' \"$line\" >> \"$base.log\"\n"
+            "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*) reply '{\"name\":\"notifier\",\"version\":\"1.0.0\",\"hooks\":[],"
+            "\"tools\":[{\"name\":\"wait\",\"description\":\"Wait for the gate\",\"parameters\":[]}]}' ;;\n"
+            "    *'\"name\":\"wait\"'*) until [ -e \"$base.gate\" ]; do sleep 0.05; done;"
+            " reply '{\"success\":true,\"result\":\"waited\"}' ;;\n"
+            "    *'\"method\":\"shutdown\"'*) reply '{}'; break ;;\n"
+            "  esac\n"
+            "done\n"
+            "kill $feeder\n", (int)getppid());
+    fclose(f);
+    chmod(path, 0755);
+}
+
 /* Session configured against the mock server: never a real endpoint, never a
  * real key. */
 static void setup_session(AgentSession* session) {
     char home[] = "/tmp/repl_tty_home_XXXXXX";
     app_home_init(mkdtemp(home));
     if (getenv("REPL_TTY_PLUGIN_CMD")) write_command_plugin(home);
+    if (getenv("REPL_TTY_NOTIFIER")) write_notifier_plugin(home);
     session->services = services_create_default();
     session_init(session);
     session_load_config(session);

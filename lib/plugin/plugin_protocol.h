@@ -39,6 +39,14 @@ typedef struct {
     int priority;
 } PluginManifest;
 
+/** Kinds of id-less message a plugin may send at any time */
+typedef enum {
+    PLUGIN_NOTIFY_NONE = 0,     /**< Not one of the messages below */
+    PLUGIN_NOTIFY_INPUT_SUBMIT, /**< input/submit */
+    PLUGIN_NOTIFY_STATUS_SET,   /**< status/set */
+    PLUGIN_NOTIFY_NOTICE        /**< notice */
+} PluginNotifyKind;
+
 /** Parsed hook response from a plugin */
 typedef struct {
     HookAction action;
@@ -83,10 +91,21 @@ int plugin_protocol_parse_hook_response(const char *json, HookResponse *out);
 int plugin_protocol_parse_tool_result(const char *json, PluginToolResult *out);
 int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *out);
 
-/* Shows a reply's result.notice as "<plugin_name>: <notice>" through ui_notice:
- * first line only, at most 512 bytes, C0/C1 controls removed (TAB becomes a
- * space), invalid UTF-8 replaced by U+FFFD. Ignores a reply without a
- * non-empty string notice. */
+/* Classifies an id-less message; *text gets its params.text (heap, caller
+ * frees). NONE, with *text NULL, for a message with an id, an unknown
+ * method or a missing or non-string text. */
+PluginNotifyKind plugin_protocol_parse_notification(const char *json, char **text);
+
+/* Writes src's first line into dst cut to max_cells cells, C0/C1 controls
+ * removed (TAB becomes a space), invalid UTF-8 replaced by U+FFFD. */
+void plugin_protocol_sanitize_text(char *dst, size_t dst_size, const char *src, size_t max_cells);
+
+/* Shows "<plugin_name>: <text>" through ui_notice, text sanitized to at most
+ * 512 bytes. Shows nothing when the sanitized text is empty. */
+void plugin_protocol_show_notice_text(const char *plugin_name, const char *text);
+
+/* plugin_protocol_show_notice_text() of a reply's result.notice; ignores a
+ * reply without a string notice. */
 void plugin_protocol_show_notice(const char *plugin_name, const char *json);
 
 /* --- Cleanup --- */
