@@ -11,6 +11,7 @@
 #include "tool_batch_executor.h"
 #include "conversation_state.h"
 #include "tool_orchestration.h"
+#include "../plugin/hook_dispatcher.h"
 #include "../ui/output_formatter.h"
 #include "../ui/json_output.h"
 #include "../ui/status_line.h"
@@ -197,6 +198,13 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         } else {
             empty_retries = 0;
         }
+
+        /* Visible text only: reasoning never reaches plugins. A rewrite
+         * replaces the stored text; streamed text is already on screen. */
+        if (hook_rewrite_post_llm_text(&session->plugin_manager, session,
+                                       &rt.parsed.response_content,
+                                       tool_calls, call_count))
+            assistant_content = rt.parsed.response_content;
 
         if (call_count > 0) {
             if (rt.parsed.response_content != NULL && strlen(rt.parsed.response_content) > 0) {

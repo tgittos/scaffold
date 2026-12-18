@@ -200,7 +200,7 @@ Use cases: prompt modification, request logging, analytics.
 
 ### post_llm_response
 
-Fires after the LLM responds, before display and tool execution.
+Fires after each LLM round completes, before tool execution. Streamed text is already on screen; `text` is the visible text only, never reasoning. A returned `text` replaces the stored text, and the displayed text when the round was not streamed; it is ignored when the round had no visible text.
 
 Request params: `{"text":"response text","tool_calls":[{"name":"...","arguments":"..."}]}`
 

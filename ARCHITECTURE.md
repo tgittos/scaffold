@@ -548,7 +548,7 @@ Three layers:
 
 1. **Plugin Protocol** (`lib/plugin/plugin_protocol.c/h`) - JSON-RPC 2.0 message serialization for initialize, hook events, tool execution, and shutdown
 2. **Plugin Manager** (`lib/plugin/plugin_manager.c/h`) - Directory scanning (rejects symlinks via `lstat`), process spawning via fork/pipe with O_CLOEXEC, handshake with name validation, tool registration (thread_safe=0 for serialized execution), crash detection via lazy `waitpid`, 10 MB response limit, and graceful shutdown (SIGTERM → wait → SIGKILL)
-3. **Hook Dispatcher** (`lib/plugin/hook_dispatcher.c/h`) - Generic callback-driven dispatch: each hook defines a context struct, `build_params()` callback, and `apply_result()` callback. A single `hook_dispatch_generic()` loop handles subscriber ordering, event send/receive, response parsing, and STOP/SKIP/CONTINUE chain semantics
+3. **Hook Dispatcher** (`lib/plugin/hook_dispatcher.c/h`) - Generic callback-driven dispatch: each hook defines a context struct, `build_params()` callback, and `apply_result()` callback. A single `hook_dispatch_generic()` loop handles subscriber ordering, event send/receive, response parsing, and STOP/SKIP/CONTINUE chain semantics. `hook_rewrite_post_llm_text()` wraps `post_llm_response` for the three round sites: it fires with the visible text ("" when there is none) and replaces the text only when the round had some
 
 ### Plugin Lifecycle
 
@@ -566,7 +566,7 @@ Three layers:
 | `post_user_input` | `session.c` | Transform/filter user input |
 | `context_enhance` | `streaming_handler.c`, `message_dispatcher.c` | Add dynamic context (git status, project info) |
 | `pre_llm_send` | `streaming_handler.c`, `message_dispatcher.c` | Modify system prompt before LLM request (both streaming and buffered paths) |
-| `post_llm_response` | `streaming_handler.c`, `message_processor.c` | Transform LLM response text (both streaming and buffered paths) |
+| `post_llm_response` | `streaming_handler.c`, `message_processor.c`, `iterative_loop.c` | Fires once per LLM round (first round in the streaming or buffered handler, later rounds in the tool loop) with visible text and the round's tool calls, never reasoning; may rewrite the text |
 | `pre_tool_execute` | `tool_batch_executor.c` | Intercept/block tool calls |
 | `post_tool_execute` | `tool_batch_executor.c` | Transform tool results |
 
