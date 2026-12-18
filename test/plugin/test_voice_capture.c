@@ -3,6 +3,7 @@
 #include "../mock_api_server.h"
 #include "../../plugins/voice-capture/voice.h"
 #include "../../plugins/voice-capture/transcribe.h"
+#include "../../plugins/voice-capture/capture.h"
 
 #include <curl/curl.h>
 #include <errno.h>
@@ -689,6 +690,15 @@ static void test_transcribe_caps_response_body(void) {
     TEST_ASSERT_EQUAL_STRING(curl_easy_strerror(CURLE_WRITE_ERROR), err);
 }
 
+/* --- macOS microphone authorization --- */
+
+static void test_mic_status_mapping(void) {
+    TEST_ASSERT_EQUAL_INT(CAPTURE_OK, capture_mic_status(0));      /* not determined */
+    TEST_ASSERT_EQUAL_INT(CAPTURE_DENIED, capture_mic_status(1));  /* restricted */
+    TEST_ASSERT_EQUAL_INT(CAPTURE_DENIED, capture_mic_status(2));  /* denied */
+    TEST_ASSERT_EQUAL_INT(CAPTURE_OK, capture_mic_status(3));      /* authorized */
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     UNITY_BEGIN();
@@ -730,5 +740,6 @@ int main(void) {
     RUN_TEST(test_transcribe_times_out);
     RUN_TEST(test_transcribe_refuses_other_protocols);
     RUN_TEST(test_transcribe_caps_response_body);
+    RUN_TEST(test_mic_status_mapping);
     return UNITY_END();
 }

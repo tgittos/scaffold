@@ -108,6 +108,7 @@ clean:
 	rm -rf $(OUTDIR)
 	@$(MAKE) -C plugins/session-transcript clean 2>/dev/null || true
 	@$(MAKE) -C plugins/herdr-state clean 2>/dev/null || true
+	@$(MAKE) -C plugins/voice-capture clean 2>/dev/null || true
 	rm -f $(OBJECTS) $(ALL_TEST_TARGETS)
 	rm -f src/*.o src/*/*.o src/*/*/*.o test/*.o test/*/*.o test/unity/*.o
 	rm -f src/*.o.d src/*/*.o.d src/*/*/*.o.d test/*.o.d test/*/*.o.d test/unity/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d
@@ -153,9 +154,14 @@ $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
 # PLUGINS
 # =============================================================================
 
-plugins: $(CJSON_LIB)
+VOICE_CAPTURE_OBJECTS := $(addprefix plugins/voice-capture/,capture.o capture_macos.o capture_linux.o voice.o transcribe.o)
+
+plugins: $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) $(VOICE_CAPTURE_OBJECTS)
 	@$(MAKE) -C plugins/session-transcript CJSON_DIR="$(abspath $(CJSON_DIR))"
 	@$(MAKE) -C plugins/herdr-state CJSON_DIR="$(abspath $(CJSON_DIR))"
+	@$(MAKE) -C plugins/voice-capture CJSON_DIR="$(abspath $(CJSON_DIR))" \
+	    OBJECTS="$(abspath $(VOICE_CAPTURE_OBJECTS))" CACERT_SOURCE="$(abspath $(CACERT_SOURCE))" \
+	    NET_LIBS="$(abspath $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB))"
 
 # =============================================================================
 # PHONY

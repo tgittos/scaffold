@@ -9,6 +9,9 @@
 #define VOICE_FRAME_SAMPLES 320
 #define VOICE_FRAME_MS 20
 #define VOICE_MAX_DURATION_MS 30000
+/* One clip may spend this long recording and transcribing: a clip that starts
+ * transcribing late gives curl what remains of it (at least 2 s). */
+#define VOICE_BUDGET_MS 55000
 /* Recording ends as silent when the first this-many ms are all exact zeros. */
 #define VOICE_ZERO_STOP_MS 2000
 

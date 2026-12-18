@@ -435,6 +435,44 @@ make plugins
 cp out/plugins/herdr-state ~/.local/scaffold/plugins/
 ```
 
+### Voice capture
+
+Hands-free voice conversation through the default input device. Source is in `plugins/voice-capture/`. `/listen` toggles listening, with the notices "Listening: speak, then pause. Say or type /listen to stop." and "Listening off."; the footer shows `🎤 listening` while it is on. The agent can turn it on or off with the `listen_mode` tool (`{"on": boolean}`), and every prompt tells it whether listening is on. While on, the plugin records continuously: each pause sends what you said as your message (`input/submit`), starting a turn when idle and steering a running one, and it keeps listening while the agent answers. Ctrl-C turns listening off. Start every interactive session listening with `listen=on` in `voice.conf`. With `/speak` use headphones, otherwise the microphone hears the speech.
+
+Each clip is recorded in a forked child until the speaker pauses: 16 kHz mono, at least 150 ms of speech, then 600 ms of silence, at most 30 s. A clip in which no speech passed the gate within `no_speech_ms` (30 s by default) sends nothing and recording continues. When the first 2 s are all exact zeros the plugin stops listening with the notice "The microphone is sending no audio. Allow your terminal app under System Settings → Privacy & Security → Microphone, then restart it." on macOS, "The microphone is sending no audio. Check that a microphone is connected and not muted." on Linux (the OS feeds the process nothing; real silence always carries some noise). The clip is POSTed as multipart (`model`, and `file` named `audio.wav`) to an OpenAI-compatible `/v1/audio/transcriptions` endpoint and the trimmed text is sent; a blank transcript sends nothing. A capture, HTTP or connection failure stops listening with the notice `transcription failed: <reason>`. Turning listening off or Ctrl-C abandons the clip in flight: the recorder is killed and nothing is uploaded. Recording and upload of one clip end within 55 s; the upload gets what remains (at least 2 s). Only `http` and `https` endpoints are used.
+
+Requirements: on macOS arm64 nothing extra (it records through AudioQueue; the terminal app asks for microphone access). On the first run, while the system permission dialog is still unanswered, the input delivers nothing or only zeros, and listening stops with "Allow microphone access in the macOS prompt, then try again." instead. With that access turned off, listening stops with "Microphone access is off for your terminal: System Settings › Privacy & Security › Microphone". On Linux, `parecord` (`pulseaudio-utils`) or `pw-record` (`pipewire-bin`); without either, `/listen` says which to install. Other platforms return "voice capture isn't supported on this platform".
+
+Setup: voice needs a server that implements OpenAI-style `POST /v1/audio/transcriptions`: it accepts a multipart upload of `model` plus a WAV `file` and returns JSON with `text`. Take the values from the provider's own docs or model listing, and edit `voice.conf`, which is read each time listening starts.
+
+- `endpoint`: the full transcription URL, path included (not just the host or `/v1`).
+- `model`: the ID of a speech-to-text model the server offers; a chat or embedding model ID won't do.
+- `api_key`: sent as `Authorization: Bearer <key>`. Set it when the provider's docs say requests need a key; leave it empty for a server that needs none.
+
+Check it: run `/listen`, say a sentence and see it submitted as your message. Failures come back as `transcription failed: <reason>`: a connection error (for example "Couldn't connect to server") means fix `endpoint` or start the server; `HTTP 401` or `HTTP 403` means `api_key`; `HTTP 400` or `HTTP 404` means `model` (or an `endpoint` missing its path). "Nothing heard. Check the input device in your system sound settings." means the room was quiet or the wrong input device is selected, not the config.
+
+Configuration via `~/.local/scaffold/voice.conf` (read from `$HOME` even when scaffold runs with `--home` or `SCAFFOLD_HOME`):
+
+```
+endpoint=http://127.0.0.1:17801/v1/audio/transcriptions
+model=CohereLabs--cohere-transcribe-2.0-nano-8bit
+api_key=
+max_duration_ms=30000
+speech_gate_ms=150
+silence_ms=600
+rms_threshold=0.01
+no_speech_ms=30000
+```
+
+An invalid value, or a `speech_gate_ms` that is not below `no_speech_ms`, is ignored in favour of the default (a conflicting gate resets only `speech_gate_ms`); the key, the rejected value and the value used are appended to `~/.local/scaffold/logs/voice-capture.log`. An unknown key (`unknown key <k>`) and a non-blank, non-comment line without `=` (`line N not understood`) are noted the same way. `voice.conf` is read each time listening starts; the notes are sent as one `notice` line (`voice.conf: <key>=<value> rejected, using <value>; …`) whenever they differ from the last ones reported, and the log gets them at the same moments. A clean config resets that, so the same mistake reintroduced is reported again. Notes never go in `output` or `submit`. With `api_key` set, requests carry `Authorization: Bearer <key>`. The clip is written to `$TMPDIR/scaffold-voice-<pid>.wav` (`/tmp` when unset) and deleted after each clip.
+
+Build and install (version is compiled in from git tags via `plugin-voice-capture-v*`):
+
+```bash
+make plugins
+cp out/plugins/voice-capture ~/.local/scaffold/plugins/
+```
+
 ### Plugin template
 
 Minimal boilerplate for a Cosmopolitan C plugin:
