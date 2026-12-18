@@ -358,6 +358,24 @@ HookAction hook_dispatch_post_llm_response(PluginManager *mgr,
     return hook_dispatch_generic(mgr, &spec, &ctx);
 }
 
+int hook_rewrite_post_llm_text(PluginManager *mgr,
+                               struct AgentSession *session,
+                               char **text,
+                               const ToolCall *tool_calls,
+                               int call_count) {
+    char *work = strdup(*text ? *text : "");
+    if (!work) return 0;
+    hook_dispatch_post_llm_response(mgr, session, &work, tool_calls, call_count);
+    int changed = *text && strcmp(work, *text) != 0;
+    if (changed) {
+        free(*text);
+        *text = work;
+    } else {
+        free(work);
+    }
+    return changed;
+}
+
 /* --- pre_tool_execute --- */
 
 typedef struct {

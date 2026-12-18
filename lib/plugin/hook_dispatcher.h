@@ -72,6 +72,20 @@ HookAction hook_dispatch_post_llm_response(PluginManager *mgr,
                                             int call_count);
 
 /**
+ * Fire post_llm_response for a round's visible text and apply a rewrite.
+ * A NULL *text (no visible text) fires the hook with "" and ignores any
+ * returned text.
+ *
+ * @param text In/out: heap string owned by the caller; replaced on rewrite
+ * @return 1 if *text was replaced, 0 otherwise
+ */
+int hook_rewrite_post_llm_text(PluginManager *mgr,
+                               struct AgentSession *session,
+                               char **text,
+                               const ToolCall *tool_calls,
+                               int call_count);
+
+/**
  * Dispatch pre_tool_execute hook to subscribed plugins.
  * Plugins may block tool execution by returning HOOK_STOP.
  *
