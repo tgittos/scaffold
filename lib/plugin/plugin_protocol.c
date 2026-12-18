@@ -1,5 +1,6 @@
 #include "plugin_protocol.h"
 #include "../ui/tui/app/ui.h"
+#include "../ui/tui/text/text_c.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -450,6 +451,35 @@ int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *
         return -1;
     }
     return 0;
+}
+
+#define NOTICE_MAX_BYTES 512
+
+void plugin_protocol_show_notice(const char *plugin_name, const char *json) {
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const char *notice = cJSON_GetStringValue(
+        cJSON_GetObjectItem(cJSON_GetObjectItem(root, "result"), "notice"));
+    char *first = notice ? strndup(notice, strcspn(notice, "\r\n")) : NULL;
+    cJSON_Delete(root);
+    if (!first) return;
+
+    /* Valid UTF-8 within NOTICE_MAX_BYTES, so a C1 control is exactly C2 80..9F. */
+    char line[NOTICE_MAX_BYTES + 1];
+    ui_text_truncate(line, sizeof(line), first, NOTICE_MAX_BYTES, "");
+    free(first);
+
+    size_t n = 0;
+    for (const unsigned char *c = (const unsigned char *)line; *c; c++) {
+        if (c[0] == 0xC2 && c[1] >= 0x80 && c[1] <= 0x9F) {
+            c++;
+        } else if (*c == '\t') {
+            line[n++] = ' ';
+        } else if (*c >= 0x20 && *c != 0x7f) {
+            line[n++] = (char)*c;
+        }
+    }
+    line[n] = '\0';
+    if (n > 0) ui_notice(UI_WARN, "%s: %s", plugin_name ? plugin_name : "?", line);
 }
 
 /* --------------------------------------------------------------------------

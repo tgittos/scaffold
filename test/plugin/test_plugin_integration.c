@@ -126,6 +126,36 @@ static const char *AUDIO_PLUGIN_SCRIPT =
     "  esac\n"
     "done\n";
 
+/* Answers post_user_input with a notice chosen by the message it receives. */
+static const char *NOTICE_PLUGIN_SCRIPT =
+    "#!/bin/bash\n"
+    "reply() { echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":'\"$1\"'}'; }\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      reply '{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"priority\":500,\"hooks\":[\"post_user_input\",\"turn_end\"],\"tools\":[]}' ;;\n"
+    "    *'\"method\":\"hook/turn_end\"'*)\n"
+    "      reply '{\"action\":\"continue\",\"notice\":\"turn over\"}' ;;\n"
+    "    *'\"message\":\"c1\"'*)\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"notice\":\"a\\\\u009b[31mb\\xffc\"}}\\n' \"$id\" ;;\n"
+    "    *'\"message\":\"long\"'*)\n"
+    "      reply '{\"notice\":\"x'\"$(printf '\\xc3\\xa9%.0s' {1..600})\"'\"}' ;;\n"
+    "    *'\"message\":\"stop\"'*)\n"
+    "      reply '{\"action\":\"stop\",\"notice\":\"halted here\"}' ;;\n"
+    "    *'\"message\":\"multi\"'*)\n"
+    "      reply '{\"action\":\"continue\",\"notice\":\"first \\u001b[31mred\\u0007\\t line\\nsecond line\"}' ;;\n"
+    "    *'\"message\":\"empty\"'*)\n"
+    "      reply '{\"action\":\"continue\",\"notice\":\"\"}' ;;\n"
+    "    *'\"message\":\"number\"'*)\n"
+    "      reply '{\"action\":\"continue\",\"notice\":42}' ;;\n"
+    "    *'\"method\":\"hook/post_user_input\"'*)\n"
+    "      reply '{\"action\":\"continue\",\"message\":\"rewritten\",\"notice\":\"disk is full\"}' ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      reply '{\"status\":\"ok\"}'; exit 0 ;;\n"
+    "  esac\n"
+    "done\n";
+
 static void setup_test_env_with(const char *script) {
     strcpy(tmpdir, "/tmp/scaffold_plugin_int_XXXXXX");
     TEST_ASSERT_NOT_NULL(mkdtemp(tmpdir));
@@ -595,6 +625,168 @@ static void test_shutdown_kills_plugin_children(void) {
     TEST_ASSERT_EQUAL(-1, kill(child, 0));
 }
 
+static char err_capture_path[64];
+static int err_capture_saved = -1;
+
+/* Sends stderr to a temp file until end_err_capture(). No sink is active, so
+ * ui_notice writes the text exactly as the caller formatted it. */
+static void begin_err_capture(void) {
+    strcpy(err_capture_path, "/tmp/scaffold_notice_err_XXXXXX");
+    int fd = mkstemp(err_capture_path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    fflush(stderr);
+    err_capture_saved = dup(STDERR_FILENO);
+    dup2(fd, STDERR_FILENO);
+    close(fd);
+}
+
+static char *end_err_capture(void) {
+    fflush(stderr);
+    dup2(err_capture_saved, STDERR_FILENO);
+    close(err_capture_saved);
+
+    char *buf = calloc(1, 4096);
+    FILE *f = fopen(err_capture_path, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t n = fread(buf, 1, 4095, f);
+    buf[n] = '\0';
+    fclose(f);
+    unlink(err_capture_path);
+    return buf;
+}
+
+/* Dispatches post_user_input with `message` and returns what reached stderr. */
+static char *dispatch_capturing_stderr(PluginManager *mgr, const char *message,
+                                       HookAction *action, char **out_msg) {
+    begin_err_capture();
+    char *msg = strdup(message);
+    *action = hook_dispatch_post_user_input(mgr, NULL, &msg);
+    char *err = end_err_capture();
+    if (out_msg) *out_msg = msg;
+    else free(msg);
+    return err;
+}
+
+static void start_notice_plugin(PluginManager *mgr) {
+    setup_test_env_with(NOTICE_PLUGIN_SCRIPT);
+    plugin_manager_init(mgr);
+    plugin_manager_discover(mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(mgr, NULL));
+}
+
+static void test_notice_shown_with_plugin_name(void) {
+    PluginManager mgr;
+    start_notice_plugin(&mgr);
+
+    HookAction action;
+    char *msg = NULL;
+    char *err = dispatch_capturing_stderr(&mgr, "hello", &action, &msg);
+    TEST_ASSERT_EQUAL(HOOK_CONTINUE, action);
+    TEST_ASSERT_EQUAL_STRING("rewritten", msg);
+    TEST_ASSERT_EQUAL_STRING("test-ipc: disk is full\n", err);
+    free(err);
+    free(msg);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void test_notice_on_stop_still_stops(void) {
+    PluginManager mgr;
+    start_notice_plugin(&mgr);
+
+    HookAction action;
+    char *err = dispatch_capturing_stderr(&mgr, "stop", &action, NULL);
+    TEST_ASSERT_EQUAL(HOOK_STOP, action);
+    TEST_ASSERT_EQUAL_STRING("test-ipc: halted here\n", err);
+    free(err);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void test_notice_first_line_without_control_chars(void) {
+    PluginManager mgr;
+    start_notice_plugin(&mgr);
+
+    HookAction action;
+    char *err = dispatch_capturing_stderr(&mgr, "multi", &action, NULL);
+    TEST_ASSERT_EQUAL(HOOK_CONTINUE, action);
+    TEST_ASSERT_EQUAL_STRING("test-ipc: first [31mred  line\n", err);
+    free(err);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void test_notice_drops_c1_and_replaces_invalid_utf8(void) {
+    PluginManager mgr;
+    start_notice_plugin(&mgr);
+
+    HookAction action;
+    char *err = dispatch_capturing_stderr(&mgr, "c1", &action, NULL);
+    TEST_ASSERT_EQUAL_STRING("test-ipc: a[31mb\xEF\xBF\xBD" "c\n", err);
+    free(err);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void test_notice_capped_on_utf8_boundary(void) {
+    PluginManager mgr;
+    start_notice_plugin(&mgr);
+
+    HookAction action;
+    char *err = dispatch_capturing_stderr(&mgr, "long", &action, NULL);
+    const char *prefix = "test-ipc: x";
+    TEST_ASSERT_EQUAL_INT(0, strncmp(err, prefix, strlen(prefix)));
+    /* "x" plus 255 two-byte characters is the most that fits 512 bytes. */
+    const char *body = err + strlen("test-ipc: ");
+    TEST_ASSERT_EQUAL_INT(511 + 1, (int)strlen(body));
+    TEST_ASSERT_EQUAL_CHAR('\n', body[511]);
+    for (int i = 1; i < 511; i += 2) {
+        TEST_ASSERT_EQUAL_HEX8(0xC3, (unsigned char)body[i]);
+        TEST_ASSERT_EQUAL_HEX8(0xA9, (unsigned char)body[i + 1]);
+    }
+    free(err);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void test_notice_on_turn_end(void) {
+    PluginManager mgr;
+    start_notice_plugin(&mgr);
+
+    begin_err_capture();
+    HookAction action = hook_dispatch_turn_end(&mgr, NULL, "completed");
+    char *err = end_err_capture();
+    TEST_ASSERT_EQUAL(HOOK_CONTINUE, action);
+    TEST_ASSERT_EQUAL_STRING("test-ipc: turn over\n", err);
+    free(err);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void test_empty_and_non_string_notices_ignored(void) {
+    PluginManager mgr;
+    start_notice_plugin(&mgr);
+
+    HookAction action;
+    char *err = dispatch_capturing_stderr(&mgr, "empty", &action, NULL);
+    TEST_ASSERT_EQUAL(HOOK_CONTINUE, action);
+    TEST_ASSERT_EQUAL_STRING("", err);
+    free(err);
+    err = dispatch_capturing_stderr(&mgr, "number", &action, NULL);
+    TEST_ASSERT_EQUAL(HOOK_CONTINUE, action);
+    TEST_ASSERT_EQUAL_STRING("", err);
+    free(err);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -612,6 +804,13 @@ int main(void) {
     RUN_TEST(test_ctrl_c_cancels_slow_plugin_tool);
     RUN_TEST(test_plugin_outside_terminal_process_group);
     RUN_TEST(test_shutdown_kills_plugin_children);
+    RUN_TEST(test_notice_shown_with_plugin_name);
+    RUN_TEST(test_notice_on_stop_still_stops);
+    RUN_TEST(test_notice_first_line_without_control_chars);
+    RUN_TEST(test_empty_and_non_string_notices_ignored);
+    RUN_TEST(test_notice_drops_c1_and_replaces_invalid_utf8);
+    RUN_TEST(test_notice_capped_on_utf8_boundary);
+    RUN_TEST(test_notice_on_turn_end);
 
     return UNITY_END();
 }

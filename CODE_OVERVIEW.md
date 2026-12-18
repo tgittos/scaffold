@@ -239,7 +239,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 
 #### `lib/plugin/` - Plugin System
 - **`plugin_manager.c/h`** - Plugin discovery (scan `~/.local/scaffold/plugins/`, rejects symlinks via `lstat`), process spawning via fork/pipe with O_CLOEXEC, name validation (rejects duplicates after handshake), crash detection via lazy `waitpid`, 10 MB response limit, schema-only tool registration as `plugin_<name>_<tool>` (execution dispatched by `tool_batch_executor.c`), IPC (`plugin_send_stamped_request(plugin, template, timeout_ms, interruptible, &response)` stamps the id, waits up to `timeout_ms` for the response line carrying that id, and with `interruptible` set aborts on Ctrl-C; hook, tool and `command/execute` requests set it, handshake and shutdown do not; each plugin runs in its own session), graceful shutdown, and `plugin_manager_set_context()` (session mode and id sent in `initialize`). `plugin_manager_shutdown_one()` for single-plugin shutdown (used during plugin updates)
-- **`plugin_protocol.c/h`** - JSON-RPC 2.0 message builders (initialize with mode and session id, hook events, tool execute, shutdown) and response parsers (manifest including `commands[]`, hook response, tool result); also owns `plugin_validate_name()`
+- **`plugin_protocol.c/h`** - JSON-RPC 2.0 message builders (initialize with mode and session id, hook events, tool execute, shutdown) and response parsers (manifest including `commands[]`, hook response, tool result); `plugin_protocol_show_notice()` prints a reply's one-line `notice`; also owns `plugin_validate_name()`
 - **`hook_dispatcher.c/h`** - Generic callback-driven hook dispatch: each hook provides a context struct, `build_params()`, and `apply_result()` callback; a single `hook_dispatch_generic()` loop handles subscriber ordering, event send/receive, and STOP/SKIP/CONTINUE chain semantics; `hook_rewrite_post_llm_text()` fires `post_llm_response` for a round and replaces the caller-owned visible text with the hook's (ignored when the round had no visible text); `turn_end` is dispatched by `async_executor.c` when a turn settles
 
 #### `plugins/` - First-Party Plugins (Cosmopolitan C)
@@ -328,7 +328,7 @@ The test directory mirrors the source structure:
 - **`test_message_queue.c`** - Message queue FIFO push/pop/ordering, `take_all`, observer and concurrent push/pop tests
 - **`test_iterative_loop_steering.c`** - Steering lines enter as one user message before the next request, after the tool batch's results, and stay queued when the final round has no tool calls
 - **`test_iterative_loop_status.c`** - `iterative_loop_format_status()` thresholds (NULL far from limits, last tenth of iterations, 80% context, unknown window) and `api_common_append_status()` attachment (user string content, Anthropic content array, separate user message after an OpenAI tool message or Codex `function_call_output`); mock-server test confirms ordinary rounds carry no notice
-- **`test_iterative_loop_hooks.c`** - `post_llm_response` fires on every tool-loop round with that round's tool calls, a hook rewrite is stored, and reasoning never reaches the hook (shell-script plugin, mock server)
+- **`test_iterative_loop_hooks.c`** - `post_llm_response` fires on every tool-loop round with that round's tool calls, a hook rewrite is stored, reasoning never reaches the hook, and a hook notice never reaches the next request or history (shell-script plugin, mock server)
 - **`test_interrupt.c`** - Cooperative Ctrl+C cancellation tests
 - **`test_agent_identity.c`** - Agent identity thread-safety tests
 - **`test_incomplete_task_bug.c`** - Incomplete task handling regression tests
@@ -441,7 +441,7 @@ The test directory mirrors the source structure:
 
 #### `test/ui/` - UI Component Tests
 - **`test_slash_commands.c`** - Slash command registry tests including SLASH_NOT_FOUND return, repl_should_forward_to_llm helper, `/clear`/`/new` session reset and `/compact` output, duplicate refusal and plugin command registration
-- **`test_plugin_command.c`** - Plugin slash commands against a shell-script plugin: output and error rendering, timeout, late responses discarded by id, Ctrl-C abort, and `submit` handling
+- **`test_plugin_command.c`** - Plugin slash commands against a shell-script plugin: output and error rendering, a notice beside output or error, timeout, late responses discarded by id, Ctrl-C abort, and `submit` handling
 - **`test_ui_capture.c`** - fd capture: a stray stderr line becomes one transcript line, a partial line flushes after quiet, stop restores the fds, an abort while capturing still reaches the real stderr, 1 MB of stderr while 1000 text deltas stream finishes in order within 5 s, and the terminal sink keeps `terminal_columns()` on the terminal, and a theme warning raised while the terminal sink opens reaches stderr
 - **`test_ui_sinks.c`** - The C API and plain sink: turn text and footer, notices and tool lines, tables, JSON mode, `ui_printf` buffering and threads; through the real `display_*` entry points, one blank line at thinking→answer, answer→tool→answer, a notice mid-stream and a cancel, and a buffered response renders its markdown
 - **`test/stubs/ui_stub.c`** - The UI's C API as plain stdio, for standalone tests that link library code without the UI

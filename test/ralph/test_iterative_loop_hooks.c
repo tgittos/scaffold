@@ -2,7 +2,8 @@
  * Test: post_llm_response fires on every round with visible text only.
  *
  * A shell-script plugin logs each post_llm_response request to hooks.log and
- * rewrites the text when <tmpdir>/rewrite exists.
+ * rewrites the text when <tmpdir>/rewrite exists and adds a notice when
+ * <tmpdir>/notice exists.
  */
 
 #include "unity.h"
@@ -57,10 +58,12 @@ static int g_session_live;
 static int g_buffered;
 static int g_calls;
 static char g_tmpdir[256];
+static char* g_last_request;
 
 static char* scripted_callback(const char* request_body, void* user_data) {
-    (void)request_body;
     (void)user_data;
+    free(g_last_request);
+    g_last_request = strdup(request_body ? request_body : "");
     int call = ++g_calls;
     if (g_buffered == 2) return strdup(call == 1 ? JSON_TOOL_CALL : JSON_THINK_ONLY);
     if (g_buffered) return strdup(JSON_THINK_ONLY);
@@ -87,6 +90,8 @@ static void write_plugin(void) {
         "      printf '%%s\\n' \"$line\" >> \"$D/hooks.log\"\n"
         "      if [ -e \"$D/rewrite\" ]; then\n"
         "        echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"action\":\"continue\",\"text\":\"Rewritten.\"}}'\n"
+        "      elif [ -e \"$D/notice\" ]; then\n"
+        "        echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"action\":\"continue\",\"notice\":\"NOTICE-TEXT\"}}'\n"
         "      else\n"
         "        echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"action\":\"continue\"}}'\n"
         "      fi ;;\n"
@@ -160,6 +165,8 @@ static int rm_cb(const char* path, const struct stat* sb, int type, struct FTW* 
 void setUp(void) {
     g_buffered = 0;
     g_calls = 0;
+    free(g_last_request);
+    g_last_request = NULL;
     hnswlib_clear_all();
 }
 
@@ -259,11 +266,32 @@ void test_hook_never_carries_reasoning(void) {
     free(log);
 }
 
+void test_hook_notice_never_reaches_model_or_history(void) {
+    start_session();
+    char path[300];
+    snprintf(path, sizeof(path), "%s/notice", g_tmpdir);
+    FILE* f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fclose(f);
+
+    TEST_ASSERT_EQUAL_INT(0, run_tool_workflow());
+
+    TEST_ASSERT_EQUAL_INT(2, g_calls);
+    TEST_ASSERT_NOT_NULL(g_last_request);
+    TEST_ASSERT_NULL_MESSAGE(strstr(g_last_request, "NOTICE-TEXT"), g_last_request);
+    ConversationHistory* conv = &g_session.session_data.conversation;
+    for (size_t i = 0; i < conv->count; i++)
+        if (conv->data[i].content)
+            TEST_ASSERT_NULL_MESSAGE(strstr(conv->data[i].content, "NOTICE-TEXT"),
+                                     "notice stored in conversation");
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_hook_fires_on_every_loop_round);
     RUN_TEST(test_hook_rewrite_is_stored);
     RUN_TEST(test_hook_rewrite_ignored_without_visible_text);
     RUN_TEST(test_hook_never_carries_reasoning);
+    RUN_TEST(test_hook_notice_never_reaches_model_or_history);
     return UNITY_END();
 }

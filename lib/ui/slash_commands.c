@@ -352,6 +352,7 @@ static int handle_plugin_command(PluginProcess *plugin, PluginCommand *cmd,
         return plugin_command_fail(cmd, plugin, "communication failed");
     }
 
+    plugin_protocol_show_notice(plugin->manifest.name, response);
     PluginCommandResult result;
     rc = plugin_protocol_parse_command_result(response, &result);
     free(response);

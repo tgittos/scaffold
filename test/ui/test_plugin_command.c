@@ -148,6 +148,30 @@ void test_plugin_command_dispatch_prints_output(void) {
     TEST_ASSERT_NOT_NULL(strstr(out, "deployed!"));
 }
 
+void test_plugin_command_notice_beside_output(void) {
+    start_plugin("[{\"name\":\"deploy\"}]",
+                 "reply '{\"output\":\"deployed!\",\"notice\":\"bad config\\nignored\"}'");
+    char out[1024], err[1024];
+    begin_capture();
+    int rc = slash_command_dispatch("/deploy", &g_session);
+    end_capture(out, sizeof(out), err, sizeof(err));
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_STRING("deployed!\n", out);
+    TEST_ASSERT_EQUAL_STRING("cmds: bad config\n", err);
+}
+
+void test_plugin_command_notice_beside_error(void) {
+    start_plugin("[{\"name\":\"deploy\"}]",
+                 "reply '{\"error\":\"boom\",\"notice\":\"bad config\"}'");
+    char out[1024], err[1024];
+    begin_capture();
+    int rc = slash_command_dispatch("/deploy", &g_session);
+    end_capture(out, sizeof(out), err, sizeof(err));
+    TEST_ASSERT_EQUAL_INT(-1, rc);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(err, "cmds: bad config\n"), err);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(err, "Error: /deploy: plugin 'cmds': boom"), err);
+}
+
 void test_plugin_command_error_path(void) {
     start_plugin("[{\"name\":\"deploy\"}]", "reply '{\"error\":\"boom\"}'");
     char out[1024], err[1024];
@@ -288,6 +312,8 @@ void test_submit_verbatim(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_plugin_command_dispatch_prints_output);
+    RUN_TEST(test_plugin_command_notice_beside_output);
+    RUN_TEST(test_plugin_command_notice_beside_error);
     RUN_TEST(test_plugin_command_error_path);
     RUN_TEST(test_plugin_command_timeout_cap);
     RUN_TEST(test_plugin_command_late_response_discarded);
