@@ -5,12 +5,15 @@
 #include "tools_python.h"
 #include "lib/agent/tool_batch_executor.h"
 #include "util/app_home.h"
+#include "util/interrupt.h"
 #include "ui/tui/app/ui.h"
 #include <cJSON.h>
 #include <Python.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -56,6 +59,95 @@ static void python_timeout_handler(int sig) {
     (void)sig;
     python_timed_out = 1;
     PyErr_SetInterrupt();  // Raises KeyboardInterrupt in Python
+}
+
+/* Python tool runs in progress. Changed only with the GIL held, and the
+ * watcher raises only with the GIL held, so a run cannot end between the
+ * watcher's check and its raise; the mutex lets the watcher look without
+ * taking the GIL. */
+static pthread_mutex_t g_runs_lock;
+static pthread_once_t g_runs_lock_once = PTHREAD_ONCE_INIT;
+static PythonToolRun *g_runs = NULL;
+static int g_watcher_started = 0;
+
+static void init_runs_lock(void) {
+    pthread_mutex_init(&g_runs_lock, NULL);
+}
+
+static void lock_runs(void) {
+    pthread_once(&g_runs_lock_once, init_runs_lock);
+    pthread_mutex_lock(&g_runs_lock);
+}
+
+/* Caller holds g_runs_lock and the GIL. Every press raises again, so code
+ * that swallowed one KeyboardInterrupt still stops on the next. */
+static void raise_in_runs(void) {
+    for (PythonToolRun *r = g_runs; r != NULL; r = r->next) {
+        PyThreadState_SetAsyncExc(r->thread_id, PyExc_KeyboardInterrupt);
+    }
+}
+
+static int has_run(void) {
+    lock_runs();
+    const int found = g_runs != NULL;
+    pthread_mutex_unlock(&g_runs_lock);
+    return found;
+}
+
+/* PyThreadState_SetAsyncExc needs the GIL, so it cannot be called from the
+ * SIGINT handler; this thread wakes on each raise of the interrupt instead. */
+static void *cancel_watcher(void *arg) {
+    (void)arg;
+    const int fd = interrupt_wake_fd();
+    char buf[64];
+    for (;;) {
+        const ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NULL;
+        if (!interrupt_requested() || !has_run()) continue;
+        PyGILState_STATE gil = PyGILState_Ensure();
+        lock_runs();
+        if (interrupt_requested()) raise_in_runs();
+        pthread_mutex_unlock(&g_runs_lock);
+        PyGILState_Release(gil);
+    }
+}
+
+void python_tool_run_begin(PythonToolRun *run) {
+    run->thread_id = PyThread_get_thread_ident();
+    lock_runs();
+    run->next = g_runs;
+    g_runs = run;
+    if (!g_watcher_started && interrupt_wake_fd() >= 0) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, cancel_watcher, NULL) == 0) {
+            pthread_detach(thread);
+            g_watcher_started = 1;
+        }
+    }
+    if (interrupt_requested()) {
+        PyThreadState_SetAsyncExc(run->thread_id, PyExc_KeyboardInterrupt);
+    }
+    pthread_mutex_unlock(&g_runs_lock);
+}
+
+void python_tool_run_end(PythonToolRun *run) {
+    lock_runs();
+    int outer = 0;
+    for (PythonToolRun **p = &g_runs; *p != NULL; ) {
+        if (*p == run) {
+            *p = run->next;
+            continue;
+        }
+        outer = outer || (*p)->thread_id == run->thread_id;
+        p = &(*p)->next;
+    }
+    if (outer && interrupt_requested()) {
+        PyThreadState_SetAsyncExc(run->thread_id, PyExc_KeyboardInterrupt);
+    } else {
+        PyThreadState_SetAsyncExc(run->thread_id, NULL);
+    }
+    pthread_mutex_unlock(&g_runs_lock);
 }
 
 int python_interpreter_init(void) {
@@ -221,7 +313,7 @@ int register_python_tool(ToolRegistry *registry) {
         "Code can call your other tools: tools.<name>(**args) runs a tool and returns its parsed JSON result (or a string); tools.call(name, **args) takes the exact name (MCP names with '-' are also reachable as tools.<name with _>); tools.list() returns [{name, description}]. "
         "A failed call raises ToolError (e.result holds the parsed result). Only what the script prints is returned to you, and results inside the script are not truncated, "
         "so prefer one script over many separate calls when you need to batch calls (loops, ThreadPoolExecutor for parallelism) or filter large results down to what matters. The python tool itself cannot be called from a script. "
-        "Long-running code can poll _ralph_sys.cancelled() to stop early when the user cancels the turn; this is best-effort, and code that does not poll runs until its timeout.",
+        "When the user cancels the turn, the script gets KeyboardInterrupt at its next bytecode, or once a blocking call such as time.sleep returns.",
         parameters, 2, execute_python_tool_call);
 
     for (int i = 0; i < 2; i++) {
@@ -505,7 +597,10 @@ static void run_python_code(const PythonExecutionParams *params, PythonExecution
         alarm(params->timeout_seconds);
     }
 
+    PythonToolRun run;
+    python_tool_run_begin(&run);
     PyObject *exec_result = PyRun_String(params->code, Py_file_input, globals_dict, globals_dict);
+    python_tool_run_end(&run);
 
     /* Block SIGALRM during cleanup to prevent race between alarm(0) and sigaction restore */
     {
@@ -534,6 +629,7 @@ static void run_python_code(const PythonExecutionParams *params, PythonExecution
         PyErr_Clear();
     } else if (exec_result == NULL) {
         result->success = 0;
+        result->interrupted = PyErr_ExceptionMatches(PyExc_KeyboardInterrupt) && interrupt_requested();
         result->exception = get_python_exception_string();
     } else {
         result->success = 1;
@@ -648,6 +744,20 @@ char* format_python_result_json(const PythonExecutionResult *exec_result) {
     return json_str;
 }
 
+/* The batch executor's interrupted result plus what the script printed, so
+ * the model knows what already ran. */
+static char *format_python_interrupted_json(const PythonExecutionResult *exec_result) {
+    cJSON *json_obj = cJSON_Parse(TOOL_BATCH_INTERRUPTED_RESULT);
+    if (json_obj == NULL) {
+        return NULL;
+    }
+    cJSON_AddStringToObject(json_obj, "stdout",
+                            exec_result->stdout_output ? exec_result->stdout_output : "");
+    char *json_str = cJSON_PrintUnformatted(json_obj);
+    cJSON_Delete(json_obj);
+    return json_str;
+}
+
 int execute_python_tool_call(const ToolCall *tool_call, ToolResult *result) {
     if (tool_call == NULL || result == NULL) {
         return -1;
@@ -693,7 +803,8 @@ int execute_python_tool_call(const ToolCall *tool_call, ToolResult *result) {
         return 0;
     }
 
-    result->result = format_python_result_json(&exec_result);
+    result->result = exec_result.interrupted ? format_python_interrupted_json(&exec_result)
+                                             : format_python_result_json(&exec_result);
     result->success = exec_result.success;
 
     cleanup_python_params(&params);

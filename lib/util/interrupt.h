@@ -53,6 +53,10 @@ void interrupt_acknowledge(void);
  */
 void interrupt_handler_trigger(void);
 
+/* Read end of a pipe that receives a byte each time the interrupt is raised,
+ * created on the first call; raises before then are not written. */
+int interrupt_wake_fd(void);
+
 /* While fn is set, SIGINT calls it instead of raising the interrupt; fn must
  * be async-signal-safe and may raise it with interrupt_handler_trigger().
  * NULL restores the default. */

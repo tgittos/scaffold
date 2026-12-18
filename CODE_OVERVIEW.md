@@ -12,7 +12,7 @@ Application-specific code that uses the library layer. This is a thin wrapper ar
 - **`main.c`** - Application entry point with CLI argument parsing, GOAP orchestration, Python tools, update management, OAuth login (`--login`/`--logout`, auto-sets Codex API URL on login), memory, sub-agents, and orchestrator-specific modes (--supervisor --goal, --worker --queue). `--phase plan|execute` is accepted and ignored (logged at debug level) for compatibility with older orchestrators/scripts; the supervisor no longer has a separate plan phase. Uses system prompt from `data/prompts/scaffold_system.txt`.
 
 #### `src/tools/` - Python Tool Integration
-- **`python_tool.c/h`** - Embedded Python interpreter execution; the interpreter includes `sqlite3`, linked against the vendored SQLite; the GIL is released after init and taken per call
+- **`python_tool.c/h`** - Embedded Python interpreter execution; the interpreter includes `sqlite3`, linked against the vendored SQLite; the GIL is released after init and taken per call; `python_tool_run_begin()`/`python_tool_run_end()` register threads running Python tool code so a watcher thread raises `KeyboardInterrupt` in them when the interrupt is raised
 - **`python_tool_files.c/h`** - Python file-based tool loading system (supports freeform tool invocation for tools with Match: directive; "Thread-safe: true" docstring directive marks tools that run concurrently within a batch; unmodified older shipped default tool files are refreshed from the embedded versions via `SHIPPED_DEFAULT_TOOLS` hashes)
 - **`python_extension.c/h`** - Tool extension interface for Python tools integration with lib/
 - **`http_python.c/h`** - Python extension for C HTTP client (`_ralph_http` module: get, post, download)
@@ -25,7 +25,7 @@ Application-specific code that uses the library layer. This is a thin wrapper ar
 - **`list_dir.py`** - List directory contents with filtering and ISO timestamps
 - **`search_files.py`** - Search files by content/pattern with optional context lines, matched_files, total_matches_found
 - **`apply_patch.py`** - Apply text patches using Codex-compatible block find-and-replace format; appends "run the relevant tests" hint to success details
-- **`shell.py`** - Shell command execution with timeout; streams output via `Popen` (one reader thread per pipe to avoid deadlock), reporting each line to `_ralph_sys.progress()` as it arrives, and decodes bytes that are not UTF-8 as U+FFFD; runs the command in its own session and polls `_ralph_sys.cancelled()` every 0.1s, SIGKILLing the whole process group on timeout or Ctrl-C (`timed_out` / `cancelled` result keys)
+- **`shell.py`** - Shell command execution with timeout; streams output via `Popen` (one reader thread per pipe to avoid deadlock), reporting each line to `_ralph_sys.progress()` as it arrives, and decodes bytes that are not UTF-8 as U+FFFD; runs the command in its own session and polls `_ralph_sys.cancelled()` every 0.1s, SIGKILLing the whole process group on timeout or Ctrl-C, including when the cancel arrives as `KeyboardInterrupt` (`timed_out` / `cancelled` result keys)
 - **`web_fetch.py`** - Fetch and process web content
 - **`pip.py`** - Package management: install pure-Python packages or list installed packages (action parameter: "install" or "list")
 - **`search_history.py`** - Search git history with structured output (operations: log, pickaxe, blame, diff)
@@ -216,7 +216,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`darray.h`** - Type-safe dynamic array macros (header-only)
 - **`ptrarray.h`** - Type-safe dynamic pointer array with ownership semantics (header-only)
 - **`uuid_utils.c/h`** - UUID v4 generation and validation
-- **`interrupt.c/h`** - Cooperative Ctrl+C cancellation with signal handling; `interrupt_set_winch_handler()` installs the terminal UI's SIGWINCH hook; `interrupt_set_press_handler()` lets the REPL take SIGINT itself
+- **`interrupt.c/h`** - Cooperative Ctrl+C cancellation with signal handling; `interrupt_set_winch_handler()` installs the terminal UI's SIGWINCH hook; `interrupt_set_press_handler()` lets the REPL take SIGINT itself; `interrupt_wake_fd()` is a pipe that receives a byte on each raise
 - **`common_utils.c/h`** - General utility functions (string ops, JSON extraction)
 - **`json_escape.c/h`** - JSON string escaping utilities
 - **`log.c/h`** - Leveled, module-tagged structured logging (LOG_ERROR/WARN/INFO/DEBUG with per-module filtering); lines go to the terminal through `ui_vprintf(UI_ERR, …)`
@@ -445,7 +445,7 @@ The test directory mirrors the source structure:
 - **`test_ui_capture.c`** - fd capture: a stray stderr line becomes one transcript line, a partial line flushes after quiet, stop restores the fds, an abort while capturing still reaches the real stderr, 1 MB of stderr while 1000 text deltas stream finishes in order within 5 s, and the terminal sink keeps `terminal_columns()` on the terminal, and a theme warning raised while the terminal sink opens reaches stderr
 - **`test_ui_sinks.c`** - The C API and plain sink: turn text and footer, notices and tool lines, tables, JSON mode, `ui_printf` buffering and threads; through the real `display_*` entry points, one blank line at thinking→answer, answer→tool→answer, a notice mid-stream and a cancel, and a buffered response renders its markdown
 - **`test/stubs/ui_stub.c`** - The UI's C API as plain stdio, for standalone tests that link library code without the UI
-- **`test_repl_tty.cpp`, `repl_tty_child.c`** - The interactive REPL in a child process on a pty (`openpty`) against the mock API server, read back through `VtScreen`: typing during a reply survives, the footer after `/recap`, tool then reply, one cancel notice for a cancelled follow-up round, idle Ctrl-C clears the input, a bare /mode opens a list on the active mode whose pick switches mode, and Esc or Ctrl-C closes it and returns the prompt, a resize mid-stream keeps rows within the new width on the alternate screen, the REPL holds the alternate screen and mouse reporting until `exit`, Ctrl+Z (CSI u) leaves and re-enters the screen, and PgUp shows the jump pill that Ctrl+End clears
+- **`test_repl_tty.cpp`, `repl_tty_child.c`** - The interactive REPL in a child process on a pty (`openpty`) against the mock API server, read back through `VtScreen`: typing during a reply survives, the footer after `/recap`, tool then reply, one cancel notice for a cancelled follow-up round, Ctrl-C ending a turn whose Python tool loops forever, idle Ctrl-C clears the input, a bare /mode opens a list on the active mode whose pick switches mode, and Esc or Ctrl-C closes it and returns the prompt, a resize mid-stream keeps rows within the new width on the alternate screen, the REPL holds the alternate screen and mouse reporting until `exit`, Ctrl+Z (CSI u) leaves and re-enters the screen, and PgUp shows the jump pill that Ctrl+End clears
 - **`test_mcp_commands.c`** - /mcp output
 - **`test_agent_commands.c`** - /agents command tests; the supervisor and subagent tables carry every field
 - **`test_goal_commands.c`** - /goals command tests

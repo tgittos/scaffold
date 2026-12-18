@@ -53,6 +53,15 @@ const char* kBackgroundCall =
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
     "data: [DONE]\n\n";
 
+const char* kSpinCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"spin_forever\",\"arguments\":\"{}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
 /* Replies with `reply` after `delay_ms`; with `tool_first`, the first request
  * gets `first_call` (a vector_db tool call by default) and only the later
  * rounds are delayed. `third_body` records the third request. */
@@ -245,6 +254,22 @@ static void test_cancel_mid_follow_up_round(void) {
     t.type("\x03");
     t.pump(1500);
     TEST_ASSERT_EQUAL_MESSAGE(1, t.count("Cancelled"), t.screen().c_str());
+}
+
+/* A Python tool that never polls for cancellation still ends the turn on
+ * Ctrl+C, and the next turn runs. The bounds are far above the expected
+ * time: a cut-short tool returns in milliseconds. */
+static void test_ctrl_c_stops_running_python_tool(void) {
+    Tty& t = open_tty(0, true, "Hello there", "REPL_TTY_PYTHON");
+    g_script->first_call = kSpinCall;
+    TEST_ASSERT_TRUE(t.wait_for(">", 15000));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("spin_forever", 15000), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled", 20000), t.screen().c_str());
+    t.type("hi\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 20000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
 }
 
 static void test_tool_then_reply(void) {
@@ -617,6 +642,7 @@ int main(void) {
     RUN_TEST(test_tool_then_reply);
     RUN_TEST(test_background_task_completion_after_turn);
     RUN_TEST(test_cancel_mid_follow_up_round);
+    RUN_TEST(test_ctrl_c_stops_running_python_tool);
     RUN_TEST(test_slash_command_output_above_prompt);
     RUN_TEST(test_slash_picker_lists_registered_command);
     RUN_TEST(test_mode_choice);

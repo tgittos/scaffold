@@ -30,7 +30,26 @@ typedef struct {
     int success;             // 1 if execution succeeded, 0 if error
     double execution_time;   // Execution time in seconds
     int timed_out;           // 1 if execution timed out, 0 otherwise
+    int interrupted;         // 1 if the user's cancel stopped the code
 } PythonExecutionResult;
+
+/* One thread running Python tool code, owned by the caller and registered
+ * between python_tool_run_begin() and python_tool_run_end(). */
+typedef struct PythonToolRun {
+    unsigned long thread_id;
+    struct PythonToolRun *next;
+} PythonToolRun;
+
+/* Caller holds the GIL. While run is registered, each raise of the interrupt
+ * (interrupt_handler_trigger()) makes this thread raise KeyboardInterrupt at
+ * its next bytecode; a thread inside a blocking C call raises it once the
+ * call returns. If the interrupt is already raised it raises at once. */
+void python_tool_run_begin(PythonToolRun *run);
+
+/* Caller holds the GIL. Unregisters run and drops a KeyboardInterrupt still
+ * pending for this thread, unless the thread is still inside an outer
+ * registered run and the interrupt is raised: then it goes to that run. */
+void python_tool_run_end(PythonToolRun *run);
 
 /**
  * Initialize the Python interpreter
