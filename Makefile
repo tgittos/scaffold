@@ -97,6 +97,9 @@ $(TESTDIR)/%.o: $(TESTDIR)/%.cpp | $(COMPILE_DEPS)
 plugins/voice-capture/%.o: plugins/voice-capture/%.c | $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
 	$(CC) $(CFLAGS) -I$(CJSON_DIR) -I$(CURL_DIR)/include -c $< -o $@
 
+plugins/speak/%.o: plugins/speak/%.c | $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
+	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
+
 $(TESTDIR)/unity/%.o: $(TESTDIR)/unity/%.c
 	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
 
@@ -112,7 +115,7 @@ clean:
 	rm -f $(OBJECTS) $(ALL_TEST_TARGETS)
 	rm -f src/*.o src/*/*.o src/*/*/*.o test/*.o test/*/*.o test/unity/*.o
 	rm -f src/*.o.d src/*/*.o.d src/*/*/*.o.d test/*.o.d test/*/*.o.d test/unity/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d
-	rm -f plugins/*/*.o plugins/*/*.o.d
+	rm -f plugins/*/*.o plugins/*/*.o.d plugins/*/.aarch64/*.o plugins/*/.aarch64/*.o.d
 	rm -f *.aarch64.elf *.com.dbg *.dbg
 	rm -f src/*.aarch64.elf src/*/*.aarch64.elf src/*.com.dbg src/*/*.com.dbg src/*.dbg src/*/*.dbg
 	rm -f test/*.aarch64.elf test/*/*.aarch64.elf test/*.com.dbg test/*/*.com.dbg test/*.dbg test/*/*.dbg
@@ -148,7 +151,7 @@ $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
     test/*.o.d test/*/*.o.d test/*/*/*.o.d test/unity/*.o.d \
     src/*/.aarch64/*.o.d lib/*/.aarch64/*.o.d lib/*/*/.aarch64/*.o.d lib/*/*/*/.aarch64/*.o.d \
     test/*/.aarch64/*.o.d test/*/*/.aarch64/*.o.d test/unity/.aarch64/*.o.d \
-    plugins/*/*.o.d)
+    plugins/*/*.o.d plugins/*/.aarch64/*.o.d)
 
 # =============================================================================
 # PLUGINS

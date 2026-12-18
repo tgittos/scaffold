@@ -462,6 +462,10 @@ $(eval $(call def_test,voice_capture_plugin,plugin/test_voice_capture_plugin,$(T
 $(TEST_voice_capture_plugin_TARGET): $(TEST_voice_capture_plugin_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) | plugins
 	$(CC) -o $@ $(TEST_voice_capture_plugin_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) -lm -lpthread
 
+$(eval $(call def_test,speak,plugin/test_speak,plugins/speak/speak.c))
+$(TEST_speak_TARGET): $(TEST_speak_OBJECTS) $(CJSON_LIB)
+	$(CC) -o $@ $(TEST_speak_OBJECTS) $(CJSON_LIB)
+
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
