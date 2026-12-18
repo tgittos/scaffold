@@ -89,6 +89,26 @@ static void write_notifier_plugin(const char* home) {
     chmod(path, 0755);
 }
 
+/* The real voice-capture binary at $REPL_TTY_VOICE_BIN behind a wrapper that
+ * logs everything core writes to its stdin (plugin-stdin.log) and the plugin
+ * writes to its stdout (plugin-stdout.log), and pins PATH (fake recorders),
+ * HOME (voice.conf) and TMPDIR under $REPL_TTY_VOICE_DIR. */
+static void write_voice_plugin(const char* home, const char* dir, const char* bin) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/plugins/voice-capture", home);
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "#!/bin/bash\n"
+            "export PATH='%s/bin:/usr/bin:/bin' HOME='%s/home' TMPDIR='%s/tmp' SCAFFOLD_HOME='%s/scaffold-home'\n"
+            "tee '%s/plugin-stdin.log' | '%s' | tee '%s/plugin-stdout.log'\n",
+            dir, dir, dir, dir, dir, bin, dir);
+    fclose(f);
+    chmod(path, 0755);
+}
+
 /* Session configured against the mock server: never a real endpoint, never a
  * real key. */
 static void setup_session(AgentSession* session) {
@@ -96,6 +116,12 @@ static void setup_session(AgentSession* session) {
     app_home_init(mkdtemp(home));
     if (getenv("REPL_TTY_PLUGIN_CMD")) write_command_plugin(home);
     if (getenv("REPL_TTY_NOTIFIER")) write_notifier_plugin(home);
+    if (getenv("REPL_TTY_VOICE_DIR") && getenv("REPL_TTY_VOICE_BIN")) {
+        write_voice_plugin(home, getenv("REPL_TTY_VOICE_DIR"), getenv("REPL_TTY_VOICE_BIN"));
+    }
+    if (getenv("REPL_TTY_VOICE_DIR") && getenv("REPL_TTY_VOICE_BIN")) {
+        write_voice_plugin(home, getenv("REPL_TTY_VOICE_DIR"), getenv("REPL_TTY_VOICE_BIN"));
+    }
     session->services = services_create_default();
     session_init(session);
     session_load_config(session);

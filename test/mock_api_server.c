@@ -16,6 +16,11 @@
 
 // Internal server state
 static MockAPIServer* g_server = NULL;
+static char g_last_headers[8192];
+
+const char* mock_api_server_last_headers(void) {
+    return g_last_headers;
+}
 
 /* Write all bytes: a single write() may be short for large payloads. */
 static int write_all(int fd, const char* buf, size_t len) {
@@ -161,6 +166,10 @@ static void* server_thread_func(void* arg) {
             continue;
         }
         
+        const char* headers_end = strstr(request, "\r\n\r\n");
+        snprintf(g_last_headers, sizeof(g_last_headers), "%.*s",
+                 headers_end ? (int)(headers_end - request) : 0, request);
+
         // Parse method and endpoint from first line
         char method[16] = {0};
         char endpoint[256] = {0};

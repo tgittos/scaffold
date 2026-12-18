@@ -110,6 +110,7 @@ void VtScreen::put(std::string_view cluster, int width) {
     auto& r = grid()[static_cast<size_t>(cursor_.y)];
     const size_t x = static_cast<size_t>(cursor_.x);
     if (r[x].cont && x > 0) r[x - 1] = Cell{};
+    if (!r[x].cont && x + 1 < r.size() && r[x + 1].cont) r[x + 1] = Cell{};
     r[x] = Cell{std::string(cluster), style_, false};
     if (width == 2 && x + 1 < r.size()) r[x + 1] = Cell{"", style_, true};
     if (cursor_.x + width >= cols_) {
