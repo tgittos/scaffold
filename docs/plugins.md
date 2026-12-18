@@ -200,9 +200,23 @@ or an error:
 - Any response may add `"notice":"text"`, shown under the same rules as a hook notice (`<plugin name>: <notice>`, first line, control characters removed, never sent to the model). It is independent of `output`, `submit` and `error`; a command uses it, for example, to report a rejected config.
 - Plugins never write to the terminal; all output flows through scaffold.
 - A command waits at most its `timeout_ms`; every other request keeps 5000. Responses must echo the request's `id`: scaffold discards a response whose `id` does not match, so an answer sent after the timeout is dropped.
-- Turn commands run as an unsaved turn with one output at the end. Ctrl-C abandons the in-flight request and the turn ends as cancelled, like any other turn; the plugin is not signalled and its eventual answer is discarded. Ctrl-C while lines are queued behind the command only returns them to the prompt: the command keeps running.
+- Turn commands run as an unsaved turn with one output at the end. Ctrl-C abandons the in-flight request and the turn ends as cancelled, like any other turn; scaffold sends the plugin `notifications/cancelled` (see [Cancellation](#cancellation)) and discards its eventual answer. Ctrl-C while lines are queued behind the command only returns them to the prompt: the command keeps running.
 - A plugin command typed while a turn is running is queued and runs when that turn ends.
 - Scaffold sends a plugin nothing new until it has abandoned the current request, so a line readable on stdin while a request is in progress means that request was abandoned. A plugin doing long work should poll stdin and stop early.
+
+### Cancellation
+
+When scaffold abandons a request without an answer while the plugin's stdout is still open, it writes one notification to the plugin's stdin:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5,"reason":"cancelled"}}
+```
+
+- `requestId` is the `id` of the abandoned request; `reason` is `cancelled` (Ctrl-C), `timeout` (no answer within the request's timeout) or `error` (scaffold could not read an answer, for example one over the 10 MB response limit). This is MCP's cancellation notification.
+- The plugin should stop the work for `requestId`. An answer it still sends is discarded.
+- An answered request never gets one.
+- It carries no `id`, so the plugin must not reply to it; a plugin that does not know the method ignores it.
+- Scaffold never blocks on the write: when the plugin's stdin pipe is full, the notification is dropped.
 
 ### Shutdown
 
@@ -288,7 +302,7 @@ Use cases: result transformation, logging, side effects.
 
 Fires once when a REPL turn has fully settled, however it ended: normal completion, Ctrl+C, or an error (including a full context window). Compaction retries and steering lines folded into the running turn belong to the same turn; a queued follow-up that starts afterwards is a new turn with its own `turn_end`. The hook runs before the next turn can start.
 
-Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`. A turn cancelled with Ctrl+C still delivers `turn_end` with `interrupted`; a further Ctrl+C while scaffold waits for the response abandons it.
+Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`. A turn cancelled with Ctrl+C still delivers `turn_end` with `interrupted`; a further Ctrl+C while scaffold waits for the response abandons it and sends `notifications/cancelled`.
 
 Response fields: `{"action":"continue"}`. The response is ignored; stop/skip have no effect.
 
@@ -326,7 +340,7 @@ There is no process-count limit, so a plugin can spawn child processes. They sha
 
 - Maximum 16 plugins
 - 5-second timeout per hook response (plugin is skipped on timeout)
-- Ctrl+C abandons the hook or tool request in flight: the plugin has already received it, and its answer is discarded. A plugin tool cut short returns `{"error": "interrupted", "message": "Cancelled by user"}`, and a tool whose `pre_tool_execute` hook was cut short does not run
+- Ctrl+C abandons the hook or tool request in flight: the plugin has already received it, gets `notifications/cancelled`, and its answer is discarded. A plugin tool cut short returns `{"error": "interrupted", "message": "Cancelled by user"}`, and a tool whose `pre_tool_execute` hook was cut short does not run
 - Each plugin runs in its own session, so the terminal's Ctrl+C and Ctrl+Z reach scaffold, not the plugin
 - Plugins that fail the handshake are killed and skipped
 
@@ -421,9 +435,10 @@ int main(void) {
         cJSON *m = cJSON_GetObjectItem(req, "method");
         if (m && cJSON_IsString(m)) method = m->valuestring;
 
-        int id = 0;
         cJSON *id_j = cJSON_GetObjectItem(req, "id");
-        if (id_j && cJSON_IsNumber(id_j)) id = id_j->valueint;
+        if (!id_j) { cJSON_Delete(req); continue; } /* notifications get no reply */
+        int id = 0;
+        if (cJSON_IsNumber(id_j)) id = id_j->valueint;
 
         if (strcmp(method, "initialize") == 0) {
             cJSON *root = make_response(id);

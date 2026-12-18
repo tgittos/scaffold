@@ -332,6 +332,10 @@ int main(void) {
 
         const cJSON *method_j = cJSON_GetObjectItem(request, "method");
         const cJSON *id_j = cJSON_GetObjectItem(request, "id");
+        if (!id_j) { /* a notification: JSON-RPC forbids a reply */
+            cJSON_Delete(request);
+            continue;
+        }
         const char *method = cJSON_IsString(method_j) ? method_j->valuestring : "";
         int id = cJSON_IsNumber(id_j) ? id_j->valueint : 0;
 

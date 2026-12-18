@@ -243,35 +243,30 @@ static char *take_matching_line(PluginProcess *plugin, char *buf, size_t *used, 
     }
 }
 
-static int plugin_manager_send_request(PluginProcess *plugin, const char *json, int expected_id,
-                                       int timeout_ms, int interruptible, char **response) {
-    if (!plugin || !json || !response) return -1;
-    if (plugin->stdin_fd < 0 || plugin->stdout_fd < 0) return -1;
+/* Never blocks: a line shorter than PIPE_BUF is written whole or not at all,
+ * so a full pipe drops the notification without splitting a line. */
+static void notify_cancelled(PluginProcess *plugin, int request_id, const char *reason) {
+    char line[160];
+    int n = snprintf(line, sizeof(line),
+                     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                     "\"params\":{\"requestId\":%d,\"reason\":\"%s\"}}\n",
+                     request_id, reason);
+    if (n <= 0 || (size_t)n >= sizeof(line)) return;
 
-    *response = NULL;
-
-    /* Write full message + newline, handling partial writes */
-    size_t json_len = strlen(json);
-    size_t total = 0;
-    while (total < json_len) {
-        ssize_t w = write(plugin->stdin_fd, json + total, json_len - total);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            LOG_ERROR("Plugin %s: write failed: %s", plugin->path, strerror(errno));
-            return -1;
-        }
-        total += w;
-    }
-
-    ssize_t nw;
+    int flags = fcntl(plugin->stdin_fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(plugin->stdin_fd, F_SETFL, flags | O_NONBLOCK) < 0) return;
+    ssize_t w;
     do {
-        nw = write(plugin->stdin_fd, "\n", 1);
-    } while (nw < 0 && errno == EINTR);
-    if (nw != 1) {
-        LOG_ERROR("Plugin %s: newline write failed", plugin->path);
-        return -1;
-    }
+        w = write(plugin->stdin_fd, line, (size_t)n);
+    } while (w < 0 && errno == EINTR);
+    fcntl(plugin->stdin_fd, F_SETFL, flags);
+    if (w != n) LOG_WARN("Plugin %s: could not send cancellation for request %d", plugin->path, request_id);
+}
 
+/* Waits for the line answering expected_id. On failure *reason says why the
+ * request was abandoned, or is NULL when the plugin closed its stdout. */
+static int await_response(PluginProcess *plugin, int expected_id, int timeout_ms,
+                          int interruptible, char **response, const char **reason) {
     /* Read response with wall-clock timeout */
     fd_set read_fds;
     struct timeval tv;
@@ -300,6 +295,7 @@ static int plugin_manager_send_request(PluginProcess *plugin, const char *json, 
 
         if (interruptible && interrupt_pending()) {
             LOG_DEBUG("Plugin %s: request aborted by interrupt", plugin->path);
+            *reason = "cancelled";
             free(buffer);
             return -1;
         }
@@ -366,13 +362,50 @@ static int plugin_manager_send_request(PluginProcess *plugin, const char *json, 
         }
 
         LOG_ERROR("Plugin %s: unexpected EOF", plugin->path);
+        *reason = NULL;
         free(buffer);
         return -1;
     }
 
     LOG_WARN("Plugin %s: timeout waiting for response", plugin->path);
+    *reason = "timeout";
     free(buffer);
     return -1;
+}
+
+static int plugin_manager_send_request(PluginProcess *plugin, const char *json, int expected_id,
+                                       int timeout_ms, int interruptible, char **response) {
+    if (!plugin || !json || !response) return -1;
+    if (plugin->stdin_fd < 0 || plugin->stdout_fd < 0) return -1;
+
+    *response = NULL;
+
+    /* Write full message + newline, handling partial writes */
+    size_t json_len = strlen(json);
+    size_t total = 0;
+    while (total < json_len) {
+        ssize_t w = write(plugin->stdin_fd, json + total, json_len - total);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            LOG_ERROR("Plugin %s: write failed: %s", plugin->path, strerror(errno));
+            return -1;
+        }
+        total += w;
+    }
+
+    ssize_t nw;
+    do {
+        nw = write(plugin->stdin_fd, "\n", 1);
+    } while (nw < 0 && errno == EINTR);
+    if (nw != 1) {
+        LOG_ERROR("Plugin %s: newline write failed", plugin->path);
+        return -1;
+    }
+
+    const char *reason = "error";
+    int rc = await_response(plugin, expected_id, timeout_ms, interruptible, response, &reason);
+    if (rc != 0 && reason) notify_cancelled(plugin, expected_id, reason);
+    return rc;
 }
 
 int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template, int timeout_ms,
