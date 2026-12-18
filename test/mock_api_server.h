@@ -35,6 +35,8 @@ typedef struct {
 int mock_api_server_start(MockAPIServer* server);
 int mock_api_server_stop(MockAPIServer* server);
 int mock_api_server_wait_ready(MockAPIServer* server, int timeout_ms);
+// Request line and headers of the last request any server received ("" before one)
+const char* mock_api_server_last_headers(void);
 
 // Helper functions for creating mock responses
 MockAPIResponse mock_openai_tool_response(const char* tool_call_id, const char* content);
