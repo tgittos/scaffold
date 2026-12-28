@@ -132,6 +132,13 @@ void supervisor_publish_action_events(Services *services, const char *goal_id,
 char *build_supervisor_message(AgentSession *session, const char *goal_id);
 
 /**
+ * True when the goal is COMPLETED, or when it has no checked assertions and
+ * every assertion is true in its world state. A goal with checked
+ * assertions is completed only by goap check_complete.
+ */
+bool supervisor_goal_is_complete(AgentSession *session, const char *goal_id);
+
+/**
  * Run the supervisor event loop for a goal.
  *
  * The supervisor drives a goal to completion as a single agent that gets

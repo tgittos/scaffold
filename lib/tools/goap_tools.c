@@ -12,6 +12,8 @@
 #include "workflow/workflow.h"
 #include "orchestrator/role_prompts.h"
 #include "orchestrator/goap_state.h"
+#include "orchestrator/check_runner.h"
+#include <defaults.h>
 #include <cJSON.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,7 +53,7 @@ static const ParamDef GOAP_DISPATCH_PARAMS[] = {
     {"goal_id", "string", "ID of the goal", NULL, 0},
     {"name", "string", "Short name for the goal (create_goal)", NULL, 0},
     {"description", "string", "Full goal description (create_goal)", NULL, 0},
-    {"goal_state", "object", "Goal state assertions (create_goal)", NULL, 0},
+    {"goal_state", "object", "Acceptance criteria (create_goal): an object of named assertions. A value of true is set by update_world_state, e.g. {\"schema_created\": true}. A value of {\"check\": \"<shell command>\"} is decided by running the command in the project directory, exit 0 meaning it holds, e.g. {\"tests_pass\": {\"check\": \"make test\"}}; it cannot be set with update_world_state, and a goal with checks completes only when check_complete runs every check and they all pass. Prefer checks for anything a command can verify.", NULL, 0},
     {"queue_name", "string", "Work queue name (create_goal)", NULL, 0},
     {"persistent", "boolean", "If true, goal stays ACTIVE across wake cycles (create_goal)", NULL, 0},
     {"actions", "array", "Array of action objects (create_actions)", NULL, 0},
@@ -185,6 +187,9 @@ int execute_goap_get_goal(const ToolCall *tc, ToolResult *result) {
         else cJSON_AddStringToObject(json, "world_state_raw", goal->world_state);
     }
 
+    cJSON *checks = check_runner_latest_results(gs, goal, false);
+    if (checks) cJSON_AddItemToObject(json, "checks", checks);
+
     cJSON_AddNumberToObject(json, "supervisor_pid", (double)goal->supervisor_pid);
 
     result->result = cJSON_PrintUnformatted(json);
@@ -292,10 +297,18 @@ int execute_goap_create_goal(const ToolCall *tc, ToolResult *result) {
     char *goal_state_str = NULL;
     cJSON *gs_item = cJSON_GetObjectItem(args, "goal_state");
     if (gs_item) {
-        if (cJSON_IsObject(gs_item))
-            goal_state_str = cJSON_PrintUnformatted(gs_item);
-        else if (cJSON_IsString(gs_item))
-            goal_state_str = safe_strdup(cJSON_GetStringValue(gs_item));
+        cJSON *parsed = cJSON_IsString(gs_item)
+            ? cJSON_Parse(cJSON_GetStringValue(gs_item)) : NULL;
+        const char *err = goap_validate_goal_state(parsed ? parsed : gs_item);
+        if (err == NULL) {
+            goal_state_str = cJSON_PrintUnformatted(parsed ? parsed : gs_item);
+        }
+        cJSON_Delete(parsed);
+        if (err != NULL) {
+            tool_result_set_error(result, err);
+            cJSON_Delete(args);
+            return 0;
+        }
     }
 
     /* Auto-generate queue name if not provided */
@@ -827,6 +840,19 @@ int execute_goap_dispatch_action(const ToolCall *tc, ToolResult *result) {
  * goap_update_world_state
  * ======================================================================== */
 
+/* The first key of assertions that goal_state makes checked, or NULL.
+ * The returned string is owned by assertions. */
+static const char *first_checked_key(const char *goal_state_json, const cJSON *assertions) {
+    cJSON *goal_state = goal_state_json ? cJSON_Parse(goal_state_json) : NULL;
+    const char *found = NULL;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, assertions) {
+        if (goap_key_check(goal_state, item->string) != NULL) { found = item->string; break; }
+    }
+    cJSON_Delete(goal_state);
+    return found;
+}
+
 int execute_goap_update_world_state(const ToolCall *tc, ToolResult *result) {
     if (!tc || !result) return -1;
     result->tool_call_id = safe_strdup(tc->id);
@@ -873,6 +899,20 @@ int execute_goap_update_world_state(const ToolCall *tc, ToolResult *result) {
         return 0;
     }
 
+    const char *checked_key = first_checked_key(goal->goal_state, assertions);
+    if (checked_key != NULL) {
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+                 "'%.200s' is a checked assertion: only its check command decides it. "
+                 "Call check_complete to run the checks. Nothing was written.", checked_key);
+        goal_store_unlock(gs);
+        tool_result_set_error(result, msg);
+        goal_free(goal);
+        cJSON_Delete(args);
+        free(goal_id);
+        return 0;
+    }
+
     cJSON *world_state = goal->world_state
         ? cJSON_Parse(goal->world_state) : cJSON_CreateObject();
     if (!world_state) world_state = cJSON_CreateObject();
@@ -880,7 +920,7 @@ int execute_goap_update_world_state(const ToolCall *tc, ToolResult *result) {
     cJSON *item;
     cJSON_ArrayForEach(item, assertions) {
         if (cJSON_IsBool(item)) {
-            cJSON_DeleteItemFromObject(world_state, item->string);
+            cJSON_DeleteItemFromObjectCaseSensitive(world_state, item->string);
             cJSON_AddBoolToObject(world_state, item->string, cJSON_IsTrue(item));
         }
     }
@@ -924,6 +964,129 @@ int execute_goap_update_world_state(const ToolCall *tc, ToolResult *result) {
  * goap_check_complete
  * ======================================================================== */
 
+/* Keys of goal_state that are unchecked and not true in world_state. */
+static cJSON *missing_unchecked_keys(const cJSON *goal_state, const char *world_state_json) {
+    cJSON *missing = cJSON_CreateArray();
+    cJSON *world_state = world_state_json ? cJSON_Parse(world_state_json) : NULL;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, goal_state) {
+        if (goap_key_check(goal_state, item->string) != NULL) continue;
+        if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(world_state, item->string))) {
+            cJSON_AddItemToArray(missing, cJSON_CreateString(item->string));
+        }
+    }
+    cJSON_Delete(world_state);
+    return missing;
+}
+
+/* The last max_bytes of s, moved forward past any split UTF-8 sequence. */
+static const char *utf8_tail(const char *s, size_t max_bytes) {
+    size_t len = strlen(s);
+    if (len <= max_bytes) return s;
+    const char *start = s + (len - max_bytes);
+    while (*start != '\0' && ((unsigned char)*start & 0xC0) == 0x80) start++;
+    return start;
+}
+
+/* Serialise the response, shortening the failing checks' output tails evenly
+ * until it fits under the tool result cap, so the cap never cuts the JSON. */
+static char *print_within_cap(cJSON *response, cJSON *checks, char **full_tails, int count) {
+    int cap = config_get_int("tool_result_max_bytes", DEFAULT_TOOL_RESULT_MAX_BYTES);
+    size_t longest = 0;
+    for (int i = 0; i < count; i++) {
+        if (full_tails[i] && strlen(full_tails[i]) > longest) longest = strlen(full_tails[i]);
+    }
+
+    for (size_t per = longest;; per /= 2) {
+        for (int i = 0; i < count; i++) {
+            if (full_tails[i] == NULL) continue;
+            cJSON *entry = cJSON_GetArrayItem(checks, i);
+            cJSON_DeleteItemFromObjectCaseSensitive(entry, "output_tail");
+            cJSON_AddStringToObject(entry, "output_tail", utf8_tail(full_tails[i], per));
+        }
+        char *out = cJSON_PrintUnformatted(response);
+        if (out == NULL || cap <= 0 || strlen(out) < (size_t)cap) return out;
+        free(out);
+        if (per == 0) break;
+    }
+
+    /* Too many keys to fit even without tails: keep only the summary. */
+    cJSON *summary = cJSON_CreateObject();
+    const char *fields[] = { "success", "complete", "status", "satisfied", "total" };
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        cJSON_AddItemToObject(summary, fields[i],
+            cJSON_Duplicate(cJSON_GetObjectItem(response, fields[i]), 1));
+    }
+    cJSON_AddBoolToObject(summary, "truncated", 1);
+    char *out = cJSON_PrintUnformatted(summary);
+    cJSON_Delete(summary);
+    return out;
+}
+
+static void check_complete_with_checks(goal_store_t *gs, const Goal *goal, ToolResult *result) {
+    bool all_passed = false;
+    cJSON *runs = check_runner_run_goal(gs, goal->id, goal->goal_state, &all_passed);
+    if (runs == NULL) {
+        tool_result_set_error(result, "Failed to run checks");
+        return;
+    }
+
+    /* Read world state after the runs, which can take minutes. */
+    Goal *fresh = goal_store_get(gs, goal->id);
+    cJSON *goal_state = cJSON_Parse(goal->goal_state);
+    cJSON *missing = missing_unchecked_keys(goal_state, fresh ? fresh->world_state : NULL);
+    int unchecked_total = 0;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, goal_state) {
+        if (goap_key_check(goal_state, item->string) == NULL) unchecked_total++;
+    }
+
+    GoalStatus status = fresh ? fresh->status : goal->status;
+    bool complete = all_passed && cJSON_GetArraySize(missing) == 0;
+    if (complete && status != GOAL_STATUS_COMPLETED && status != GOAL_STATUS_FAILED) {
+        if (goal_store_update_status(gs, goal->id, GOAL_STATUS_COMPLETED) == 0) {
+            status = GOAL_STATUS_COMPLETED;
+        } else {
+            complete = false;
+        }
+    }
+    if (status == GOAL_STATUS_FAILED) complete = false;
+
+    int count = cJSON_GetArraySize(runs);
+    int passed_count = 0;
+    char **full_tails = calloc((size_t)(count > 0 ? count : 1), sizeof(char *));
+    for (int i = 0; i < count; i++) {
+        cJSON *entry = cJSON_GetArrayItem(runs, i);
+        cJSON *tail = cJSON_DetachItemFromObjectCaseSensitive(entry, "output_tail");
+        if (cJSON_IsTrue(cJSON_GetObjectItem(entry, "passed"))) {
+            passed_count++;
+        } else if (full_tails != NULL && cJSON_IsString(tail)) {
+            full_tails[i] = safe_strdup(tail->valuestring);
+        }
+        cJSON_Delete(tail);
+    }
+
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddBoolToObject(json, "success", cJSON_True);
+    cJSON_AddBoolToObject(json, "complete", complete);
+    cJSON_AddStringToObject(json, "status", goal_status_to_string(status));
+    cJSON_AddNumberToObject(json, "satisfied",
+        passed_count + unchecked_total - cJSON_GetArraySize(missing));
+    cJSON_AddNumberToObject(json, "total", count + unchecked_total);
+    cJSON_AddItemToObject(json, "checks", runs);
+    cJSON_AddItemToObject(json, "missing", missing);
+
+    result->result = full_tails ? print_within_cap(json, runs, full_tails, count)
+                                : cJSON_PrintUnformatted(json);
+    result->success = result->result != NULL;
+
+    for (int i = 0; full_tails && i < count; i++) free(full_tails[i]);
+    free(full_tails);
+    cJSON_Delete(json);
+    cJSON_Delete(goal_state);
+    goal_free(fresh);
+}
+
 int execute_goap_check_complete(const ToolCall *tc, ToolResult *result) {
     if (!tc || !result) return -1;
     result->tool_call_id = safe_strdup(tc->id);
@@ -948,7 +1111,13 @@ int execute_goap_check_complete(const ToolCall *tc, ToolResult *result) {
         return 0;
     }
 
-    GoapProgress progress = goap_check_progress(goal->goal_state, goal->world_state);
+    if (goap_goal_has_checks(goal->goal_state)) {
+        check_complete_with_checks(gs, goal, result);
+        goal_free(goal);
+        return 0;
+    }
+
+    GoapProgress progress = goap_check_progress(goal->goal_state, goal->world_state, NULL);
 
     cJSON *json = cJSON_CreateObject();
     cJSON_AddBoolToObject(json, "success", cJSON_True);
@@ -957,27 +1126,18 @@ int execute_goap_check_complete(const ToolCall *tc, ToolResult *result) {
     cJSON_AddNumberToObject(json, "total", progress.total);
 
     if (!progress.complete) {
-        cJSON *missing = cJSON_CreateArray();
         cJSON *goal_state = goal->goal_state ? cJSON_Parse(goal->goal_state) : NULL;
-        cJSON *world_state = goal->world_state ? cJSON_Parse(goal->world_state) : NULL;
-        if (goal_state && cJSON_IsObject(goal_state)) {
-            cJSON *gs_item;
-            cJSON_ArrayForEach(gs_item, goal_state) {
-                cJSON *ws_val = world_state
-                    ? cJSON_GetObjectItem(world_state, gs_item->string) : NULL;
-                if (!ws_val || !cJSON_IsTrue(ws_val)) {
-                    cJSON_AddItemToArray(missing, cJSON_CreateString(gs_item->string));
-                }
-            }
+        if (cJSON_IsObject(goal_state)) {
+            cJSON_AddItemToObject(json, "missing",
+                missing_unchecked_keys(goal_state, goal->world_state));
+        } else {
+            cJSON_AddItemToObject(json, "missing", cJSON_CreateArray());
         }
-        cJSON_AddItemToObject(json, "missing", missing);
         cJSON_Delete(goal_state);
-        cJSON_Delete(world_state);
     }
 
     result->result = cJSON_PrintUnformatted(json);
     result->success = 1;
-
     cJSON_Delete(json);
     goal_free(goal);
     return 0;

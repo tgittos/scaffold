@@ -6,7 +6,10 @@
 #include "ui/tui/testing.hpp"
 #include "ui/tui/text/text.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <ctime>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -52,11 +55,24 @@ static void test_footer_text(void) {
     st.completion_tokens = 20;
     TEST_ASSERT_EQUAL_STRING("  └ 5 tokens       520 session", footer_left(st, false).c_str());
     TEST_ASSERT_EQUAL_STRING("● Working...", footer_left(st, true).c_str());
+    TEST_ASSERT_EQUAL_STRING("", footer_agents(st).c_str());
     st.agents = {{"build the thing", 4}};
-    TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)       520 tokens", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  └ 5 tokens       520 session", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  1 agent: build the thing (4s)", footer_agents(st).c_str());
     st.agents = {{"review", 134}, {"fix", 3600}};
-    TEST_ASSERT_EQUAL_STRING("  2 agents: review (2m14s), fix (60m00s)       520 tokens", footer_left(st, false).c_str());
+    TEST_ASSERT_EQUAL_STRING("  2 agents: review (2m14s), fix (60m00s)", footer_agents(st).c_str());
+    st.agents = {{"sleep 30", 3, true}};
+    TEST_ASSERT_EQUAL_STRING("  1 task: sleep 30 (3s)", footer_agents(st).c_str());
+    st.agents = {{"review", 5}, {"make test", 61, true}, {"sleep 30", 3, true}};
+    TEST_ASSERT_EQUAL_STRING("  1 agent, 2 tasks: review (5s), make test (1m01s), sleep 30 (3s)",
+                             footer_agents(st).c_str());
     TEST_ASSERT_EQUAL_STRING("", footer_right(Status{}).c_str());
+    Status plugged = with_status().status;
+    plugged.plugins = "seg-a  seg-b";
+    TEST_ASSERT_EQUAL_STRING("seg-a  seg-b  50.0%/1.0k  gpt-x", footer_right(plugged).c_str());
+    Status only;
+    only.plugins = "seg-a";
+    TEST_ASSERT_EQUAL_STRING("seg-a", footer_right(only).c_str());
 }
 
 static void test_idle_prompt_and_footer(void) {
@@ -74,6 +90,13 @@ static void test_idle_prompt_and_footer(void) {
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_EQUAL_STRING(">", l[2].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[3].c_str(), "gpt-x"));
+
+    s.status.agents = {{"review", 25}};
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(5, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
+    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "1 agent: review (25s)"));
+    TEST_ASSERT_EQUAL_STRING(">", l[3].c_str());
 }
 
 static void test_non_interactive_renders_no_prompt(void) {
@@ -282,16 +305,33 @@ static void test_prompt_keeps_input_when_rows_change(void) {
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r.screen().c_str(), "> abc"), r.screen().c_str());
 }
 
-static void test_long_text_item_renders_linearly(void) {
+static int64_t cpu_ns(void) {
+    timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return int64_t{ts.tv_sec} * 1000000000 + ts.tv_nsec;
+}
+
+/* Best-of-three CPU time to render `lines` lines; CPU time excludes scheduling delay from other processes. */
+static int64_t render_cpu_ns(int lines) {
     AppState s;
     std::string text;
-    for (int i = 0; i < 20000; i++) text += "line " + std::to_string(i) + "\n";
+    for (int i = 0; i < lines; i++) text += "line " + std::to_string(i) + "\n";
     reduce(s, ev::Print{false, text}, 0);
-    const auto start = std::chrono::steady_clock::now();
-    const std::string out = view(s, 60, 20);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "line 19999"));
-    TEST_ASSERT_LESS_THAN(800, ms);
+    int64_t best = INT64_MAX;
+    for (int run = 0; run < 3; run++) {
+        const int64_t start = cpu_ns();
+        const std::string out = view(s, 60, 20);
+        best = std::min(best, cpu_ns() - start);
+        TEST_ASSERT_NOT_NULL(strstr(out.c_str(), ("line " + std::to_string(lines - 1)).c_str()));
+    }
+    return best;
+}
+
+/* Linear rendering scales 4x with 4x the lines; quadratic scales 16x. */
+static void test_long_text_item_renders_linearly(void) {
+    const int64_t small = render_cpu_ns(5000);
+    const int64_t large = render_cpu_ns(20000);
+    TEST_ASSERT_LESS_THAN_MESSAGE(8 * std::max<int64_t>(small, 1000000), large, "rendering is super-linear in line count");
 }
 
 static void test_table_item_snapshot(void) {
@@ -463,6 +503,143 @@ static void test_thinking_is_dim(void) {
     TEST_ASSERT_FALSE(r.vt().style_at(0, 6).dim);
 }
 
+/* --- Fullscreen: the transcript scrolls inside the app above the prompt. --- */
+
+static AppState with_lines(int n) {
+    AppState s = with_status();
+    std::string text;
+    for (int i = 0; i < n; i++) text += "line " + std::to_string(i) + "\n";
+    reduce(s, ev::Print{false, text}, 0);
+    return s;
+}
+
+/* A fullscreen App over a 40x10 screen. */
+struct Fullscreen {
+    test::Replay r{Text({}, ""), {40, 10}, theme_default(), {ColorDepth::Ansi16, true}, Mode::Fullscreen};
+    Store<AppState> store;
+    explicit Fullscreen(AppState s) : store(r.root().scheduler(), std::move(s)) {
+        register_text_input_bindings(r.root().keymap());
+        register_transcript_bindings(r.root().keymap());
+        r.render(create(App, AppProps{.store = &store, .fullscreen = true}));
+    }
+    std::string row(int y) { return r.vt().row(y); }
+    bool pill() { return r.screen().find("Jump to latest message") != std::string::npos; }
+};
+
+static void test_fullscreen_pins_prompt_and_follows_bottom(void) {
+    Fullscreen f(with_lines(30));
+    TEST_ASSERT_TRUE(f.r.vt().alt_screen());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.row(9).c_str(), "gpt-x"), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING(">", f.row(8).c_str());
+    TEST_ASSERT_EQUAL_STRING("line 29", f.row(6).c_str());
+    TEST_ASSERT_EQUAL_STRING("line 23", f.row(0).c_str());
+    TEST_ASSERT_FALSE(f.pill());
+    f.store.dispatch([](AppState& s) { reduce(s, ev::Print{false, "line 30\n"}, 0); });
+    f.r.advance(0);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 30", f.row(6).c_str(), f.r.screen().c_str());
+}
+
+static void test_fullscreen_short_transcript_sits_at_top(void) {
+    Fullscreen f(with_lines(2));
+    TEST_ASSERT_EQUAL_STRING("line 0", f.row(0).c_str());
+    TEST_ASSERT_EQUAL_STRING(">", f.row(8).c_str());
+}
+
+static void test_fullscreen_page_up_holds_position_and_shows_pill(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("\x1b[5~");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 16", f.row(0).c_str(), f.r.screen().c_str());
+    const std::string pill = f.row(6);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(pill.c_str(), "↓ Jump to latest message · Ctrl+End"), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING(" ", pill.substr(0, 1).c_str());
+    TEST_ASSERT_TRUE(f.r.vt().style_at(20, 6).inverse);
+    TEST_ASSERT_EQUAL_STRING(">", f.row(8).c_str());
+    f.store.dispatch([](AppState& s) { reduce(s, ev::Print{false, "new output\n"}, 0); });
+    f.r.advance(0);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 16", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_TRUE(f.pill());
+    f.r.keys("\x1b[1;5F");
+    TEST_ASSERT_FALSE_MESSAGE(f.pill(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("new output", f.row(6).c_str());
+}
+
+static void test_fullscreen_page_down_returns_to_bottom(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("\x1b[5~");
+    f.r.keys("\x1b[5~");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 10", f.row(0).c_str(), f.r.screen().c_str());
+    f.r.keys("\x1b[6~");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 16", f.row(0).c_str(), f.r.screen().c_str());
+    f.r.keys("\x1b[6~\x1b[6~");
+    TEST_ASSERT_FALSE_MESSAGE(f.pill(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 29", f.row(6).c_str());
+}
+
+static void test_fullscreen_wheel_scrolls_and_click_on_pill_jumps(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("\x1b[<64;5;3M");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 20", f.row(0).c_str(), f.r.screen().c_str());
+    f.r.keys("\x1b[<64;5;3M");
+    TEST_ASSERT_EQUAL_STRING("line 17", f.row(0).c_str());
+    f.r.keys("\x1b[<65;5;3M");
+    TEST_ASSERT_EQUAL_STRING("line 20", f.row(0).c_str());
+    f.r.keys("\x1b[<0;20;7M\x1b[<0;20;7m");
+    TEST_ASSERT_FALSE_MESSAGE(f.pill(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 29", f.row(6).c_str());
+}
+
+static void test_fullscreen_drag_selects_and_copies(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("\x1b[<0;1;1M\x1b[<32;6;2M");
+    TEST_ASSERT_TRUE(f.r.vt().style_at(0, 0).inverse);
+    TEST_ASSERT_TRUE(f.r.vt().style_at(5, 1).inverse);
+    TEST_ASSERT_FALSE(f.r.vt().style_at(6, 1).inverse);
+    TEST_ASSERT_EQUAL_STRING("", f.r.vt().clipboard().c_str());
+    f.r.keys("\x1b[<0;6;2m");
+    TEST_ASSERT_EQUAL_STRING("bGluZSAyMwpsaW5lIDI=", f.r.vt().clipboard().c_str());  // "line 23\nline 2"
+    TEST_ASSERT_TRUE(f.r.vt().style_at(0, 0).inverse);
+    f.r.keys("a");
+    TEST_ASSERT_FALSE(f.r.vt().style_at(0, 0).inverse);
+    TEST_ASSERT_EQUAL_STRING("> a", f.row(8).c_str());
+}
+
+static void test_fullscreen_click_without_drag_copies_nothing(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("\x1b[<0;1;1M\x1b[<0;1;1m");
+    TEST_ASSERT_EQUAL_STRING("", f.r.vt().clipboard().c_str());
+    TEST_ASSERT_FALSE(f.r.vt().style_at(0, 0).inverse);
+}
+
+static void test_fullscreen_scrolling_keeps_prompt_text(void) {
+    Fullscreen f(with_lines(30));
+    f.r.keys("abc\x1b[5~\x1b[<64;5;3Md");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("> abcd", f.row(8).c_str(), f.r.screen().c_str());
+}
+
+/* Resizing rewraps the transcript to the new width. */
+static void test_fullscreen_resize_rewraps(void) {
+    AppState s = with_status();
+    reduce(s, ev::Print{false, std::string(30, 'x') + "\n"}, 0);
+    Fullscreen f(s);
+    TEST_ASSERT_EQUAL_STRING(std::string(30, 'x').c_str(), f.row(0).c_str());
+    f.r.resize({20, 10});
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(std::string(20, 'x').c_str(), f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING(std::string(10, 'x').c_str(), f.row(1).c_str());
+}
+
+/* Every frame lays out the whole transcript, so it must stay cheap. */
+static void test_fullscreen_long_transcript_streams_fast(void) {
+    Fullscreen f(with_lines(5000));
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; i++) {
+        f.store.dispatch([](AppState& s) { reduce(s, ev::TextDelta{"word "}, 0); });
+        f.r.advance(0);
+    }
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.r.screen().c_str(), "word word"), f.r.screen().c_str());
+    TEST_ASSERT_LESS_THAN(1000, ms);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_prompt_lists_completions_above_status);
@@ -492,5 +669,15 @@ int main(void) {
     RUN_TEST(test_spacing_matrix);
     RUN_TEST(test_long_text_item_renders_linearly);
     RUN_TEST(test_prompt_keeps_input_when_rows_change);
+    RUN_TEST(test_fullscreen_pins_prompt_and_follows_bottom);
+    RUN_TEST(test_fullscreen_short_transcript_sits_at_top);
+    RUN_TEST(test_fullscreen_page_up_holds_position_and_shows_pill);
+    RUN_TEST(test_fullscreen_page_down_returns_to_bottom);
+    RUN_TEST(test_fullscreen_wheel_scrolls_and_click_on_pill_jumps);
+    RUN_TEST(test_fullscreen_drag_selects_and_copies);
+    RUN_TEST(test_fullscreen_click_without_drag_copies_nothing);
+    RUN_TEST(test_fullscreen_scrolling_keeps_prompt_text);
+    RUN_TEST(test_fullscreen_resize_rewraps);
+    RUN_TEST(test_fullscreen_long_transcript_streams_fast);
     return UNITY_END();
 }

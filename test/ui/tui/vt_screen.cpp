@@ -110,6 +110,7 @@ void VtScreen::put(std::string_view cluster, int width) {
     auto& r = grid()[static_cast<size_t>(cursor_.y)];
     const size_t x = static_cast<size_t>(cursor_.x);
     if (r[x].cont && x > 0) r[x - 1] = Cell{};
+    if (!r[x].cont && x + 1 < r.size() && r[x + 1].cont) r[x + 1] = Cell{};
     r[x] = Cell{std::string(cluster), style_, false};
     if (width == 2 && x + 1 < r.size()) r[x + 1] = Cell{"", style_, true};
     if (cursor_.x + width >= cols_) {
@@ -137,7 +138,9 @@ void VtScreen::private_mode(std::string_view params, char final) {
             alt_ = false;
             cursor_ = saved_main_cursor_;
         }
-    } else if (params != "2026" && params != "2004" && params != "1004" && params != "1000;1006") {
+    } else if (params == "1002;1006") {
+        mouse_ = on;
+    } else if (params != "2026" && params != "2004" && params != "1004") {
         errors_.push_back("unsupported private mode ?" + std::string(params));
     }
 }
@@ -187,6 +190,8 @@ void VtScreen::feed(std::string_view bytes) {
         if (piece[0] == '\x1b') {
             if (piece.size() >= 3 && piece[1] == '[') {
                 csi(piece.substr(2, piece.size() - 3), piece.back());
+            } else if (piece.starts_with("\x1b]52;c;") && piece.back() == '\x07') {
+                clipboard_ = std::string(piece.substr(7, piece.size() - 8));
             } else {
                 errors_.push_back("unsupported escape");
             }

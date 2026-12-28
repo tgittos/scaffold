@@ -82,56 +82,39 @@ void test_session_data_cleanup_cleans_rolling_summary(void) {
 
 void test_generate_rolling_summary_null_params(void) {
     char* result = NULL;
-
-    int ret = generate_rolling_summary(NULL, "key", 0, "model", NULL, 0, NULL, &result);
-    TEST_ASSERT_EQUAL_INT(-1, ret);
-    TEST_ASSERT_NULL(result);
-
     ConversationMessage msg = {.role = "user", .content = "hello"};
+    SessionConfig config = {.api_url = "url", .api_key = "key", .model = "model", .max_tokens = -1};
 
-    ret = generate_rolling_summary("url", "key", 0, NULL, &msg, 1, NULL, &result);
-    TEST_ASSERT_EQUAL_INT(-1, ret);
+    TEST_ASSERT_EQUAL_INT(-1, generate_rolling_summary(NULL, &msg, 1, NULL, &result));
+    TEST_ASSERT_NULL(result);
+    TEST_ASSERT_EQUAL_INT(-1, generate_rolling_summary(&config, NULL, 1, NULL, &result));
+    TEST_ASSERT_EQUAL_INT(-1, generate_rolling_summary(&config, &msg, 0, NULL, &result));
+    TEST_ASSERT_EQUAL_INT(-1, generate_rolling_summary(&config, &msg, 1, NULL, NULL));
 
-    ret = generate_rolling_summary("url", "key", 0, "model", NULL, 1, NULL, &result);
-    TEST_ASSERT_EQUAL_INT(-1, ret);
-
-    ret = generate_rolling_summary("url", "key", 0, "model", &msg, 0, NULL, &result);
-    TEST_ASSERT_EQUAL_INT(-1, ret);
-
-    ret = generate_rolling_summary("url", "key", 0, "model", &msg, 1, NULL, NULL);
-    TEST_ASSERT_EQUAL_INT(-1, ret);
+    config.api_url = NULL;
+    TEST_ASSERT_EQUAL_INT(-1, generate_rolling_summary(&config, &msg, 1, NULL, &result));
+    config.api_url = "url";
+    config.model = NULL;
+    TEST_ASSERT_EQUAL_INT(-1, generate_rolling_summary(&config, &msg, 1, NULL, &result));
+    TEST_ASSERT_NULL(result);
 }
 
 void test_generate_rolling_summary_invalid_url_fails_gracefully(void) {
-    ConversationMessage messages[2];
-    messages[0].role = strdup("user");
-    messages[0].content = strdup("Hello, can you help me?");
-    messages[0].tool_call_id = NULL;
-    messages[0].tool_name = NULL;
-    messages[1].role = strdup("assistant");
-    messages[1].content = strdup("Of course, what do you need?");
-    messages[1].tool_call_id = NULL;
-    messages[1].tool_name = NULL;
+    ConversationMessage messages[2] = {
+        {.role = "user", .content = "Hello, can you help me?"},
+        {.role = "assistant", .content = "Of course, what do you need?"},
+    };
+    SessionConfig config = {
+        .api_url = "http://invalid.invalid.invalid:99999/v1/chat/completions",
+        .api_key = "fake-key",
+        .model = "gpt-4",
+        .context_window = 8192,
+        .max_tokens = -1,
+    };
 
     char* result = NULL;
-    int ret = generate_rolling_summary(
-        "http://invalid.invalid.invalid:99999/v1/chat/completions",
-        "fake-key",
-        0,
-        "gpt-4",
-        messages,
-        2,
-        NULL,
-        &result
-    );
-
-    TEST_ASSERT_EQUAL_INT(-1, ret);
+    TEST_ASSERT_EQUAL_INT(-1, generate_rolling_summary(&config, messages, 2, NULL, &result));
     TEST_ASSERT_NULL(result);
-
-    free(messages[0].role);
-    free(messages[0].content);
-    free(messages[1].role);
-    free(messages[1].content);
 }
 
 void test_rolling_summary_struct_in_session_data(void) {

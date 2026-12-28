@@ -155,6 +155,7 @@ static void test_fullscreen(void) {
     f.frame(rows(10, {"", "  mid", ""}), std::nullopt);
     pump(m, s, seen);
     TEST_ASSERT_TRUE(s.alt_screen());
+    TEST_ASSERT_TRUE(s.mouse());
     TEST_ASSERT_EQUAL_STRING("  mid", s.row(1).c_str());
     f.frame(rows(10, {"top", "  mid", ""}), std::nullopt);
     pump(m, s, seen);
@@ -162,6 +163,7 @@ static void test_fullscreen(void) {
     f.leave();
     pump(m, s, seen);
     TEST_ASSERT_FALSE(s.alt_screen());
+    TEST_ASSERT_FALSE(s.mouse());
     TEST_ASSERT_EQUAL_STRING("shell", s.row(0).c_str());
 }
 

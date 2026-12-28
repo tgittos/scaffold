@@ -44,6 +44,9 @@ int tool_batch_execute(ToolBatchContext* ctx,
                        int* call_indices,
                        int* executed_count);
 
+/* The result of a tool call the user's cancel stopped or skipped. */
+extern const char TOOL_BATCH_INTERRUPTED_RESULT[];
+
 /**
  * Execute one tool call through the pre/post tool hooks and MCP, plugin or
  * registry dispatch. No result cap, display or dedup. Re-entrant: a tool may

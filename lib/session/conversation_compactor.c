@@ -82,18 +82,9 @@ static int messages_within_tokens(const ConversationHistory* conversation,
 }
 
 static int summarize_oldest(SessionData* session, int count) {
-    if (session->config.api_url == NULL || session->config.model == NULL) {
-        return -1;
-    }
-    LOG_INFO("Generating rolling summary for %d messages before trimming", count);
-
     char* new_summary = NULL;
-    if (generate_rolling_summary(session->config.api_url, session->config.api_key,
-                                 session->config.api_type, session->config.model,
-                                 session->conversation.data, count,
-                                 session->rolling_summary.summary_text, &new_summary) != 0 ||
-        new_summary == NULL) {
-        LOG_ERROR("Failed to generate rolling summary, proceeding with trim anyway");
+    if (generate_rolling_summary(&session->config, session->conversation.data, count,
+                                 session->rolling_summary.summary_text, &new_summary) != 0) {
         return -1;
     }
 
@@ -257,8 +248,11 @@ int compact_conversation_to_recent(SessionData* session,
         return COMPACT_SUCCESS_NO_WORK;
     }
 
+    if (summarize_oldest(session, drop) != 0) {
+        return COMPACT_ERROR;
+    }
     rolling_summary_track_files(&session->rolling_summary, conversation->data, drop);
-    result->summarized = summarize_oldest(session, drop) == 0;
+    result->summarized = 1;
 
     for (int i = 0; i < drop; i++) {
         free(conversation->data[i].role);

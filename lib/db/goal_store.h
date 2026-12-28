@@ -83,6 +83,28 @@ Goal** goal_store_list_by_project(goal_store_t* store, const char* project,
 
 int goal_store_has_active_goals(goal_store_t* store);
 
+// One run of a goal check, appended to the check ledger.
+typedef struct {
+    const char* goal_id;
+    const char* key;
+    const char* command;
+    int exit_status;          // exit code or a PROCESS_CHECK_* marker
+    time_t started_at;
+    time_t finished_at;
+    const char* commit_sha;   // NULL outside a git repository
+    int tree_dirty;           // 1 or 0; -1 outside a git repository
+    const char* output_tail;
+} GoalCheckRun;
+
+// Append one row to the check ledger. Rows are never updated or deleted.
+int goal_store_record_check(goal_store_t* store, const GoalCheckRun* run);
+
+// JSON object with one member per key that has a recorded run for this goal,
+// from the run with the greatest started_at (ties broken by insert order):
+// {"<key>": {"passed", "exit_status", "finished_at", "output_tail"}}.
+// Caller frees. NULL on error.
+char* goal_store_latest_checks(goal_store_t* store, const char* goal_id);
+
 void goal_free(Goal* goal);
 void goal_free_list(Goal** goals, size_t count);
 

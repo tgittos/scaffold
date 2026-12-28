@@ -4,6 +4,8 @@
 #include "tools_system.h"
 #include "../services/services.h"
 #include <limits.h>
+#include <stddef.h>
+#include <time.h>
 
 /*
  * Background shell tasks: background_task_start() (the shell tool's
@@ -33,6 +35,10 @@ int background_task_start(const char* command, const char* working_dir, char id[
 /* Kills every running task's process group, forgets all tasks and disallows
  * background_task_start() until the tools are registered again. */
 void background_tasks_cleanup(void);
+
+/* Copies up to max running tasks' commands (truncated to label_len - 1 bytes)
+ * and start times. Returns how many it copied. */
+int background_tasks_snapshot(char* labels, size_t label_len, time_t* started, int max);
 
 int execute_task_stop_tool_call(const ToolCall* tool_call, ToolResult* result);
 

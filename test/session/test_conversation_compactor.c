@@ -9,6 +9,7 @@
 #include "session/rolling_summary.h"
 #include "mock_api_server.h"
 #include "llm/llm_client.h"
+#include <cJSON.h>
 
 void setUp(void) {
     app_home_init(NULL);
@@ -123,33 +124,56 @@ static void free_session_data(SessionData *data) {
     rolling_summary_cleanup(&data->rolling_summary);
 }
 
+static const char SSE_SUMMARY[] =
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"SUMM\"}}]}\n\n"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ARY\"}}]}\n\n"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+    "data: [DONE]\n\n";
+
+/* A reasoning model that spends its whole output budget thinking. */
+static const char SSE_REASONING_ONLY[] =
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Let me think\"}}]}\n\n"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n"
+    "data: [DONE]\n\n";
+
+static void start_summary_server(MockAPIServer *server, MockAPIResponse *response) {
+    memset(server, 0, sizeof(*server));
+    response->endpoint = "/v1/chat/completions";
+    response->method = "POST";
+    response->response_code = 200;
+    server->port = SUMMARY_PORT;
+    server->responses = response;
+    server->response_count = 1;
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(server));
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(server, 1000));
+    TEST_ASSERT_EQUAL_INT(0, llm_client_init());
+}
+
+static void stop_summary_server(MockAPIServer *server) {
+    mock_api_server_stop(server);
+    llm_client_cleanup();
+}
+
+static void point_at_summary_server(SessionData *data) {
+    data->config.api_url = (char *)SUMMARY_URL;
+    data->config.api_key = (char *)"key";
+    data->config.model = (char *)"test-model";
+    data->config.max_tokens = -1;
+}
+
 void test_compact_to_recent_summarizes_and_keeps_recent(void) {
     MockAPIServer server;
-    memset(&server, 0, sizeof(server));
-    MockAPIResponse response = {
-        .endpoint = "/v1/chat/completions",
-        .method = "POST",
-        .response_code = 200,
-        .response_body = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"SUMMARY\"}}]}",
-    };
-    server.port = SUMMARY_PORT;
-    server.responses = &response;
-    server.response_count = 1;
-    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
-    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
-    TEST_ASSERT_EQUAL_INT(0, llm_client_init());
+    MockAPIResponse response = {.response_body = SSE_SUMMARY};
+    start_summary_server(&server, &response);
 
     SessionData data = make_session_data(15);
-    data.config.api_url = (char *)SUMMARY_URL;
-    data.config.api_key = (char *)"key";
-    data.config.model = (char *)"test-model";
+    point_at_summary_server(&data);
     CompactionConfig config;
     compaction_config_init(&config);
     CompactionResult result;
 
     int rc = compact_conversation_to_recent(&data, &config, &result);
-    mock_api_server_stop(&server);
-    llm_client_cleanup();
+    stop_summary_server(&server);
 
     TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, rc);
     TEST_ASSERT_EQUAL_INT(5, result.messages_trimmed);
@@ -161,16 +185,76 @@ void test_compact_to_recent_summarizes_and_keeps_recent(void) {
     free_session_data(&data);
 }
 
-void test_compact_to_recent_trims_when_summary_fails(void) {
+void test_compact_to_recent_keeps_messages_when_summary_fails(void) {
     SessionData data = make_session_data(15);
     CompactionConfig config;
     compaction_config_init(&config);
     CompactionResult result;
 
-    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, compact_conversation_to_recent(&data, &config, &result));
-    TEST_ASSERT_EQUAL_INT(0, result.summarized);
-    TEST_ASSERT_EQUAL_size_t(10, data.conversation.count);
+    TEST_ASSERT_EQUAL_INT(COMPACT_ERROR, compact_conversation_to_recent(&data, &config, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.messages_trimmed);
+    TEST_ASSERT_EQUAL_size_t(15, data.conversation.count);
+    TEST_ASSERT_EQUAL_STRING("message 0", data.conversation.data[0].content);
     TEST_ASSERT_NULL(data.rolling_summary.summary_text);
+    free_session_data(&data);
+}
+
+void test_compact_to_recent_keeps_messages_when_reply_has_only_reasoning(void) {
+    MockAPIServer server;
+    MockAPIResponse response = {.response_body = SSE_REASONING_ONLY};
+    start_summary_server(&server, &response);
+
+    SessionData data = make_session_data(15);
+    point_at_summary_server(&data);
+    CompactionConfig config;
+    compaction_config_init(&config);
+    CompactionResult result;
+
+    int rc = compact_conversation_to_recent(&data, &config, &result);
+    stop_summary_server(&server);
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_ERROR, rc);
+    TEST_ASSERT_EQUAL_size_t(15, data.conversation.count);
+    TEST_ASSERT_NULL(data.rolling_summary.summary_text);
+    free_session_data(&data);
+}
+
+static char *g_summary_request;
+
+static char *capture_summary_request(const char *request_body, void *user_data) {
+    (void)user_data;
+    free(g_summary_request);
+    g_summary_request = strdup(request_body);
+    return strdup(SSE_SUMMARY);
+}
+
+void test_summary_request_uses_session_response_budget(void) {
+    MockAPIServer server;
+    MockAPIResponse response = {.callback = capture_summary_request};
+    start_summary_server(&server, &response);
+    g_summary_request = NULL;
+
+    SessionData data = make_session_data(15);
+    point_at_summary_server(&data);
+    CompactionConfig config;
+    compaction_config_init(&config);
+    CompactionResult result;
+
+    int rc = compact_conversation_to_recent(&data, &config, &result);
+    stop_summary_server(&server);
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, rc);
+    TEST_ASSERT_NOT_NULL(g_summary_request);
+    cJSON *body = cJSON_Parse(g_summary_request);
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(body, "stream")));
+    const cJSON *max_tokens = cJSON_GetObjectItem(body, "max_tokens");
+    TEST_ASSERT_TRUE(cJSON_IsNumber(max_tokens));
+    /* The window is 100000 tokens and the prompt a few hundred. */
+    TEST_ASSERT_TRUE(max_tokens->valueint > 90000);
+    cJSON_Delete(body);
+    free(g_summary_request);
+    g_summary_request = NULL;
     free_session_data(&data);
 }
 
@@ -186,7 +270,12 @@ void test_compact_to_recent_nothing_older_than_recent(void) {
 }
 
 void test_compact_to_recent_keeps_tool_call_with_its_results(void) {
+    MockAPIServer server;
+    MockAPIResponse response = {.response_body = SSE_SUMMARY};
+    start_summary_server(&server, &response);
+
     SessionData data = make_session_data(4);
+    point_at_summary_server(&data);
     data.conversation.data[3].has_tool_calls = 1;
     append_tool_message(&data.conversation, "result", "call_1", "read_file");
     for (int i = 0; i < 9; i++) {
@@ -196,7 +285,10 @@ void test_compact_to_recent_keeps_tool_call_with_its_results(void) {
     compaction_config_init(&config);
     CompactionResult result;
 
-    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, compact_conversation_to_recent(&data, &config, &result));
+    int rc = compact_conversation_to_recent(&data, &config, &result);
+    stop_summary_server(&server);
+
+    TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, rc);
     TEST_ASSERT_EQUAL_INT(3, result.messages_trimmed);
     TEST_ASSERT_EQUAL_STRING("assistant", data.conversation.data[0].role);
     TEST_ASSERT_EQUAL_STRING("tool", data.conversation.data[1].role);
@@ -208,31 +300,18 @@ static int g_summary_calls;
 static char *count_summary_call(const char *request_body, void *user_data) {
     (void)request_body; (void)user_data;
     g_summary_calls++;
-    return strdup("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"SUMMARY\"}}]}");
+    return strdup(SSE_SUMMARY);
 }
 
 void test_compact_summary_input_bounded_by_target(void) {
     MockAPIServer server;
-    memset(&server, 0, sizeof(server));
-    MockAPIResponse response = {
-        .endpoint = "/v1/chat/completions",
-        .method = "POST",
-        .response_code = 200,
-        .callback = count_summary_call,
-    };
-    server.port = SUMMARY_PORT;
-    server.responses = &response;
-    server.response_count = 1;
-    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
-    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
-    TEST_ASSERT_EQUAL_INT(0, llm_client_init());
+    MockAPIResponse response = {.callback = count_summary_call};
+    start_summary_server(&server, &response);
     g_summary_calls = 0;
 
     SessionData data = make_session_data(0);
     data.config.context_window = 10000;
-    data.config.api_url = (char *)SUMMARY_URL;
-    data.config.api_key = (char *)"key";
-    data.config.model = (char *)"test-model";
+    point_at_summary_server(&data);
     char filler[12001];
     memset(filler, 'x', 12000);
     filler[12000] = '\0';
@@ -245,8 +324,7 @@ void test_compact_summary_input_bounded_by_target(void) {
     CompactionResult result;
 
     int rc = compact_conversation(&data, &config, 3500, &result);
-    mock_api_server_stop(&server);
-    llm_client_cleanup();
+    stop_summary_server(&server);
 
     TEST_ASSERT_EQUAL_INT(COMPACT_SUCCESS_TRIMMED, rc);
     TEST_ASSERT_EQUAL_INT(1, g_summary_calls);
@@ -265,7 +343,9 @@ int main(void) {
     RUN_TEST(test_should_background_compact_needs_compaction);
     RUN_TEST(test_cleanup_compaction_result);
     RUN_TEST(test_compact_to_recent_summarizes_and_keeps_recent);
-    RUN_TEST(test_compact_to_recent_trims_when_summary_fails);
+    RUN_TEST(test_compact_to_recent_keeps_messages_when_summary_fails);
+    RUN_TEST(test_compact_to_recent_keeps_messages_when_reply_has_only_reasoning);
+    RUN_TEST(test_summary_request_uses_session_response_budget);
     RUN_TEST(test_compact_to_recent_nothing_older_than_recent);
     RUN_TEST(test_compact_to_recent_keeps_tool_call_with_its_results);
     RUN_TEST(test_compact_summary_input_bounded_by_target);

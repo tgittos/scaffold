@@ -55,7 +55,7 @@ static int *get_sorted_subscribers(PluginManager *mgr, const char *hook_name, in
 
 /* Send a hook event to a plugin, thread-safe via plugin_send_stamped_request */
 static int send_hook_event(PluginProcess *plugin, const char *json_template, char **response) {
-    return plugin_send_stamped_request(plugin, json_template, response);
+    return plugin_send_stamped_request(plugin, json_template, PLUGIN_TIMEOUT_MS, 1, response);
 }
 
 /* ========================================================================
@@ -105,6 +105,7 @@ static HookAction hook_dispatch_generic(PluginManager *mgr,
         }
         free(event);
 
+        plugin_protocol_show_notice(p->manifest.name, response);
         HookResponse hr;
         if (plugin_protocol_parse_hook_response(response, &hr) != 0) {
             free(response);
@@ -356,6 +357,24 @@ HookAction hook_dispatch_post_llm_response(PluginManager *mgr,
         .ignore_stop_skip = 0
     };
     return hook_dispatch_generic(mgr, &spec, &ctx);
+}
+
+int hook_rewrite_post_llm_text(PluginManager *mgr,
+                               struct AgentSession *session,
+                               char **text,
+                               const ToolCall *tool_calls,
+                               int call_count) {
+    char *work = strdup(*text ? *text : "");
+    if (!work) return 0;
+    hook_dispatch_post_llm_response(mgr, session, &work, tool_calls, call_count);
+    int changed = *text && strcmp(work, *text) != 0;
+    if (changed) {
+        free(*text);
+        *text = work;
+    } else {
+        free(work);
+    }
+    return changed;
 }
 
 /* --- pre_tool_execute --- */

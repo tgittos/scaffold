@@ -5,7 +5,7 @@
 #include "conversation_tracker.h"
 #include "rolling_summary.h"
 
-typedef struct {
+typedef struct SessionConfig {
     char* api_url;
     char* model;
     char* api_key;

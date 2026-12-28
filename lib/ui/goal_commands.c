@@ -5,7 +5,7 @@
 #include "../services/services.h"
 #include "../db/goal_store.h"
 #include "../db/action_store.h"
-#include "../orchestrator/goap_state.h"
+#include "../orchestrator/check_runner.h"
 #include "../orchestrator/orchestrator.h"
 #include "tui/app/ui.h"
 #include <cJSON.h>
@@ -120,7 +120,7 @@ static int cmd_goals_list(AgentSession *session) {
     time_t now = time(NULL);
     for (size_t i = 0; i < count; i++) {
         Goal *g = goals[i];
-        GoapProgress gp = goap_check_progress(g->goal_state, g->world_state);
+        GoapProgress gp = check_runner_progress(store, g);
         int total = gp.total, satisfied = gp.satisfied;
 
         char state_progress[32];
@@ -236,7 +236,7 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
         return 0;
     }
 
-    GoapProgress gp = goap_check_progress(goal->goal_state, goal->world_state);
+    GoapProgress gp = check_runner_progress(gstore, goal);
     int total = gp.total, satisfied = gp.satisfied;
 
     ui_printf(UI_OUT, "\n" TERM_BOLD "Goal %.8s" TERM_RESET "\n", goal->id);
@@ -289,6 +289,25 @@ static int cmd_goals_show(const char *id_prefix, AgentSession *session) {
             cJSON_Delete(ws);
         }
     }
+
+    cJSON *checks = check_runner_latest_results(gstore, goal, false);
+    if (checks != NULL && cJSON_GetArraySize(checks) > 0) {
+        ui_printf(UI_OUT, "\n  " TERM_BOLD "Checks:" TERM_RESET "\n");
+        const cJSON *item = NULL;
+        cJSON_ArrayForEach(item, checks) {
+            const cJSON *exit_status = cJSON_GetObjectItem(item, "exit_status");
+            if (!cJSON_IsNumber(exit_status)) {
+                ui_printf(UI_OUT, "    " TERM_DIM TERM_SYM_INFO TERM_RESET " %s " TERM_DIM "(not run)" TERM_RESET "\n",
+                          item->string);
+            } else if (cJSON_IsTrue(cJSON_GetObjectItem(item, "passed"))) {
+                ui_printf(UI_OUT, "    " TERM_GREEN TERM_SYM_SUCCESS TERM_RESET " %s\n", item->string);
+            } else {
+                ui_printf(UI_OUT, "    " TERM_RED TERM_SYM_ERROR TERM_RESET " %s " TERM_DIM "(exit %d)" TERM_RESET "\n",
+                          item->string, exit_status->valueint);
+            }
+        }
+    }
+    cJSON_Delete(checks);
 
     /* Action tree */
     if (astore != NULL) {

@@ -36,22 +36,11 @@ int message_processor_handle_response(AgentSession* session,
         }
     }
 
-    char *hook_text = message_content ? strdup(message_content) : NULL;
-    hook_dispatch_post_llm_response(&session->plugin_manager, session,
-                                     &hook_text, tool_calls, call_count);
-    if (hook_text && message_content &&
-        strcmp(hook_text, message_content) != 0) {
-        if (result->parsed.response_content) {
-            free(result->parsed.response_content);
-        } else {
-            /* Was using thinking_content as fallback; clear stale copy */
-            free(result->parsed.thinking_content);
-            result->parsed.thinking_content = NULL;
-        }
-        result->parsed.response_content = strdup(hook_text);
+    /* Visible text only: reasoning never reaches plugins. */
+    if (hook_rewrite_post_llm_text(&session->plugin_manager, session,
+                                   &result->parsed.response_content,
+                                   tool_calls, call_count))
         message_content = result->parsed.response_content;
-    }
-    free(hook_text);
 
     print_formatted_response_improved(&result->parsed);
 

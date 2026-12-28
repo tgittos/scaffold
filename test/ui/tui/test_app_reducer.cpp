@@ -107,7 +107,7 @@ static void test_progress_goes_to_its_tool(void) {
 static void test_status_and_print(void) {
     AppState s;
     reduce(s, ev::StatusPatch{.model = "gpt", .context_window = 1000,
-                              .agents = std::vector<std::pair<std::string, int>>{{"task", 3}}}, 0);
+                              .agents = std::vector<RunningWork>{{"task", 3}}}, 0);
     TEST_ASSERT_EQUAL_STRING("gpt", s.status.model.c_str());
     TEST_ASSERT_EQUAL(1000, s.status.context_window);
     TEST_ASSERT_EQUAL(1, s.status.agents.size());

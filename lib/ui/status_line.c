@@ -21,6 +21,7 @@ typedef struct {
     char id_short[5];
     char task[STATUS_AGENT_TASK_LEN];
     time_t start_time;
+    int shell;
 } AgentSummary;
 
 typedef struct {
@@ -73,6 +74,7 @@ void status_line_update_agents(int count, const StatusAgentInfo *agents) {
         if (agents[i].id) snprintf(a->id_short, sizeof(a->id_short), "%s", agents[i].id);
         if (agents[i].task) snprintf(a->task, STATUS_AGENT_TASK_LEN, "%s", agents[i].task);
         a->start_time = agents[i].start_time;
+        a->shell = agents[i].shell;
     }
     const time_t now = time(NULL);
 
@@ -89,11 +91,13 @@ void status_line_update_agents(int count, const StatusAgentInfo *agents) {
 
         const char *tasks[STATUS_MAX_AGENTS];
         int elapsed[STATUS_MAX_AGENTS];
+        int shell[STATUS_MAX_AGENTS];
         for (int i = 0; i < n; i++) {
             tasks[i] = g_status.agents[i].task;
             elapsed[i] = (int)(now - g_status.agents[i].start_time);
+            shell[i] = g_status.agents[i].shell;
         }
-        ui_status_agents(n, tasks, elapsed);
+        ui_status_agents(n, tasks, elapsed, shell);
     }
     pthread_mutex_unlock(&g_status.mutex);
 }

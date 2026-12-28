@@ -128,6 +128,7 @@ int agent_init(Agent* agent, const AgentConfig* config) {
     agent->session.mcp_trust_prompt_enabled =
         agent->config.mode == AGENT_MODE_INTERACTIVE && !agent->config.json_mode;
     agent->session.mcp_background = agent->session.mcp_trust_prompt_enabled;
+    agent->session.slash_commands_enabled = agent->config.mode == AGENT_MODE_INTERACTIVE;
     agent->session.mcp_json_summary = agent->config.json_mode;
 
     agent->session.mode_name = agent_mode_name(&agent->config);
@@ -399,11 +400,6 @@ int agent_run(Agent* agent) {
 
         case AGENT_MODE_INTERACTIVE:
         default: {
-            if (!agent->config.json_mode) {
-                ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
-                ui_printf(UI_OUT, "Type /help for commands | quit, exit, Ctrl+D to end\n\n");
-            }
-
             /* Clear stale supervisor PIDs from previous sessions */
             {
                 goal_store_t *gs = services_get_goal_store(agent->services);
@@ -413,13 +409,17 @@ int agent_run(Agent* agent) {
                 }
             }
 
+            slash_commands_init(&agent->session);
             ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
+            if (!agent->config.json_mode) {
+                ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");
+                ui_printf(UI_OUT, "Type /help for commands | quit, exit, Ctrl+D to end\n\n");
+            }
             status_line_init();
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);
             repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
 
-            slash_commands_init(&agent->session);
             session_mcp_start_background(&agent->session);
 
             session_start_message_polling(&agent->session);

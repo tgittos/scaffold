@@ -568,6 +568,43 @@ void test_serial_batch_skips_tools_after_interrupt(void) {
     free_calls(calls, 2);
     free_results(results, 2);
 }
+/* A Ctrl+C that cut the pre_tool_execute hook short leaves the tool unrun,
+ * so a policy plugin cannot be skipped by pressing it. */
+void test_dispatch_does_not_start_tool_after_interrupt(void) {
+    register_recording_tool(&session.tools, "write_file");
+    g_unprompted_runs = 0;
+    ToolCall call = make_call("c1", "write_file", "{\"path\": \"/tmp/x\", \"content\": \"x\"}");
+    ToolResult result = {0};
+
+    interrupt_handler_trigger();
+    tool_batch_dispatch(&session, &call, &result);
+
+    TEST_ASSERT_EQUAL_INT(0, g_unprompted_runs);
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_EQUAL_STRING("c1", result.tool_call_id);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "\"interrupted\""));
+    free_calls(&call, 1);
+    free_results(&result, 1);
+}
+
+/* Another worker in the batch may acknowledge the interrupt first; the tool
+ * still must not start. */
+void test_dispatch_does_not_start_tool_after_acknowledged_interrupt(void) {
+    register_recording_tool(&session.tools, "write_file");
+    g_unprompted_runs = 0;
+    ToolCall call = make_call("c1", "write_file", "{\"path\": \"/tmp/x\", \"content\": \"x\"}");
+    ToolResult result = {0};
+
+    interrupt_handler_trigger();
+    interrupt_acknowledge();
+    tool_batch_dispatch(&session, &call, &result);
+
+    TEST_ASSERT_EQUAL_INT(0, g_unprompted_runs);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "\"interrupted\""));
+    free_calls(&call, 1);
+    free_results(&result, 1);
+}
+
 /* Read end of a pipe standing in for the terminal; the watcher tool scans it
  * for the instant tool's result line while the batch is still running. */
 static int g_display_fd = -1;
@@ -677,6 +714,8 @@ int main(void) {
     RUN_TEST(test_formerly_gated_tools_run_without_approval);
     RUN_TEST(test_non_thread_safe_falls_back_to_serial);
     RUN_TEST(test_serial_batch_skips_tools_after_interrupt);
+    RUN_TEST(test_dispatch_does_not_start_tool_after_interrupt);
+    RUN_TEST(test_dispatch_does_not_start_tool_after_acknowledged_interrupt);
     RUN_TEST(test_parallel_result_shown_when_its_tool_finishes);
     RUN_TEST(test_serial_result_shown_when_its_tool_finishes);
     RUN_TEST(test_tool_cache_thread_safety);

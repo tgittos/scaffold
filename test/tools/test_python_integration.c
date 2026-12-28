@@ -11,6 +11,7 @@
 #include "util/interrupt.h"
 #include "../test_fs_utils.h"
 #include <cJSON.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -427,6 +428,67 @@ static long elapsed_ms(const struct timespec *t0, const struct timespec *t1) {
     return (t1->tv_sec - t0->tv_sec) * 1000 + (t1->tv_nsec - t0->tv_nsec) / 1000000;
 }
 
+/* Runs one tool call on its own thread and writes a byte to done_fd when it
+ * returns, so the caller can wait for it with a bound. */
+typedef struct {
+    int (*execute)(const ToolCall *, ToolResult *);
+    ToolCall call;
+    ToolResult result;
+    int done_fd;
+} ToolWorker;
+
+static void *run_tool_worker(void *arg) {
+    ToolWorker *w = (ToolWorker *)arg;
+    w->execute(&w->call, &w->result);
+    (void)!write(w->done_fd, "d", 1);
+    return NULL;
+}
+
+static int wait_readable(int fd, int timeout_ms) {
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    return poll(&p, 1, timeout_ms) == 1;
+}
+
+/* Bound far above the expected time: a cancelled tool returns in
+ * milliseconds, one that ignores the cancel never does. */
+#define CANCEL_BOUND_MS 30000
+
+/* Starts the worker and, `presses` times, waits for a byte on ready_fd and
+ * raises the interrupt, then waits for the tool to return. A tool that never
+ * returns cannot be joined, so the process cannot continue. */
+static void cancel_running_tool(ToolWorker *w, int ready_fd, int presses) {
+    int done[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(done));
+    w->done_fd = done[1];
+    pthread_t thread;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&thread, NULL, run_tool_worker, w));
+    for (int i = 0; i < presses; i++) {
+        char byte;
+        if (!wait_readable(ready_fd, CANCEL_BOUND_MS) || read(ready_fd, &byte, 1) != 1) {
+            printf("%s:%d:%s:FAIL: tool never reached press %d\n", __FILE__, __LINE__, __func__, i + 1);
+            fflush(stdout);
+            _exit(1);
+        }
+        interrupt_handler_trigger();
+    }
+    if (!wait_readable(done[0], CANCEL_BOUND_MS)) {
+        printf("%s:%d:%s:FAIL: tool ignored the interrupt\n", __FILE__, __LINE__, __func__);
+        fflush(stdout);
+        _exit(1);
+    }
+    pthread_join(thread, NULL);
+    interrupt_clear();
+    close(done[0]);
+    close(done[1]);
+}
+
+static int g_progress_ready_fd = -1;
+
+static void signal_progress_ready(const char *line) {
+    (void)line;
+    (void)!write(g_progress_ready_fd, "r", 1);
+}
+
 /* The pipeline's subshell outlives a direct kill of sh and touches the
  * sentinel when its sleep ends; only a process-group kill prevents that. */
 void test_shell_tool_cancel_kills_process_group(void) {
@@ -434,30 +496,239 @@ void test_shell_tool_cancel_kills_process_group(void) {
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
     unlink("/tmp/sf_cancel");
 
-    interrupt_handler_trigger();
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    ToolCall call = {
-        .id = "sf-cancel",
-        .name = "shell",
-        .arguments = "{\"command\": \"(echo start; sleep 5; touch /tmp/sf_cancel; echo end) | cat\"}"
+    int ready[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(ready));
+    g_progress_ready_fd = ready[1];
+    sys_python_set_progress_sink_for_test(signal_progress_ready);
+    ToolWorker w = {
+        .execute = execute_python_file_tool_call,
+        .call = {
+            .id = "sf-cancel",
+            .name = "shell",
+            .arguments = "{\"command\": \"(echo start; sleep 5; touch /tmp/sf_cancel; echo end) | cat\"}"
+        },
     };
-    ToolResult result = {0};
-    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    interrupt_clear();
+    cancel_running_tool(&w, ready[0], 1);
+    sys_python_set_progress_sink_for_test(NULL);
+    close(ready[0]);
+    close(ready[1]);
 
-    TEST_ASSERT_LESS_THAN_INT(2000, elapsed_ms(&t0, &t1));
-    TEST_ASSERT_NOT_NULL(result.result);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "\"cancelled\": true"),
+    TEST_ASSERT_NOT_NULL(w.result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(w.result.result, "\"cancelled\": true"),
         "cancelled tool result must carry the cancelled marker");
     sleep(6);
     TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access("/tmp/sf_cancel", F_OK),
         "cancel must kill the whole process group");
 
+    free(w.result.tool_call_id);
+    free(w.result.result);
+    python_cleanup_tool_files();
+}
+
+static void write_text_file(const char *path, const char *content);
+
+static void run_python_or_fail(const char *code) {
+    PythonExecutionParams params = {0};
+    params.code = strdup(code);
+    params.timeout_seconds = PYTHON_DEFAULT_TIMEOUT;
+    PythonExecutionResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_code(&params, &result));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result.success, result.exception);
+    cleanup_python_params(&params);
+    cleanup_python_result(&result);
+}
+
+/* Further Ctrl+C presses can interrupt the kill itself; the stub raises
+ * KeyboardInterrupt on its first two calls, as such presses would, and the
+ * group must still die. */
+void test_shell_cancel_kills_group_when_kill_is_interrupted(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    run_python_or_fail(
+        "_shell_kill_tree_real = _shell_kill_tree\n"
+        "_shell_kill_tree_raises = [2]\n"
+        "def _shell_kill_tree(proc):\n"
+        "    if _shell_kill_tree_raises[0] > 0:\n"
+        "        _shell_kill_tree_raises[0] -= 1\n"
+        "        raise KeyboardInterrupt\n"
+        "    _shell_kill_tree_real(proc)\n");
+    unlink("/tmp/sf_cancel_retry");
+
+    int ready[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(ready));
+    g_progress_ready_fd = ready[1];
+    sys_python_set_progress_sink_for_test(signal_progress_ready);
+    ToolWorker w = {
+        .execute = execute_python_file_tool_call,
+        .call = {
+            .id = "sf-cancel-retry",
+            .name = "shell",
+            .arguments = "{\"command\": \"(echo start; sleep 5; touch /tmp/sf_cancel_retry) | cat\"}"
+        },
+    };
+    cancel_running_tool(&w, ready[0], 1);
+    sys_python_set_progress_sink_for_test(NULL);
+    close(ready[0]);
+    close(ready[1]);
+    run_python_or_fail(
+        "assert _shell_kill_tree_raises[0] == 0\n"
+        "_shell_kill_tree = _shell_kill_tree_real\n");
+
+    TEST_ASSERT_NOT_NULL(w.result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(w.result.result, "\"cancelled\": true"), w.result.result);
+    sleep(6);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access("/tmp/sf_cancel_retry", F_OK),
+        "an interrupted kill must still kill the whole process group");
+
+    free(w.result.tool_call_id);
+    free(w.result.result);
+    python_cleanup_tool_files();
+}
+
+static void load_spin_tool(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    char path[512];
+    snprintf(path, sizeof(path), "%s/spin_forever.py", python_get_tools_dir());
+    write_text_file(path,
+        "import os\n"
+        "\n"
+        "def spin_forever(ready_fd: int, spin: bool = True):\n"
+        "    \"\"\"Write one byte to ready_fd, then loop in pure Python while spin.\n"
+        "\n"
+        "    Args:\n"
+        "        ready_fd: Descriptor written once the loop starts\n"
+        "        spin: Loop forever when true\n"
+        "    \"\"\"\n"
+        "    os.write(ready_fd, b'r')\n"
+        "    while spin:\n"
+        "        pass\n"
+        "    return 'done'\n");
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+}
+
+static void assert_interrupted(const ToolResult *result) {
+    TEST_ASSERT_NOT_NULL(result->result);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, result->success, result->result);
+    TEST_ASSERT_EQUAL_STRING("{\"error\": \"interrupted\", \"message\": \"Cancelled by user\"}",
+                             result->result);
+}
+
+/* Raising the interrupt stops a file tool that never polls for it, and the
+ * interpreter carries no pending exception into the next call. */
+void test_cancel_stops_pure_python_file_tool(void) {
+    load_spin_tool();
+    int ready[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(ready));
+    char args[64];
+    snprintf(args, sizeof(args), "{\"ready_fd\": %d}", ready[1]);
+    ToolWorker w = {
+        .execute = execute_python_file_tool_call,
+        .call = { .id = "spin", .name = "spin_forever", .arguments = args },
+    };
+    cancel_running_tool(&w, ready[0], 1);
+    assert_interrupted(&w.result);
+    free(w.result.tool_call_id);
+    free(w.result.result);
+
+    snprintf(args, sizeof(args), "{\"ready_fd\": %d, \"spin\": false}", ready[1]);
+    ToolCall next = { .id = "spin-next", .name = "spin_forever", .arguments = args };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&next, &result));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result.success, result.result);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "done"));
     free(result.tool_call_id);
     free(result.result);
+
+    close(ready[0]);
+    close(ready[1]);
     python_cleanup_tool_files();
+}
+
+/* A cancelled python call reports the interrupt along with what the script
+ * printed before it. */
+static void assert_script_interrupted(const ToolResult *result, const char *expected_stdout) {
+    TEST_ASSERT_NOT_NULL(result->result);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, result->success, result->result);
+    cJSON *parsed = cJSON_Parse(result->result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(parsed, result->result);
+    TEST_ASSERT_EQUAL_STRING("interrupted", cJSON_GetObjectItem(parsed, "error")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("Cancelled by user", cJSON_GetObjectItem(parsed, "message")->valuestring);
+    cJSON *out = cJSON_GetObjectItem(parsed, "stdout");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsString(out), result->result);
+    TEST_ASSERT_EQUAL_STRING(expected_stdout, out->valuestring);
+    cJSON_Delete(parsed);
+}
+
+/* A script that swallows the first KeyboardInterrupt stops on the next
+ * press. */
+void test_second_press_stops_script_that_swallows_interrupt(void) {
+    int ready[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(ready));
+    char args[320];
+    snprintf(args, sizeof(args),
+             "{\"code\": \"import os\\nos.write(%d, b'r')\\ntry:\\n    while True:\\n        pass\\n"
+             "except BaseException:\\n    pass\\nos.write(%d, b'r')\\nwhile True:\\n    pass\\n\", \"timeout\": 300}",
+             ready[1], ready[1]);
+    ToolWorker w = {
+        .execute = execute_python_tool_call,
+        .call = { .id = "py-swallow", .name = "python", .arguments = args },
+    };
+    cancel_running_tool(&w, ready[0], 2);
+    assert_script_interrupted(&w.result, "");
+    free(w.result.tool_call_id);
+    free(w.result.result);
+    close(ready[0]);
+    close(ready[1]);
+}
+
+/* A KeyboardInterrupt the tool raises itself, with no cancel, is a failure
+ * of the tool, not a user cancel. */
+void test_file_tool_keyboard_interrupt_without_cancel_is_failure(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    char path[512];
+    snprintf(path, sizeof(path), "%s/raise_interrupt.py", python_get_tools_dir());
+    write_text_file(path,
+        "def raise_interrupt():\n"
+        "    \"\"\"Raise KeyboardInterrupt.\"\"\"\n"
+        "    raise KeyboardInterrupt\n");
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    ToolCall call = { .id = "ki", .name = "raise_interrupt", .arguments = "{}" };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NULL_MESSAGE(strstr(result.result, "Cancelled by user"), result.result);
+    free(result.tool_call_id);
+    free(result.result);
+    unlink(path);
+    python_cleanup_tool_files();
+}
+
+/* The python tool is stopped by the interrupt long before its timeout. */
+void test_cancel_stops_python_tool_script(void) {
+    int ready[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(ready));
+    char args[160];
+    snprintf(args, sizeof(args),
+             "{\"code\": \"import os\\nprint('ran')\\nos.write(%d, b'r')\\nwhile True:\\n    pass\\n\", \"timeout\": 300}",
+             ready[1]);
+    ToolWorker w = {
+        .execute = execute_python_tool_call,
+        .call = { .id = "py-spin", .name = "python", .arguments = args },
+    };
+    cancel_running_tool(&w, ready[0], 1);
+    assert_script_interrupted(&w.result, "ran\n");
+    free(w.result.tool_call_id);
+    free(w.result.result);
+    close(ready[0]);
+    close(ready[1]);
+
+    ToolCall next = { .id = "py-next", .name = "python", .arguments = "{\"code\": \"print(6 * 7)\"}" };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_tool_call(&next, &result));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result.success, result.result);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "42"));
+    free(result.tool_call_id);
+    free(result.result);
 }
 
 void test_shell_tool_timeout_kills_process_group(void) {
@@ -1859,17 +2130,18 @@ void test_script_lists_tools(void) {
     script_session_teardown();
 }
 
+/* The interrupt raised by a nested tool stops the script even though it
+ * makes no further tool call. */
 void test_script_stops_on_interrupt(void) {
     script_session_setup();
     cJSON *r = run_script(
-        "tools.interrupt_c(n=1)\n"
         "print('first')\n"
-        "tools.echo_c(n=2)\n"
-        "print('second')\n");
-    TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(r, "success")));
+        "tools.interrupt_c(n=1)\n"
+        "while True:\n"
+        "    pass\n");
+    TEST_ASSERT_EQUAL_STRING("interrupted", cJSON_GetObjectItem(r, "error")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("Cancelled by user", cJSON_GetObjectItem(r, "message")->valuestring);
     TEST_ASSERT_EQUAL_STRING("first\n", script_stdout(r));
-    TEST_ASSERT_NOT_NULL(strstr(cJSON_GetObjectItem(r, "exception")->valuestring,
-                                "KeyboardInterrupt"));
     cJSON_Delete(r);
     interrupt_clear();
     script_session_teardown();
@@ -1920,8 +2192,13 @@ int main(void) {
     RUN_TEST(test_shell_background_returns_task_id);
     RUN_TEST(test_shell_reports_progress_lines);
     RUN_TEST(test_shell_tool_cancel_kills_process_group);
+    RUN_TEST(test_shell_cancel_kills_group_when_kill_is_interrupted);
     RUN_TEST(test_shell_tool_timeout_kills_process_group);
     RUN_TEST(test_shell_tool_ignores_cleared_flag);
+    RUN_TEST(test_file_tool_keyboard_interrupt_without_cancel_is_failure);
+    RUN_TEST(test_cancel_stops_pure_python_file_tool);
+    RUN_TEST(test_cancel_stops_python_tool_script);
+    RUN_TEST(test_second_press_stops_script_that_swallows_interrupt);
     RUN_TEST(test_python_tool_docstring_parsing);
     RUN_TEST(test_sys_module_accessible);
     RUN_TEST(test_pip_version_key_ordering);

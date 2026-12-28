@@ -11,7 +11,7 @@ The primary way to install plugins is by downloading pre-built binaries from Git
 ```bash
 # Download a plugin from its GitHub Release
 curl -L -o ~/.local/scaffold/plugins/session-transcript \
-  https://github.com/tgittos/scaffold/releases/download/plugin-session-transcript-v1.0.0/session-transcript
+  https://github.com/tgittos/scaffold/releases/download/plugin-session-transcript-v0.0.1/session-transcript
 chmod +x ~/.local/scaffold/plugins/session-transcript
 ```
 
@@ -32,13 +32,22 @@ Scaffold discovers plugins on startup. Restart scaffold after adding or removing
 
 Each plugin is versioned independently using namespaced git tags in the format `plugin-<name>-v*` (e.g., `plugin-session-transcript-v1.2.0`). The build system compiles the version from the git tag into the plugin binary, making it available in the plugin's manifest during the initialize handshake.
 
+### Plugin protocol
+
+Scaffold sends its plugin protocol version in `initialize`; this scaffold sends `2`. A plugin that needs a newer protocol than the one it is sent answers `initialize` with a JSON-RPC error and is not loaded; scaffold prints `Warning: plugin <path> not loaded: <message>`. A plugin names the protocol it needs in its manifest's `protocol_version`.
+
+| Protocol | Adds |
+|----------|------|
+| 1 | Hooks, tools, `priority` |
+| 2 | Commands, plugin-initiated messages (`input/submit`, `status/set`, `notice`), `notice` in replies, `notifications/cancelled` and `notifications/interrupt` |
+
 ### GitHub Releases
 
-Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases do not include plugins. Plugin releases are never marked as the repository's latest release, which `scaffold --update` reads.
+Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases do not include plugins. Plugin releases are never marked as the repository's latest release, which `scaffold --update` reads. Each release's notes end with a `Plugin protocol: <n>` line, the plugin's manifest `protocol_version` (1 when it names none).
 
 ### Update checking
 
-Scaffold checks for plugin updates at startup by querying GitHub Releases for each installed plugin. Users can also check and update manually:
+Scaffold checks for plugin updates at startup by querying GitHub Releases for each installed plugin. A release whose `Plugin protocol` is newer than scaffold's is passed over for the newest release scaffold can load. Users can also check and update manually:
 
 - `scaffold --check-plugin-updates` — Query GitHub Releases for newer versions of all installed plugins and report available updates.
 - `scaffold --update-plugins` — Download and install the latest versions of all plugins from GitHub Releases, replacing the existing binaries in `~/.local/scaffold/plugins/`.
@@ -46,8 +55,8 @@ Scaffold checks for plugin updates at startup by querying GitHub Releases for ea
 ## How it works
 
 1. Scaffold scans `~/.local/scaffold/plugins/` for executable files (hidden files are skipped)
-2. Each plugin is spawned as a child process with stdin/stdout pipes. Its environment holds only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, `HERDR_ENV`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID`; stderr goes to `/dev/null`
-3. Scaffold sends an `initialize` request; the plugin responds with its manifest (name, hooks, tools, priority)
+2. Each plugin is spawned as a child process with stdin/stdout pipes. Its environment holds only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, `HERDR_ENV`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `XDG_RUNTIME_DIR` and `PULSE_SERVER`; stderr goes to `/dev/null`
+3. Scaffold sends an `initialize` request; the plugin responds with its manifest (name, hooks, tools, commands, priority)
 4. Plugin-provided tools are registered in the tool registry as `plugin_<name>_<tool>`
 5. During the agent loop, scaffold dispatches hook events to subscribed plugins
 6. On shutdown, scaffold sends a `shutdown` message, then SIGTERM, then SIGKILL if needed
@@ -61,7 +70,7 @@ All messages are JSON-RPC 2.0, newline-terminated, over stdin/stdout. One JSON o
 Scaffold sends:
 
 ```json
-{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":1,"mode":"repl","session_id":"3f2c..."},"id":1}
+{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":2,"mode":"repl","session_id":"3f2c..."},"id":1}
 ```
 
 `mode` is the kind of session the plugin runs in; `session_id` is the session's UUID. Both are omitted when unknown (for example, when scaffold starts plugins only to check for updates).
@@ -77,12 +86,19 @@ Scaffold sends:
 
 A plugin that only makes sense in an interactive session should do nothing unless `mode` is `repl`.
 
+A plugin that needs a newer protocol than `params.protocol_version` (absent means 1) answers with an error instead of a manifest:
+
+```json
+{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"needs a newer scaffold (plugin protocol 2); run scaffold --update"}}
+```
+
 Plugin responds with its manifest:
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{
   "name":"my-plugin",
   "version":"1.0.0",
+  "protocol_version":2,
   "description":"What this plugin does",
   "hooks":["context_enhance","post_user_input"],
   "tools":[
@@ -105,10 +121,34 @@ Manifest fields:
 |-------|----------|---------|-------------|
 | `name` | yes | -- | Plugin identifier. Must not contain underscores. |
 | `version` | no | `"0.0.0"` | Semantic version string |
+| `protocol_version` | no | `1` | Plugin protocol the plugin needs (see [Plugin protocol](#plugin-protocol)) |
 | `description` | no | `""` | Human-readable description |
 | `hooks` | no | `[]` | Hook names this plugin subscribes to |
 | `tools` | no | `[]` | Tools this plugin provides |
+| `commands` | no | `[]` | Slash commands this plugin provides |
 | `priority` | no | `500` | Execution order (lower runs first) |
+
+### Commands
+
+A plugin can add slash commands (`/deploy`) through the manifest's `commands` array:
+
+```json
+{
+  "commands": [
+    {"name":"deploy","description":"Deploy the thing","turn":false,"timeout_ms":5000}
+  ]
+}
+```
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `name` | yes | -- | Letter-start, 1-64 chars, `[a-zA-Z0-9-]` (same rules as tools) |
+| `description` | no | `""` | Shown in the slash picker |
+| `turn` | no | `false` | When true the command runs on the async executor as an unsaved turn (like `/recap`): output is printed at the end, no streaming |
+| `timeout_ms` | no | `5000` | Timeout for the `command/execute` request. Capped at `120000` with `turn: true`, `5000` otherwise: a non-turn command blocks the REPL while it runs |
+
+- Built-in commands win name collisions; plugin-vs-plugin and intra-plugin duplicates are first-registered-wins. A refused registration prints a warning and the plugin keeps the rest of its manifest.
+- Commands are registered when the REPL starts (including `--json`). One-shot runs get no plugin commands, consistent with built-ins.
 
 ### Hook events
 
@@ -130,6 +170,8 @@ Actions:
 | `stop` | Halt the hook chain. For `pre_tool_execute`, the plugin provides the tool result. |
 | `skip` | Discard the event entirely (`post_user_input` only) |
 
+Any hook response may add `"notice":"text"`. Scaffold prints it once as `<plugin name>: <notice>` in the transcript, as a warning: the first line only, cut to 512 bytes, with control characters removed (a tab becomes a space) and invalid UTF-8 replaced. An empty or non-string `notice` is ignored. It is independent of `action` and of the hook's other fields, and is never sent to the model or stored in conversation history. A plugin can only send a notice in a reply, so a failure that happens after it replied is reported on its next hook reply.
+
 ### Tool execution
 
 When the LLM calls a plugin tool, scaffold sends:
@@ -150,6 +192,49 @@ On error:
 {"jsonrpc":"2.0","id":3,"result":{"success":false,"result":"error message"}}
 ```
 
+### Command execution
+
+When the user runs a plugin command, scaffold sends the raw string after the command name as `args`; the plugin parses it:
+
+```json
+{"jsonrpc":"2.0","method":"command/execute","params":{"name":"deploy","args":"staging --fast"},"id":5}
+```
+
+Plugin responds with output:
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"output":"deployed"}}
+```
+
+or an error:
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"error":"deploy failed"}}
+```
+
+- `output` is printed and the command succeeds. A non-empty `error` wins: it is printed to stderr as `Error: /<command>: plugin '<name>': <error>`, the command fails, and `output`/`submit` are ignored. `error` is the plugin's only failure signal; a top-level JSON-RPC `error` object is handled defensively, not required. A response with none of `output`, `submit` or `error` fails with `plugin returned no output`.
+- A turn command may add `"submit":"text"`. When its turn completes, the REPL sends that text as the next user message (never as a slash command). `submit` from a non-turn command is ignored with a warning.
+- Any response may add `"notice":"text"`, shown under the same rules as a hook notice (`<plugin name>: <notice>`, first line, control characters removed, never sent to the model). It is independent of `output`, `submit` and `error`; a command uses it, for example, to report a rejected config.
+- Plugins never write to the terminal; all output flows through scaffold.
+- A command waits at most its `timeout_ms`; every other request keeps 5000. Responses must echo the request's `id`: scaffold discards a response whose `id` does not match, so an answer sent after the timeout is dropped.
+- Turn commands run as an unsaved turn with one output at the end. Ctrl-C abandons the in-flight request and the turn ends as cancelled, like any other turn; scaffold sends the plugin `notifications/cancelled` (see [Cancellation](#cancellation)) and discards its eventual answer. Ctrl-C while lines are queued behind the command only returns them to the prompt: the command keeps running.
+- A plugin command typed while a turn is running is queued and runs when that turn ends.
+- Scaffold sends a plugin nothing new until it has abandoned the current request, so a line readable on stdin while a request is in progress means that request was abandoned. A plugin doing long work should poll stdin and stop early.
+
+### Cancellation
+
+When scaffold abandons a request without an answer while the plugin's stdout is still open, it writes one notification to the plugin's stdin:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5,"reason":"cancelled"}}
+```
+
+- `requestId` is the `id` of the abandoned request; `reason` is `cancelled` (Ctrl-C), `timeout` (no answer within the request's timeout) or `error` (scaffold could not read an answer, for example one over the 10 MB response limit). This is MCP's cancellation notification.
+- The plugin should stop the work for `requestId`. An answer it still sends is discarded.
+- An answered request never gets one.
+- It carries no `id`, so the plugin must not reply to it; a plugin that does not know the method ignores it.
+- Scaffold never blocks on the write: when the plugin's stdin pipe is full, the notification is dropped.
+
 ### Shutdown
 
 ```json
@@ -161,6 +246,44 @@ On error:
 ```
 
 The plugin should exit after responding.
+
+### Plugin-initiated messages
+
+A plugin may write these JSON-RPC notifications (no `id`) on stdout at any time, between requests, while a request is in progress, and while scaffold is idle at the prompt. The interactive REPL reads them as they arrive; other modes read them only while a request to that plugin is in progress. Scaffold handles each plugin's messages in the order it wrote them and never replies to them. A line without an `id` that is none of these is discarded.
+
+```json
+{"jsonrpc":"2.0","method":"input/submit","params":{"text":"..."}}
+```
+
+- The text becomes a user message, exactly as if the user had typed it and pressed Enter, except that it is never parsed as a command: `/help` or `quit` reaches the model as text.
+- At an idle prompt it starts a turn and shows in the transcript like a typed line. During a running turn it steers that turn, like a line typed then; without a steering queue it waits for the turn to end.
+- Empty or whitespace-only text is ignored.
+- Only the interactive REPL accepts it. One-shot, `--json`, piped input, subagents, workers and supervisors drop it, with one debug log line per plugin.
+
+```json
+{"jsonrpc":"2.0","method":"status/set","params":{"text":"..."}}
+```
+
+- Sets the plugin's segment of the status footer; `""` clears it.
+- The text is cut to its first line and 32 display columns, with control characters removed (a tab becomes a space) and invalid UTF-8 replaced.
+- Segments appear at the start of the footer in plugin load order, two spaces apart.
+- A plugin's segment is cleared when it exits or is shut down.
+
+```json
+{"jsonrpc":"2.0","method":"notice","params":{"text":"..."}}
+```
+
+- Printed as `<plugin name>: <text>` under the same rules as a hook reply's `notice`.
+
+Scaffold sends one notification of its own, on every Ctrl-C press in the interactive REPL, idle or mid-turn, to every running plugin:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/interrupt"}
+```
+
+- It is in addition to Ctrl-C's usual effect, including `notifications/cancelled` for an abandoned request.
+- It never arrives while a request to that plugin is in progress: a press during one is sent when the request ends.
+- Scaffold never blocks on the write: when the plugin's stdin pipe is full, it is dropped with a warning.
 
 ## Hooks
 
@@ -200,7 +323,7 @@ Use cases: prompt modification, request logging, analytics.
 
 ### post_llm_response
 
-Fires after the LLM responds, before display and tool execution.
+Fires after each LLM round completes, before tool execution. Streamed text is already on screen; `text` is the visible text only, never reasoning. A returned `text` replaces the stored text, and the displayed text when the round was not streamed; it is ignored when the round had no visible text.
 
 Request params: `{"text":"response text","tool_calls":[{"name":"...","arguments":"..."}]}`
 
@@ -234,7 +357,7 @@ Use cases: result transformation, logging, side effects.
 
 Fires once when a REPL turn has fully settled, however it ended: normal completion, Ctrl+C, or an error (including a full context window). Compaction retries and steering lines folded into the running turn belong to the same turn; a queued follow-up that starts afterwards is a new turn with its own `turn_end`. The hook runs before the next turn can start.
 
-Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`
+Request params: `{"status":"completed"}`, where `status` is `completed`, `interrupted` or `error`. A turn cancelled with Ctrl+C still delivers `turn_end` with `interrupted`; a further Ctrl+C while scaffold waits for the response abandons it and sends `notifications/cancelled`.
 
 Response fields: `{"action":"continue"}`. The response is ignored; stop/skip have no effect.
 
@@ -256,10 +379,24 @@ Plugin tools are registered as `plugin_<pluginname>_<toolname>`. For example, a 
 
 Plugin names must not contain underscores, forward slashes, or backslashes, and must be 1-64 characters. This is enforced during the handshake -- plugins with invalid names are rejected. The first `_` after the `plugin_` prefix is used as the delimiter for tool routing.
 
+## Environment and limits
+
+The plugin process's environment holds only the variables listed under "How it works"; every other variable, including credentials, is withheld. `XDG_RUNTIME_DIR` and `PULSE_SERVER` let a plugin reach the user's audio server.
+
+Each plugin process runs with these resource limits:
+
+- `RLIMIT_AS`: 512 MB of virtual memory
+- `RLIMIT_CPU`: 30 seconds of CPU time. This is the plugin process's lifetime budget, not a per-request limit; the kernel kills the process when it is spent.
+- `RLIMIT_FSIZE`: 50 MB per file
+
+There is no process-count limit, so a plugin can spawn child processes. They share the plugin's process group, and shutdown signals the whole group (SIGTERM, then SIGKILL after up to 1 s), so they stop with the plugin. If scaffold dies without shutting down, the plugin sees EOF on stdin; a plugin that starts long-running children should stop them when that happens.
+
 ## Limits
 
 - Maximum 16 plugins
 - 5-second timeout per hook response (plugin is skipped on timeout)
+- Ctrl+C abandons the hook or tool request in flight: the plugin has already received it, gets `notifications/cancelled`, and its answer is discarded. A plugin tool cut short returns `{"error": "interrupted", "message": "Cancelled by user"}`, and a tool whose `pre_tool_execute` hook was cut short does not run
+- Each plugin runs in its own session, so the terminal's Ctrl+C and Ctrl+Z reach scaffold, not the plugin
 - Plugins that fail the handshake are killed and skipped
 
 ## Error handling
@@ -300,6 +437,52 @@ cp out/plugins/session-transcript ~/.local/scaffold/plugins/
 
 Transcripts are written to `~/.local/scaffold/transcripts/` (one markdown file per session).
 
+### Speak
+
+Reads the agent's final answers aloud through an OpenAI-compatible `/v1/audio/speech` endpoint. Source is in `plugins/speak/`.
+
+- `/speak` turns speech on: it plays "Speech on." and prints `Speech on. Answers will be read aloud.`, or prints `speech failed: <reason>` and stays off. `/speak` again turns it off. `/speak stop` silences the current answer and leaves speech on. Speech starts off in every session.
+- The model can switch speech itself with the `speak_mode` tool (`{"on": boolean}`; result `{"speak_mode":"on"}` or `{"speak_mode":"off"}`). On does what `/speak` does, but checks the endpoint with a 2 s connect only (the tool call has 5 s), reporting `speech failed: <reason>` when it cannot connect, and plays no "Speech on."; on while on and off while off succeed unchanged; off stops playback. Every `context_enhance` call appends one line to the dynamic context saying whether speak mode is on (with a request to keep answers short and free of tables, code blocks and long lists) or off.
+- A final answer is a round with visible text and no tool calls; text in rounds that call tools is not spoken. Code blocks are announced as "code block" and bare URLs as "link"; markdown punctuation is dropped. Each paragraph is synthesized and played in turn while the agent carries on.
+- A new answer replaces one still playing. A new user message, an interrupted turn, `/speak` off and scaffold exiting stop playback.
+- Failures after `/speak` is on are appended to `~/.local/scaffold/logs/speak.log`, one line each starting with a local `YYYY-MM-DD HH:MM:SS` timestamp. A connection failure names the endpoint, for example `Couldn't connect to server (http://127.0.0.1:17801/v1/audio/speech)`; a player failure names the player and the first line of its stderr, for example `paplay failed: exit 1: Connection failure: Connection refused`. Scaffold never prints the `api_key` value, and everything in `endpoint` up to its last `@`, and its query string and fragment, are removed from messages and the log; a server's error body is shown as returned. The most recent failed answer also shows on screen with the next hook reply (the next message or round) as `speak: last answer wasn't spoken: <reason>`, once; a later success shows nothing.
+
+Requirements: on Linux, `pulseaudio-utils` (`paplay`) or `pipewire-bin` (`pw-play`); `/speak` reports which to install when neither is on `PATH`. Nothing extra on macOS (`afplay`).
+
+Configuration via `~/.local/scaffold/speak.conf` (defaults shown; `speed` 0.25–4.0, `max_time` 1–25 seconds per paragraph; an invalid value keeps the current one):
+
+```
+endpoint=http://127.0.0.1:17801/v1/audio/speech
+model=mlx-community--Kokoro-82M-bf16
+voice=af_heart
+speed=1.0
+api_key=
+max_time=25
+response_format=
+```
+
+Settings `/speak` can't use are reported when it turns speech on, as `speak.conf: speed=9 rejected, keeping 1; unknown key bogus; line 3 not understood`, and appended to `speak.log`. A rejected setting keeps its previous value. The same text is shown again only if it changes; a clean file resets that. A rejected `api_key` names the key only. A line longer than 1023 bytes, or containing a NUL byte, is skipped whole and reported as `line N too long` or `line N has a NUL byte`.
+
+`response_format` is unset by default and then sent in no request; `wav` or `mp3` is sent as `response_format` and names the audio file's extension. Any other value is ignored.
+
+With `api_key` set, requests send `Authorization: Bearer <key>`. Only `http` and `https` endpoints are used; any other scheme fails with `Unsupported protocol (<endpoint>)`.
+
+Setup: speak needs a server that implements `POST /v1/audio/speech` (JSON `model`, `input`, `voice`, optional `speed` and `response_format`) and answers with audio bytes. Fill the keys in from the provider's docs or model listing:
+
+- `endpoint`: the full speech URL, path included. The defaults point at a local server on `127.0.0.1:17801`.
+- `model`: a text-to-speech model ID the server lists. `voice`: a voice that model accepts.
+- `api_key`: needed when the provider requires an API key; it is sent as a bearer token. A server that needs none can leave it empty.
+- `response_format`: `wav` or `mp3`, whichever the server can return. Unset means the server's default, and some servers then return raw PCM, which can't be played.
+
+Check it by running `/speak` and listening for "Speech on."; on failure it prints `speech failed: <reason>` and the reason says what to fix. `Couldn't connect to server (<endpoint>)` means `endpoint`. `HTTP 401` or `HTTP 403` means `api_key`. `HTTP 400` or `HTTP 404` means `model`, `voice` or `response_format`; the server's message follows. `paplay failed: exit 1: ...` or the `pw-play` equivalent means the player can't read the audio, so change `response_format`; on Linux `paplay` reads MP3 only through libsndfile 1.2 or newer (Ubuntu 24.04 and Debian 12 verified, Ubuntu 22.04's 1.0.31 can't). `speak.conf` is re-read each time `/speak` turns speech on, so after editing it run `/speak` off and on.
+
+Build and install (version is compiled in from git tags via `plugin-speak-v*`):
+
+```bash
+make plugins
+cp out/plugins/speak ~/.local/scaffold/plugins/
+```
+
 ### herdr state
 
 Reports the agent's state to [herdr](https://herdr.dev), the terminal workspace manager, so the pane running scaffold shows whether the agent is working or idle. Source is in `plugins/herdr-state/`.
@@ -313,6 +496,44 @@ Build and install (version is compiled in from git tags via `plugin-herdr-state-
 ```bash
 make plugins
 cp out/plugins/herdr-state ~/.local/scaffold/plugins/
+```
+
+### Voice capture
+
+Hands-free voice conversation through the default input device. Source is in `plugins/voice-capture/`. `/listen` toggles listening, with the notices "Listening: speak, then pause. Say or type /listen to stop." and "Listening off."; the footer shows `🎤 listening` while it is on. The agent can turn it on or off with the `listen_mode` tool (`{"on": boolean}`), and every prompt tells it whether listening is on. While on, the plugin records continuously: each pause sends what you said as your message (`input/submit`), starting a turn when idle and steering a running one, and it keeps listening while the agent answers. Ctrl-C turns listening off. Start every interactive session listening with `listen=on` in `voice.conf`. With `/speak` use headphones, otherwise the microphone hears the speech.
+
+Each clip is recorded in a forked child until the speaker pauses: 16 kHz mono, at least 150 ms of speech, then 600 ms of silence, at most 30 s. A clip in which no speech passed the gate within `no_speech_ms` (30 s by default) sends nothing and recording continues. When the first 2 s are all exact zeros the plugin stops listening with the notice "The microphone is sending no audio. Allow your terminal app under System Settings → Privacy & Security → Microphone, then restart it." on macOS, "The microphone is sending no audio. Check that a microphone is connected and not muted." on Linux (the OS feeds the process nothing; real silence always carries some noise). The clip is POSTed as multipart (`model`, and `file` named `audio.wav`) to an OpenAI-compatible `/v1/audio/transcriptions` endpoint and the trimmed text is sent; a blank transcript sends nothing. A capture, HTTP or connection failure stops listening with the notice `transcription failed: <reason>`. Turning listening off or Ctrl-C abandons the clip in flight: the recorder is killed and nothing is uploaded. Recording and upload of one clip end within 55 s; the upload gets what remains (at least 2 s). Only `http` and `https` endpoints are used.
+
+Requirements: on macOS arm64 nothing extra (it records through AudioQueue; the terminal app asks for microphone access). On the first run, while the system permission dialog is still unanswered, the input delivers nothing or only zeros, and listening stops with "Allow microphone access in the macOS prompt, then try again." instead. With that access turned off, listening stops with "Microphone access is off for your terminal: System Settings › Privacy & Security › Microphone". On Linux, `parecord` (`pulseaudio-utils`) or `pw-record` (`pipewire-bin`); without either, `/listen` says which to install. Other platforms return "voice capture isn't supported on this platform".
+
+Setup: voice needs a server that implements OpenAI-style `POST /v1/audio/transcriptions`: it accepts a multipart upload of `model` plus a WAV `file` and returns JSON with `text`. Take the values from the provider's own docs or model listing, and edit `voice.conf`, which is read each time listening starts.
+
+- `endpoint`: the full transcription URL, path included (not just the host or `/v1`).
+- `model`: the ID of a speech-to-text model the server offers; a chat or embedding model ID won't do.
+- `api_key`: sent as `Authorization: Bearer <key>`. Set it when the provider's docs say requests need a key; leave it empty for a server that needs none.
+
+Check it: run `/listen`, say a sentence and see it submitted as your message. Failures come back as `transcription failed: <reason>`: a connection error (for example "Couldn't connect to server") means fix `endpoint` or start the server; `HTTP 401` or `HTTP 403` means `api_key`; `HTTP 400` or `HTTP 404` means `model` (or an `endpoint` missing its path). "Nothing heard. Check the input device in your system sound settings." means the room was quiet or the wrong input device is selected, not the config.
+
+Configuration via `~/.local/scaffold/voice.conf` (read from `$HOME` even when scaffold runs with `--home` or `SCAFFOLD_HOME`):
+
+```
+endpoint=http://127.0.0.1:17801/v1/audio/transcriptions
+model=CohereLabs--cohere-transcribe-2.0-nano-8bit
+api_key=
+max_duration_ms=30000
+speech_gate_ms=150
+silence_ms=600
+rms_threshold=0.01
+no_speech_ms=30000
+```
+
+An invalid value, or a `speech_gate_ms` that is not below `no_speech_ms`, is ignored in favour of the default (a conflicting gate resets only `speech_gate_ms`); the key, the rejected value and the value used are appended to `~/.local/scaffold/logs/voice-capture.log`. An unknown key (`unknown key <k>`) and a non-blank, non-comment line without `=` (`line N not understood`) are noted the same way. `voice.conf` is read each time listening starts; the notes are sent as one `notice` line (`voice.conf: <key>=<value> rejected, using <value>; …`) whenever they differ from the last ones reported, and the log gets them at the same moments. A clean config resets that, so the same mistake reintroduced is reported again. Notes never go in `output` or `submit`. With `api_key` set, requests carry `Authorization: Bearer <key>`. The clip is written to `$TMPDIR/scaffold-voice-<pid>.wav` (`/tmp` when unset) and deleted after each clip.
+
+Build and install (version is compiled in from git tags via `plugin-voice-capture-v*`):
+
+```bash
+make plugins
+cp out/plugins/voice-capture ~/.local/scaffold/plugins/
 ```
 
 ### Plugin template
@@ -353,9 +574,10 @@ int main(void) {
         cJSON *m = cJSON_GetObjectItem(req, "method");
         if (m && cJSON_IsString(m)) method = m->valuestring;
 
-        int id = 0;
         cJSON *id_j = cJSON_GetObjectItem(req, "id");
-        if (id_j && cJSON_IsNumber(id_j)) id = id_j->valueint;
+        if (!id_j) { cJSON_Delete(req); continue; } /* notifications get no reply */
+        int id = 0;
+        if (cJSON_IsNumber(id_j)) id = id_j->valueint;
 
         if (strcmp(method, "initialize") == 0) {
             cJSON *root = make_response(id);

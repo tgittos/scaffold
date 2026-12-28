@@ -66,6 +66,8 @@ static int config_set_defaults(agent_config_t *config)
     config->subagent_timeout = DEFAULT_SUBAGENT_TIMEOUT;
     config->max_workers_per_goal = 3;
     config->shell_max_timeout = DEFAULT_SHELL_MAX_TIMEOUT;
+    config->check_timeout = 0;
+    config->check_output_tail_bytes = DEFAULT_CHECK_OUTPUT_TAIL_BYTES;
 
     config->enable_streaming = DEFAULT_ENABLE_STREAMING;
     config->json_output_mode = DEFAULT_JSON_OUTPUT_MODE;
@@ -323,6 +325,16 @@ int config_load_from_file(const char *filepath)
         g_config->shell_max_timeout = item->valueint;
     }
 
+    item = cJSON_GetObjectItem(json, "check_timeout");
+    if (cJSON_IsNumber(item) && item->valueint > 0) {
+        g_config->check_timeout = item->valueint;
+    }
+
+    item = cJSON_GetObjectItem(json, "check_output_tail_bytes");
+    if (cJSON_IsNumber(item) && item->valueint > 0) {
+        g_config->check_output_tail_bytes = item->valueint;
+    }
+
     item = cJSON_GetObjectItem(json, "enable_streaming");
     if (cJSON_IsBool(item)) {
         g_config->enable_streaming = cJSON_IsTrue(item);
@@ -414,6 +426,10 @@ int config_save_to_file(const char *filepath)
     cJSON_AddNumberToObject(json, "subagent_timeout", g_config->subagent_timeout);
     cJSON_AddNumberToObject(json, "max_workers_per_goal", g_config->max_workers_per_goal);
     cJSON_AddNumberToObject(json, "shell_max_timeout", g_config->shell_max_timeout);
+    if (g_config->check_timeout > 0) {
+        cJSON_AddNumberToObject(json, "check_timeout", g_config->check_timeout);
+    }
+    cJSON_AddNumberToObject(json, "check_output_tail_bytes", g_config->check_output_tail_bytes);
 
     cJSON_AddBoolToObject(json, "enable_streaming", g_config->enable_streaming);
     cJSON_AddBoolToObject(json, "check_updates", g_config->check_updates);
@@ -702,6 +718,11 @@ int config_get_int(const char *key, int default_value)
         return g_config->max_workers_per_goal;
     } else if (strcmp(key, "shell_max_timeout") == 0) {
         return g_config->shell_max_timeout;
+    } else if (strcmp(key, "check_timeout") == 0) {
+        return g_config->check_timeout > 0 ? g_config->check_timeout
+                                           : g_config->shell_max_timeout;
+    } else if (strcmp(key, "check_output_tail_bytes") == 0) {
+        return g_config->check_output_tail_bytes;
     }
 
     return default_value;

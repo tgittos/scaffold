@@ -1,5 +1,6 @@
 #include "oauth_local.h"
 #include "../util/process_spawn.h"
+#include <cosmo.h>
 #include <mbedtls/platform_util.h>
 #include <mbedtls/sha256.h>
 #include <stdio.h>
@@ -60,18 +61,12 @@ oauth2_store_t *oauth_local_store_open(const char *db_path, const char *redirect
 int oauth_local_is_headless(void) {
     if (getenv("SSH_CLIENT") || getenv("SSH_TTY")) return 1;
     if (getenv("CODESPACES") || getenv("REMOTE_CONTAINERS")) return 1;
-#ifdef __linux__
-    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return 1;
-#endif
+    if (IsLinux() && !getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return 1;
     return 0;
 }
 
 void oauth_local_open_browser(const char *url) {
     pid_t pid;
-#ifdef __APPLE__
-    char *args[] = { "open", (char *)url, NULL };
-#else
-    char *args[] = { "xdg-open", (char *)url, NULL };
-#endif
+    char *args[] = { IsXnu() ? "open" : "xdg-open", (char *)url, NULL };
     process_spawn_devnull(args, &pid);
 }

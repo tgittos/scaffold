@@ -241,6 +241,22 @@ static double seq_of(Server *s, int i) {
 
 /* --- Tests --- */
 
+static void test_cancel_notification_gets_no_reply(void) {
+    Plugin p;
+    plugin_start(&p, NULL, NULL);
+    plugin_init(&p, "repl");
+
+    const char *note = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                       "\"params\":{\"requestId\":1,\"reason\":\"cancelled\"}}\n";
+    TEST_ASSERT_EQUAL((ssize_t)strlen(note), write(p.in_fd, note, strlen(note)));
+    const int id = p.next_id;
+    cJSON *r = plugin_call(&p, "hook/turn_end", "{\"status\":\"completed\"}", 1000);
+    TEST_ASSERT_EQUAL(id, cJSON_GetObjectItem(r, "id")->valueint);
+    cJSON_Delete(r);
+
+    plugin_stop(&p);
+}
+
 static void test_repl_reports_session_then_idle(void) {
     Server s;
     server_start(&s);
@@ -401,5 +417,6 @@ int main(void) {
     RUN_TEST(test_dead_socket_does_not_delay_replies);
     RUN_TEST(test_slow_socket_does_not_delay_replies_and_states_coalesce);
     RUN_TEST(test_failed_delivery_is_retried_once);
+    RUN_TEST(test_cancel_notification_gets_no_reply);
     return UNITY_END();
 }

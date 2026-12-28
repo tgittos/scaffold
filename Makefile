@@ -92,6 +92,14 @@ $(TESTDIR)/%.o: $(TESTDIR)/%.c | $(COMPILE_DEPS)
 $(TESTDIR)/%.o: $(TESTDIR)/%.cpp | $(COMPILE_DEPS)
 	$(CXX) $(CXXFLAGS_TUI) $(TEST_INCLUDES) -I$(LIBDIR) -c $< -o $@
 
+# Plugin objects wait only for the libraries whose headers they include, so
+# `make plugins` never builds scaffold's own dependencies.
+plugins/voice-capture/%.o: plugins/voice-capture/%.c | $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
+	$(CC) $(CFLAGS) -I$(CJSON_DIR) -I$(CURL_DIR)/include -c $< -o $@
+
+plugins/speak/%.o: plugins/speak/%.c | $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
+	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
+
 $(TESTDIR)/unity/%.o: $(TESTDIR)/unity/%.c
 	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
 
@@ -103,9 +111,12 @@ clean:
 	rm -rf $(OUTDIR)
 	@$(MAKE) -C plugins/session-transcript clean 2>/dev/null || true
 	@$(MAKE) -C plugins/herdr-state clean 2>/dev/null || true
+	@$(MAKE) -C plugins/voice-capture clean 2>/dev/null || true
+	@$(MAKE) -C plugins/speak clean 2>/dev/null || true
 	rm -f $(OBJECTS) $(ALL_TEST_TARGETS)
 	rm -f src/*.o src/*/*.o src/*/*/*.o test/*.o test/*/*.o test/unity/*.o
 	rm -f src/*.o.d src/*/*.o.d src/*/*/*.o.d test/*.o.d test/*/*.o.d test/unity/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d
+	rm -f plugins/*/*.o plugins/*/*.o.d plugins/*/.aarch64/*.o plugins/*/.aarch64/*.o.d
 	rm -f *.aarch64.elf *.com.dbg *.dbg
 	rm -f src/*.aarch64.elf src/*/*.aarch64.elf src/*.com.dbg src/*/*.com.dbg src/*.dbg src/*/*.dbg
 	rm -f test/*.aarch64.elf test/*/*.aarch64.elf test/*.com.dbg test/*/*.com.dbg test/*.dbg test/*/*.dbg
@@ -140,15 +151,25 @@ $(ALL_TEST_TARGETS): mk/tests.mk mk/config.mk
 -include $(wildcard src/*.o.d src/*/*.o.d src/*/*/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d lib/*/*/*/*.o.d \
     test/*.o.d test/*/*.o.d test/*/*/*.o.d test/unity/*.o.d \
     src/*/.aarch64/*.o.d lib/*/.aarch64/*.o.d lib/*/*/.aarch64/*.o.d lib/*/*/*/.aarch64/*.o.d \
-    test/*/.aarch64/*.o.d test/*/*/.aarch64/*.o.d test/unity/.aarch64/*.o.d)
+    test/*/.aarch64/*.o.d test/*/*/.aarch64/*.o.d test/unity/.aarch64/*.o.d \
+    plugins/*/*.o.d plugins/*/.aarch64/*.o.d)
 
 # =============================================================================
 # PLUGINS
 # =============================================================================
 
-plugins: $(CJSON_LIB)
+VOICE_CAPTURE_OBJECTS := $(addprefix plugins/voice-capture/,capture.o capture_macos.o capture_linux.o voice.o transcribe.o)
+SPEAK_OBJECTS := $(addprefix plugins/speak/,speak.o speaker.o)
+
+plugins: $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) $(CACERT_SOURCE) $(VOICE_CAPTURE_OBJECTS) $(SPEAK_OBJECTS)
 	@$(MAKE) -C plugins/session-transcript CJSON_DIR="$(abspath $(CJSON_DIR))"
 	@$(MAKE) -C plugins/herdr-state CJSON_DIR="$(abspath $(CJSON_DIR))"
+	@$(MAKE) -C plugins/voice-capture CJSON_DIR="$(abspath $(CJSON_DIR))" \
+	    OBJECTS="$(abspath $(VOICE_CAPTURE_OBJECTS))" CACERT_SOURCE="$(abspath $(CACERT_SOURCE))" \
+	    NET_LIBS="$(abspath $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB))"
+	@$(MAKE) -C plugins/speak CJSON_DIR="$(abspath $(CJSON_DIR))" \
+	    OBJECTS="$(abspath $(SPEAK_OBJECTS))" CACERT_SOURCE="$(abspath $(CACERT_SOURCE))" \
+	    NET_LIBS="$(abspath $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB))"
 
 # =============================================================================
 # PHONY

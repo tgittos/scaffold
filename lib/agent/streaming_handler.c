@@ -281,7 +281,6 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 
     /* Plugin hook: post_llm_response */
     {
-        char *hook_text = ctx->text_content ? strdup(ctx->text_content) : NULL;
         int hook_call_count = (int)ctx->tool_uses.count;
         ToolCall *hook_calls = NULL;
         if (hook_call_count > 0) {
@@ -297,18 +296,9 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
                 hook_call_count = 0;
             }
         }
-        hook_dispatch_post_llm_response(&session->plugin_manager, session,
-                                         &hook_text, hook_calls, hook_call_count);
-        if (hook_text && ctx->text_content &&
-            strcmp(hook_text, ctx->text_content) != 0) {
-            char *new_text = strdup(hook_text);
-            if (new_text) {
-                free(ctx->text_content);
-                ctx->text_content = new_text;
-                ctx->text_len = strlen(new_text);
-            }
-        }
-        free(hook_text);
+        if (hook_rewrite_post_llm_text(&session->plugin_manager, session,
+                                       &ctx->text_content, hook_calls, hook_call_count))
+            ctx->text_len = strlen(ctx->text_content);
         if (hook_calls) {
             for (int i = 0; i < hook_call_count; i++) {
                 free(hook_calls[i].name);

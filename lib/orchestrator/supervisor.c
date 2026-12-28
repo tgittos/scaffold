@@ -4,6 +4,7 @@
 #include "supervisor.h"
 #include "orchestrator.h"
 #include "goap_state.h"
+#include "check_runner.h"
 #include "../ipc/message_poller.h"
 #include "goal_progress.h"
 #include "workflow/workflow.h"
@@ -34,6 +35,48 @@ static void supervisor_signal_handler(int sig) {
     g_supervisor_running = 0;
 }
 
+#define UNCHECKED_DONE_RULE \
+    "The goal is done when every acceptance-criteria assertion holds in the world state. "
+
+#define CHECKED_DONE_RULE \
+    "The goal is done only when a check_complete call runs every check, they all pass, " \
+    "and every other assertion is true in the world state; that call marks the goal " \
+    "complete. Call check_complete to evaluate the checks once the work they verify is done. "
+
+/* The checks part of the supervisor message, or NULL for a goal without checks. */
+static char *build_checks_section(goal_store_t *gs, const Goal *goal) {
+    cJSON *results = check_runner_latest_results(gs, goal, true);
+    if (results == NULL || cJSON_GetArraySize(results) == 0) {
+        cJSON_Delete(results);
+        return NULL;
+    }
+
+    size_t names_len = 0;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, results) names_len += strlen(item->string) + 2;
+
+    char *names = calloc(names_len + 1, 1);
+    char *latest = cJSON_PrintUnformatted(results);
+    char *section = NULL;
+    if (names != NULL && latest != NULL) {
+        cJSON_ArrayForEach(item, results) {
+            if (names[0] != '\0') strcat(names, ", ");
+            strcat(names, item->string);
+        }
+        const char *fmt =
+            "Checked assertions: %s. Each is decided only by running its check command; "
+            "update_world_state cannot set them, and they never appear in the world state.\n"
+            "Latest check results:\n%s\n\n";
+        size_t size = strlen(fmt) + strlen(names) + strlen(latest) + 1;
+        section = malloc(size);
+        if (section != NULL) snprintf(section, size, fmt, names, latest);
+    }
+    free(names);
+    free(latest);
+    cJSON_Delete(results);
+    return section;
+}
+
 char *build_supervisor_message(AgentSession *session, const char *goal_id) {
     goal_store_t *gs = services_get_goal_store(session->services);
     action_store_t *as = services_get_action_store(session->services);
@@ -56,9 +99,11 @@ char *build_supervisor_message(AgentSession *session, const char *goal_id) {
         }
     }
 
-    GoapProgress progress = goap_check_progress(goal->goal_state, goal->world_state);
+    GoapProgress progress = check_runner_progress(gs, goal);
+    char *checks_section = build_checks_section(gs, goal);
 
     size_t buf_size = 2048 + strlen(goal->name) + strlen(goal_id)
+        + (checks_section ? strlen(checks_section) : 0)
         + (goal->description ? strlen(goal->description) : 0)
         + (goal->goal_state ? strlen(goal->goal_state) : 0)
         + (goal->world_state ? strlen(goal->world_state) : 0)
@@ -93,9 +138,10 @@ char *build_supervisor_message(AgentSession *session, const char *goal_id) {
     snprintf(msg + written, buf_size - written,
         "Goal state (acceptance criteria):\n%s\n\n"
         "Current world state:\n%s\n\n"
+        "%s"
         "Progress: %d/%d assertions satisfied.\n"
         "Actions: %d pending, %d running, %d completed, %d failed (total: %zu).\n\n"
-        "The goal is done when every acceptance-criteria assertion holds in the world state. "
+        "%s"
         "The goap tool lets you create and decompose actions, dispatch primitive actions to "
         "worker agents, read their results, update world state and check completion. Workers "
         "start with no context beyond the action and earlier action results, so make each "
@@ -104,8 +150,10 @@ char *build_supervisor_message(AgentSession *session, const char *goal_id) {
         "supervisor reads it when your context fills.",
         goal->goal_state ? goal->goal_state : "{}",
         goal->world_state ? goal->world_state : "{}",
+        checks_section ? checks_section : "",
         progress.satisfied, progress.total,
-        pending, running, completed, failed, action_count);
+        pending, running, completed, failed, action_count,
+        checks_section ? CHECKED_DONE_RULE : UNCHECKED_DONE_RULE);
 
     goto cleanup;
 
@@ -113,6 +161,7 @@ cleanup_msg:
     free(msg);
     msg = NULL;
 cleanup:
+    free(checks_section);
     action_free_list(actions, action_count);
     goal_free(goal);
     return msg;
@@ -122,7 +171,7 @@ cleanup:
  * Check if the goal is complete by inspecting world_state vs goal_state.
  * Pure C check — no LLM call.
  */
-static bool goal_is_complete(AgentSession *session, const char *goal_id) {
+bool supervisor_goal_is_complete(AgentSession *session, const char *goal_id) {
     goal_store_t *gs = services_get_goal_store(session->services);
     if (gs == NULL) return false;
 
@@ -134,7 +183,14 @@ static bool goal_is_complete(AgentSession *session, const char *goal_id) {
         return true;
     }
 
-    GoapProgress progress = goap_check_progress(goal->goal_state, goal->world_state);
+    /* A goal with checks completes only inside check_complete, which sets
+     * COMPLETED after a full passing run; nothing here may complete it. */
+    if (goap_goal_has_checks(goal->goal_state)) {
+        goal_free(goal);
+        return false;
+    }
+
+    GoapProgress progress = goap_check_progress(goal->goal_state, goal->world_state, NULL);
     goal_free(goal);
     return progress.complete;
 }
@@ -357,7 +413,7 @@ static int reprompt_with_world_state(AgentSession *session, const char *goal_id)
  * SUPERVISOR_EXIT_COMPLETE if so. Returns -1 when not complete yet.
  */
 static int check_goal_completion(AgentSession *session, const char *goal_id) {
-    if (goal_is_complete(session, goal_id)) {
+    if (supervisor_goal_is_complete(session, goal_id)) {
         LOG_INFO("Supervisor: goal %s complete", goal_id);
         goal_store_t *gs = services_get_goal_store(session->services);
         if (gs != NULL)

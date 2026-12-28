@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       plugin:
-        description: 'Plugin name (session-transcript or herdr-state)'
+        description: 'Plugin name (session-transcript, herdr-state, voice-capture or speak)'
         required: true
         type: string
       bump:
@@ -114,6 +114,15 @@ jobs:
             scaffold-dev:latest \
             bash -c "make plugins && strings out/plugins/${{ inputs.plugin }} | grep -qxF '${{ steps.version.outputs.version }}'"
 
+      - name: Read required protocol
+        id: protocol
+        run: |
+          # A huge host version gets the manifest from any plugin; one that names no protocol needs 1.
+          N=$(echo '{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":1000000},"id":1}' |
+            docker run --rm -i --privileged -v ${{ github.workspace }}:/workspaces/ralph -w /workspaces/ralph scaffold-dev:latest \
+              timeout 10 out/plugins/${{ inputs.plugin }} | jq -ers 'map(select(.id == 1))[0].result.protocol_version // 1')
+          echo "version=${N}" >> "$GITHUB_OUTPUT"
+
       - name: Fix permissions
         if: always()
         run: sudo chown -R $(id -u):$(id -g) deps/ build/ out/ 2>/dev/null || true
@@ -127,7 +136,10 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           make_latest: false
           name: "plugin: ${{ inputs.plugin }} v${{ steps.version.outputs.version }}"
-          body: "Plugin release: ${{ inputs.plugin }} v${{ steps.version.outputs.version }}"
+          body: |
+            Plugin release: ${{ inputs.plugin }} v${{ steps.version.outputs.version }}
+
+            Plugin protocol: ${{ steps.protocol.outputs.version }}
           files: |
             out/plugins/${{ inputs.plugin }}
 

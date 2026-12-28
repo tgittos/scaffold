@@ -49,8 +49,11 @@ void ui_status_model(const char *model, int context_window);
 void ui_status_tokens(int prompt_tokens, int completion_tokens);
 void ui_status_last_response(int tokens);
 void ui_status_mode(int mode);
-void ui_status_agents(int count, const char *const *tasks, const int *elapsed_secs);
+/* shell[i] nonzero marks entry i as a background shell task; NULL: all subagents. */
+void ui_status_agents(int count, const char *const *tasks, const int *elapsed_secs, const int *shell);
 void ui_status_invalidate_context(void);
+/* Plugin status text shown at the start of the status row; "" clears it. */
+void ui_status_plugins(const char *text);
 void ui_queued(const char *const *pending, int count);
 void ui_queued_steering(const char *const *pending, int count);
 void ui_steered(const char *text); /* a user message entering the running turn */

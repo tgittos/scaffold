@@ -12,7 +12,15 @@ int repl_tty_child_main(void);
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <algorithm>
+#include <cstdlib>
+#include <ftw.h>
+#include <fcntl.h>
 #include <cstring>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <vector>
 #include <poll.h>
 #include <pty.h>
 #include <string>
@@ -52,6 +60,24 @@ const char* kBackgroundCall =
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
     "data: [DONE]\n\n";
 
+const char* kSpinCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"spin_forever\",\"arguments\":\"{}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
+const char* kPluginWaitCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"plugin_notifier_wait\",\"arguments\":\"{}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
 /* Replies with `reply` after `delay_ms`; with `tool_first`, the first request
  * gets `first_call` (a vector_db tool call by default) and only the later
  * rounds are delayed. `third_body` records the third request. */
@@ -62,10 +88,28 @@ struct Script {
     const char* first_call = kToolCall;
     std::atomic<int> calls{0};
     std::atomic<bool> third_has_result{false};
+    std::mutex bodies_mu;
+    std::vector<std::string> bodies;
+
+    std::string body(size_t i) {
+        std::lock_guard<std::mutex> lock(bodies_mu);
+        return i < bodies.size() ? bodies[i] : std::string();
+    }
+    std::atomic<int> uploads{0};
 };
+
+/* The transcription endpoint the voice-capture plugin uploads to. */
+char* stt_respond(const char*, void* data) {
+    static_cast<Script*>(data)->uploads++;
+    return strdup("{\"text\":\"spoken words 42\"}");
+}
 
 char* respond(const char* body, void* data) {
     Script* s = static_cast<Script*>(data);
+    {
+        std::lock_guard<std::mutex> lock(s->bodies_mu);
+        s->bodies.push_back(body != nullptr ? body : "");
+    }
     const int n = s->calls++;
     if (s->tool_first && n == 0) return strdup(s->first_call);
     if (n == 2 && body != nullptr && strstr(body, "bg-done-42") && strstr(body, "Background task")) {
@@ -81,17 +125,18 @@ struct Tty {
     VtScreen vt{80, 24};
     std::string raw;
     MockAPIServer server{};
-    MockAPIResponse response{};
+    MockAPIResponse responses[2]{};
 
     explicit Tty(Script& script, const char* child_env = nullptr) {
-        response.endpoint = "/v1/chat/completions";
-        response.method = "POST";
-        response.response_code = 200;
-        response.callback = respond;
-        response.callback_data = &script;
+        responses[0].endpoint = "/v1/chat/completions";
+        responses[0].method = "POST";
+        responses[0].response_code = 200;
+        responses[0].callback = respond;
+        responses[0].callback_data = &script;
+        responses[1] = {"/v1/audio/transcriptions", "POST", nullptr, 200, 0, 0, stt_respond, &script};
         server.port = MOCK_SERVER_DEFAULT_PORT;
-        server.responses = &response;
-        server.response_count = 1;
+        server.responses = responses;
+        server.response_count = 2;
         TEST_ASSERT_EQUAL(0, mock_api_server_start(&server));
         TEST_ASSERT_EQUAL(0, mock_api_server_wait_ready(&server, 1000));
 
@@ -203,14 +248,80 @@ Tty& open_tty(int delay_ms = 0, bool tool_first = false, const char* reply = "He
     return *g_tty;
 }
 
+/* Files shared with the child's notifier plugin (see repl_tty_child.c). */
+std::string notifier_path(const char* ext) {
+    return "/tmp/repl_tty_plugin_" + std::to_string(getpid()) + ext;
+}
+
+void notifier_cleanup() {
+    for (const char* ext : {".fifo", ".log", ".gate", ".pid"}) unlink(notifier_path(ext).c_str());
+}
+
+Tty& open_notifier_tty(int delay_ms = 0, bool tool_first = false) {
+    notifier_cleanup();
+    Tty& t = open_tty(delay_ms, tool_first, "Hello there", "REPL_TTY_NOTIFIER");
+    g_script->first_call = kPluginWaitCall;
+    return t;
+}
+
+/* The plugin writes `json` on its stdout. */
+void notifier_send(const std::string& json) {
+    const int fd = open(notifier_path(".fifo").c_str(), O_WRONLY | O_NONBLOCK);
+    TEST_ASSERT_TRUE(fd >= 0);
+    const std::string line = json + "\n";
+    TEST_ASSERT_EQUAL((ssize_t)line.size(), write(fd, line.data(), line.size()));
+    close(fd);
+}
+
+int notifier_log_count(const std::string& needle) {
+    std::ifstream in(notifier_path(".log"));
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string log = ss.str();
+    int n = 0;
+    for (size_t at = log.find(needle); at != std::string::npos; at = log.find(needle, at + 1)) n++;
+    return n;
+}
+
+bool wait_log_count(Tty& t, const std::string& needle, int want) {
+    for (int i = 0; i < 100; i++) {
+        if (notifier_log_count(needle) >= want) return true;
+        t.pump(50);
+    }
+    return false;
+}
+
+std::string notification(const char* method, const char* text) {
+    return std::string("{\"jsonrpc\":\"2.0\",\"method\":\"") + method + "\",\"params\":{\"text\":\"" + text + "\"}}";
+}
+
 }  // namespace
 
 extern "C" void setUp(void) {}
+static char g_voice_dir[64] = "";
+
+static int remove_entry(const char* path, const struct stat*, int, struct FTW*) { return remove(path); }
+
+/* The fake recorder loops until killed, so a failed assertion must not leave it behind. */
+static void kill_recorders() {
+    if (FILE* f = fopen((std::string(g_voice_dir) + "/recorders").c_str(), "r")) {
+        int pid;
+        while (fscanf(f, "%d", &pid) == 1) kill(pid, SIGKILL);
+        fclose(f);
+    }
+}
+
 extern "C" void tearDown(void) {
     delete g_tty;
     g_tty = nullptr;
     delete g_script;
     g_script = nullptr;
+    notifier_cleanup();
+    if (g_voice_dir[0]) kill_recorders();
+    if (g_voice_dir[0]) nftw(g_voice_dir, remove_entry, 8, FTW_DEPTH | FTW_PHYS);
+    g_voice_dir[0] = '\0';
+    unsetenv("REPL_TTY_VOICE_DIR");
+    unsetenv("REPL_TTY_VOICE_BIN");
 }
 
 static void test_typing_during_reply_survives(void) {
@@ -246,6 +357,22 @@ static void test_cancel_mid_follow_up_round(void) {
     TEST_ASSERT_EQUAL_MESSAGE(1, t.count("Cancelled"), t.screen().c_str());
 }
 
+/* A Python tool that never polls for cancellation still ends the turn on
+ * Ctrl+C, and the next turn runs. The bounds are far above the expected
+ * time: a cut-short tool returns in milliseconds. */
+static void test_ctrl_c_stops_running_python_tool(void) {
+    Tty& t = open_tty(0, true, "Hello there", "REPL_TTY_PYTHON");
+    g_script->first_call = kSpinCall;
+    TEST_ASSERT_TRUE(t.wait_for(">", 15000));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("spin_forever", 15000), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled", 20000), t.screen().c_str());
+    t.type("hi\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 20000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+}
+
 static void test_tool_then_reply(void) {
     Tty& t = open_tty(500, true);
     TEST_ASSERT_TRUE(t.wait_for(">"));
@@ -273,6 +400,14 @@ static void test_slash_command_output_above_prompt(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Available Commands"), t.screen().c_str());
     t.pump(300);
     t.assert_prompt_and_footer_at_bottom();
+}
+
+/* The picker lists commands registered at runtime, not only built-ins. */
+static void test_slash_picker_lists_registered_command(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_PROBE_CMD");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/zz");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("zzprobe"), t.screen().c_str());
 }
 
 /* A bare /mode opens a list in place of the prompt; picking switches mode
@@ -334,6 +469,203 @@ static void test_recap_queued_during_turn(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> /recap  · queued"), t.screen().c_str());
 }
 
+/* A plugin command typed during a turn waits for it, so a turn holding the
+ * plugin can never block the REPL thread. */
+static void test_plugin_command_queued_during_turn(void) {
+    Tty& t = open_tty(800, false, "Hello there", "REPL_TTY_PLUGIN_CMD");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("hi\r");
+    t.pump(200);
+    t.type("/zzplug\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> /zzplug  · queued"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("plugin-ran"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("plugin-ran"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+}
+
+/* Ctrl+C with a line queued behind a running plugin turn command only puts
+ * the line back: the command keeps waiting and prints its answer. */
+static void test_ctrl_c_returns_line_queued_behind_plugin_command(void) {
+    char gate[64];
+    snprintf(gate, sizeof(gate), "/tmp/repl_tty_gate_%d", (int)getpid());
+    unlink(gate);
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_PLUGIN_CMD");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/zzlisten\r");
+    t.pump(200);
+    t.type("later\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> later  · steering"), t.screen().c_str());
+    t.type("\x03");
+    for (int i = 0; i < 40 && t.prompt_row() != "> later"; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("> later", t.prompt_row().c_str(), t.screen().c_str());
+
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("listened"), t.screen().c_str());
+
+    const int fd = open(gate, O_WRONLY | O_CREAT, 0600);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    const bool answered = t.wait_for("listened");
+    unlink(gate);
+    TEST_ASSERT_TRUE_MESSAGE(answered, t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Cancelled"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Error"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("> later", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(0, g_script->calls.load());
+}
+
+static std::string voice_path(const char* name) { return std::string(g_voice_dir) + "/" + name; }
+
+static std::string read_file(const std::string& path) {
+    std::string out;
+    if (FILE* f = fopen(path.c_str(), "r")) {
+        char buf[4096];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+        fclose(f);
+    }
+    return out;
+}
+
+static void write_file(const std::string& path, const std::string& body, mode_t mode) {
+    FILE* f = fopen(path.c_str(), "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs(body.c_str(), f);
+    fclose(f);
+    chmod(path.c_str(), mode);
+}
+
+static bool process_gone(int pid) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    std::string stat = read_file(path);
+    const size_t paren = stat.rfind(')');
+    return stat.empty() || (paren != std::string::npos && paren + 2 < stat.size() && stat[paren + 2] == 'Z');
+}
+
+/* Polls until cond() holds, pumping the terminal meanwhile. */
+template <typename F>
+static bool wait_until(Tty& t, F cond, int timeout_ms = 5000) {
+    for (int waited = 0; waited < timeout_ms; waited += 50) {
+        if (cond()) return true;
+        t.pump(50);
+    }
+    return cond();
+}
+
+/* A 1 s utterance (0x0C0C samples, RMS ~0.09) then silence at the real-time rate until killed. */
+static const char* kUtterance =
+    "head -c 32000 /dev/zero | tr '\\0' '\\014'\nwhile :; do head -c 3200 /dev/zero | tr '\\0' '\\001'; sleep 0.1; done\n";
+/* Never speech: a quiet room at the real-time rate. */
+static const char* kQuietRoom = "while :; do head -c 3200 /dev/zero | tr '\\0' '\\001'; sleep 0.1; done\n";
+
+/* Fake parecord on PATH (logging each start's pid as a line of "recorders"), the voice.conf extra
+ * lines and the real out/plugins/voice-capture behind the logging wrapper. */
+static void voice_fixture(const char* recorder_body, const char* extra_conf = "") {
+    snprintf(g_voice_dir, sizeof(g_voice_dir), "/tmp/repl-tty-voice-XXXXXX");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_voice_dir));
+    for (const char* sub : {"bin", "home", "home/.local", "home/.local/scaffold", "tmp", "scaffold-home"}) {
+        TEST_ASSERT_EQUAL(0, mkdir(voice_path(sub).c_str(), 0755));
+    }
+    write_file(voice_path("bin/parecord"),
+               "#!/bin/bash\nexport PATH=/usr/bin:/bin\necho $$ >> " + voice_path("recorders") + "\n" + recorder_body,
+               0755);
+    write_file(voice_path("home/.local/scaffold/voice.conf"),
+               std::string("endpoint=http://127.0.0.1:8888/v1/audio/transcriptions\nmodel=test-stt-model\n") + extra_conf,
+               0644);
+    char cwd[512];
+    TEST_ASSERT_NOT_NULL(getcwd(cwd, sizeof(cwd)));
+    setenv("REPL_TTY_VOICE_DIR", g_voice_dir, 1);
+    setenv("REPL_TTY_VOICE_BIN", (std::string(cwd) + "/out/plugins/voice-capture").c_str(), 1);
+}
+
+/* Recorder starts so far: the fake logs one pid per line. */
+static int recorder_starts() {
+    const std::string log = read_file(voice_path("recorders"));
+    return static_cast<int>(std::count(log.begin(), log.end(), '\n'));
+}
+
+/* Every row but the footer (the last one). */
+static std::string above_footer(const Tty& t) {
+    std::string out;
+    for (int y = 0; y < t.last_row(); y++) out += t.vt.row(y) + "\n";
+    return out;
+}
+
+/* /listen once: each utterance is submitted and answered, and the next one is captured with no
+ * keypress; the footer shows while the mode is on. */
+static void test_listen_hands_free(void) {
+    voice_fixture(kUtterance);
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= 1; }), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("🎤 listening") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 15000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return g_script->calls.load() >= 2; }, 15000), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return t.count("Hello there") >= 2; }), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+    TEST_ASSERT_EQUAL_INT(2, t.count("spoken words 42"));
+}
+
+/* Ctrl+C reaches the real voice-capture plugin as notifications/interrupt: it stops the recorder,
+ * uploads nothing, clears the footer and records no more; /listen turns it on again. */
+static void test_ctrl_c_stops_listen(void) {
+    voice_fixture(kUtterance);
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= 1; }), t.screen().c_str());
+    const int recorder = atoi(read_file(voice_path("recorders")).c_str());
+    TEST_ASSERT_TRUE(recorder > 0);
+
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] {
+        return read_file(voice_path("plugin-stdin.log")).find("\"method\":\"notifications/interrupt\"") !=
+               std::string::npos;
+    }), (read_file(voice_path("plugin-stdin.log")) + t.screen()).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return process_gone(recorder); }), "recorder still running");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return t.screen().find("🎤") == std::string::npos; }),
+                             t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, recorder_starts());
+    TEST_ASSERT_EQUAL_INT(0, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("spoken words"), t.screen().c_str());
+
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 15000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, t.count("Listening: speak"));
+    TEST_ASSERT_EQUAL_INT(1, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+}
+
+/* A room that never speaks: clips end as silence and nothing on screen changes but the footer. */
+static void test_silence_changes_nothing(void) {
+    voice_fixture(kQuietRoom, "no_speech_ms=1000\n");
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Listening: speak"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= 2; }, 15000), t.screen().c_str());
+    const std::string before = above_footer(t);
+    const int starts = recorder_starts();
+    const size_t raw_from = t.raw.size();
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= starts + 2; }, 15000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING(before.c_str(), above_footer(t).c_str());
+    for (const char* absent : {"Nothing heard", "Error", "Cancelled", "Listening off"}) {
+        TEST_ASSERT_EQUAL_MESSAGE(0, t.count(absent), t.screen().c_str());
+    }
+    /* No turn opened meanwhile: the busy activity row never drew. */
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("Working", raw_from) == std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE(t.screen().find("🎤 listening") != std::string::npos);
+    TEST_ASSERT_EQUAL_INT(0, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_INT(0, g_script->calls.load());
+}
+
 /* A turn with no tool rounds never takes the steering line, so it runs as
  * the next turn. */
 static void test_steering_runs_next_when_turn_ends_first(void) {
@@ -369,6 +701,95 @@ static void test_ctrl_c_returns_steering_then_cancels(void) {
     TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
 }
 
+/* A plugin's input/submit at an idle prompt is a user turn. */
+static void test_plugin_input_starts_turn(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("input/submit", "words from a plugin"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("words from a plugin") != std::string::npos,
+                             g_script->body(0).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.count("words from a plugin") >= 1, t.screen().c_str());
+}
+
+/* Sent while the plugin's own tool runs, the line is read by that request and
+ * steers the turn into its next round. */
+static void test_plugin_input_steers_running_turn(void) {
+    Tty& t = open_notifier_tty(0, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_count(t, "\"name\":\"wait\"", 1), t.screen().c_str());
+    notifier_send(notification("input/submit", "steer this"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("steer this  · steering"), t.screen().c_str());
+    const int fd = open(notifier_path(".gate").c_str(), O_WRONLY | O_CREAT, 0600);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(1).find("steer this") != std::string::npos, g_script->body(1).c_str());
+}
+
+static void test_plugin_status_in_footer(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("status/set", "seg-on"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("seg-on"), t.screen().c_str());
+    const std::string footer = t.vt.row(t.last_row());
+    TEST_ASSERT_TRUE_MESSAGE(footer.find("seg-on") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(footer.find("test-model") != std::string::npos, t.screen().c_str());
+    notifier_send(notification("status/set", ""));
+    for (int i = 0; i < 100 && t.count("seg-on") > 0; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("seg-on"), t.screen().c_str());
+}
+
+/* A plugin that dies at an idle prompt loses its footer segment. */
+static void test_plugin_status_cleared_on_exit(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("status/set", "seg-on"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("seg-on"), t.screen().c_str());
+    std::ifstream in(notifier_path(".pid"));
+    int pid = 0;
+    in >> pid;
+    TEST_ASSERT_TRUE(pid > 0);
+    /* The plugin leads its own process group, its forwarder included. */
+    TEST_ASSERT_EQUAL(0, kill(-pid, SIGKILL));
+    for (int i = 0; i < 100 && t.count("seg-on") > 0; i++) t.pump(50);
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("seg-on"), t.screen().c_str());
+}
+
+static void test_ctrl_c_reaches_plugins(void) {
+    Tty& t = open_notifier_tty(800);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_count(t, "notifications/interrupt", 1), t.screen().c_str());
+    t.type("hi\r");
+    t.pump(200);
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_count(t, "notifications/interrupt", 2), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
+}
+
+/* Submitted text is never a slash command. */
+static void test_plugin_input_slash_reaches_model(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("input/submit", "/help"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("/help") != std::string::npos, g_script->body(0).c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Available Commands"), t.screen().c_str());
+}
+
+static void test_plugin_notice_printed(void) {
+    Tty& t = open_notifier_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    notifier_send(notification("notice", "hello-notice"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("notifier: hello-notice"), t.screen().c_str());
+}
+
 static void test_one_shot_leaves_terminal_cooked(void) {
     Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_ONESHOT");
     int status = -1;
@@ -383,6 +804,7 @@ static void test_one_shot_leaves_terminal_cooked(void) {
 static void test_one_shot_renders_no_prompt_or_cursor(void) {
     Tty& t = open_tty(1000, false, "Hello there", "REPL_TTY_ONESHOT");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Working"), t.screen().c_str());
+    TEST_ASSERT_FALSE_MESSAGE(t.vt.alt_screen(), "one-shot entered the alternate screen");
     TEST_ASSERT_EQUAL_STRING_MESSAGE("", t.prompt_row().c_str(), t.screen().c_str());
     TEST_ASSERT_FALSE_MESSAGE(t.vt.cursor_visible(), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
@@ -466,6 +888,58 @@ static void test_idle_ctrl_c_clears_input(void) {
     TEST_ASSERT_EQUAL(0, g_script->calls.load());
 }
 
+/* The REPL owns the alternate screen with mouse reporting, and gives both
+ * back on exit. */
+static void test_alternate_screen_until_exit(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_TRUE(t.vt.alt_screen());
+    TEST_ASSERT_TRUE(t.vt.mouse());
+    t.type("exit\r");
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(t.pid, &status, WNOHANG) == 0; i++) t.pump(30);
+    t.pid = -1;
+    t.pump(100);
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status), "REPL did not exit");
+    TEST_ASSERT_FALSE(t.vt.alt_screen());
+    TEST_ASSERT_FALSE(t.vt.mouse());
+    TEST_ASSERT_TRUE(t.vt.cursor_visible());
+}
+
+/* Ctrl+Z hands the main screen back before stopping and re-enters on resume.
+ * The test child's process group is orphaned, so the stop itself is
+ * discarded and the REPL resumes at once. */
+static void test_ctrl_z_leaves_and_reenters_screen(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    const size_t before = t.raw.size();
+    t.type("\x1b[122;5u");
+    t.pump(500);
+    const size_t off = t.raw.find("\x1b[?1002;1006l\x1b[?1049l", before);
+    TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, "screen not handed back");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1002;1006h", off) != std::string::npos, "screen not re-entered");
+    TEST_ASSERT_TRUE(t.vt.alt_screen());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom();
+}
+
+/* Scrolled up, a pill offers the way back; Ctrl+End takes it. */
+static void test_page_up_shows_jump_pill(void) {
+    std::string reply;
+    for (int i = 1; i <= 30; i++) reply += "line " + std::to_string(i) + "\\n\\n";
+    Tty& t = open_tty(0, false, reply.c_str());
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("first\r");
+    TEST_ASSERT_TRUE(t.wait_for("line 30"));
+    t.type("\x1b[5~");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Jump to latest message"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("line 30") == std::string::npos, t.screen().c_str());
+    t.type("\x1b[1;5F");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("line 30"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Jump to latest message") == std::string::npos, t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom();
+}
+
 static void test_resize_mid_stream(void) {
     std::string reply;
     for (int i = 1; i <= 30; i++) reply += "line " + std::to_string(i) + "\\n\\n";
@@ -474,8 +948,7 @@ static void test_resize_mid_stream(void) {
     t.type("first\r");
     TEST_ASSERT_TRUE(t.wait_for("line 30"));
     t.pump(200);
-    TEST_ASSERT_TRUE_MESSAGE(!t.vt.scrollback().empty(), t.screen().c_str());
-    const std::vector<std::string> before = t.vt.scrollback();
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.alt_screen(), t.screen().c_str());
     t.type("second\r");
     t.pump(200);
     winsize ws{24, 60, 0, 0};
@@ -488,7 +961,7 @@ static void test_resize_mid_stream(void) {
         for (unsigned char c : t.vt.row(y)) cells += (c & 0xC0) != 0x80;
         TEST_ASSERT_TRUE_MESSAGE(cells <= 60, t.vt.row(y).c_str());
     }
-    for (size_t i = 0; i < before.size(); i++) TEST_ASSERT_EQUAL_STRING(before[i].c_str(), t.vt.scrollback()[i].c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.scrollback().empty(), t.screen().c_str());
     /* The footer is repainted at the new width: its right side ends at 60. */
     const int y = t.last_row();
     const std::string footer = t.vt.row(y);
@@ -510,13 +983,27 @@ int main(void) {
     RUN_TEST(test_tool_then_reply);
     RUN_TEST(test_background_task_completion_after_turn);
     RUN_TEST(test_cancel_mid_follow_up_round);
+    RUN_TEST(test_ctrl_c_stops_running_python_tool);
     RUN_TEST(test_slash_command_output_above_prompt);
+    RUN_TEST(test_slash_picker_lists_registered_command);
     RUN_TEST(test_mode_choice);
     RUN_TEST(test_mode_choice_keeps_and_closes);
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
+    RUN_TEST(test_plugin_command_queued_during_turn);
+    RUN_TEST(test_ctrl_c_returns_line_queued_behind_plugin_command);
+    RUN_TEST(test_listen_hands_free);
+    RUN_TEST(test_ctrl_c_stops_listen);
+    RUN_TEST(test_silence_changes_nothing);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
     RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
+    RUN_TEST(test_plugin_input_starts_turn);
+    RUN_TEST(test_plugin_input_steers_running_turn);
+    RUN_TEST(test_plugin_status_in_footer);
+    RUN_TEST(test_plugin_status_cleared_on_exit);
+    RUN_TEST(test_ctrl_c_reaches_plugins);
+    RUN_TEST(test_plugin_input_slash_reaches_model);
+    RUN_TEST(test_plugin_notice_printed);
     RUN_TEST(test_one_shot_leaves_terminal_cooked);
     RUN_TEST(test_one_shot_renders_no_prompt_or_cursor);
     RUN_TEST(test_one_shot_ctrl_c_cancels);
@@ -526,5 +1013,8 @@ int main(void) {
     RUN_TEST(test_csi_u_ctrl_c_clears_input);
     RUN_TEST(test_idle_ctrl_c_clears_input);
     RUN_TEST(test_resize_mid_stream);
+    RUN_TEST(test_alternate_screen_until_exit);
+    RUN_TEST(test_ctrl_z_leaves_and_reenters_screen);
+    RUN_TEST(test_page_up_shows_jump_pill);
     return UNITY_END();
 }

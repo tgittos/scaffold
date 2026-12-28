@@ -207,6 +207,17 @@ void background_tasks_cleanup(void) {
     unlock();
 }
 
+int background_tasks_snapshot(char* labels, size_t label_len, time_t* started, int max) {
+    int n = 0;
+    lock();
+    for (size_t i = 0; i < g_count && n < max; i++, n++) {
+        snprintf(labels + (size_t)n * label_len, label_len, "%s", g_tasks[i].command);
+        started[n] = g_tasks[i].started;
+    }
+    unlock();
+    return n;
+}
+
 #define STR_(x) #x
 #define STR(x)  STR_(x)
 

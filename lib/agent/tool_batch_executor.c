@@ -204,7 +204,7 @@ void tool_result_spill_sweep_stale(void) {
     closedir(d);
 }
 
-static const char INTERRUPTED_RESULT[] =
+const char TOOL_BATCH_INTERRUPTED_RESULT[] =
     "{\"error\": \"interrupted\", \"message\": \"Cancelled by user\"}";
 
 static void fill_remaining_interrupted(ToolBatchContext* ctx,
@@ -219,7 +219,7 @@ static void fill_remaining_interrupted(ToolBatchContext* ctx,
         }
         int s = compact ? *count : j;
         if (compact) call_indices[*count] = j;
-        fill_error_result(&results[s], calls[j].id, INTERRUPTED_RESULT);
+        fill_error_result(&results[s], calls[j].id, TOOL_BATCH_INTERRUPTED_RESULT);
         if (json_mode) {
             json_output_tool_result(calls[j].id, results[s].result, 1);
         }
@@ -239,6 +239,12 @@ void tool_batch_dispatch(AgentSession* session, ToolCall* call, ToolResult* resu
 
     if (hook_dispatch_pre_tool_execute(&session->plugin_manager,
                                         session, call, result) == HOOK_STOP) {
+        tl_dispatch_session = outer;
+        return;
+    }
+    /* Ctrl+C cuts pre_tool_execute short, so the tool must not run unchecked. */
+    if (interrupt_requested()) {
+        fill_error_result(result, call->id, TOOL_BATCH_INTERRUPTED_RESULT);
         tl_dispatch_session = outer;
         return;
     }
@@ -436,7 +442,7 @@ int tool_batch_execute(ToolBatchContext* ctx,
     } else {
         for (int k = 0; k < approved_count; k++) {
             if (interrupt_pending()) {
-                fill_error_result(args[k].result, args[k].call->id, INTERRUPTED_RESULT);
+                fill_error_result(args[k].result, args[k].call->id, TOOL_BATCH_INTERRUPTED_RESULT);
                 if (!json_mode) show_result(args[k].call, args[k].result);
                 continue;
             }

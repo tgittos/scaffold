@@ -26,6 +26,8 @@ typedef struct {
     int subagent_timeout;       // seconds
     int max_workers_per_goal;
     int shell_max_timeout;      // seconds
+    int check_timeout;          // seconds; 0 = unset, use shell_max_timeout
+    int check_output_tail_bytes;
 
     bool enable_streaming;
     bool json_output_mode;

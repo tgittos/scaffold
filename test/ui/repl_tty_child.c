@@ -4,6 +4,8 @@
 #include "agent/repl.h"
 #include "agent/session.h"
 #include "tools/background_task.h"
+#include "tools/python_tool.h"
+#include "tools/python_tool_files.h"
 #include "tools/tool_param_dsl.h"
 #include "tools/tool_result_builder.h"
 #include "services/services.h"
@@ -16,16 +18,110 @@
 
 #include <limits.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
+
+/* A plugin declaring the non-turn command /zzplug, which prints plugin-ran,
+ * and the turn command /zzlisten, which prints listened once the file
+ * /tmp/repl_tty_gate_<test pid> exists. */
+static void write_command_plugin(const char* home) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/plugins/cmds", home);
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "#!/bin/bash\n"
+            "reply() { echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":'\"$1\"'}'; }\n"
+            "while IFS= read -r line; do\n"
+            "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*) reply '{\"name\":\"cmds\",\"version\":\"1.0.0\",\"hooks\":[],"
+            "\"tools\":[],\"commands\":[{\"name\":\"zzplug\"},{\"name\":\"zzlisten\",\"turn\":true}]}' ;;\n"
+            "    *'\"name\":\"zzlisten\"'*) until [ -e /tmp/repl_tty_gate_%d ]; do sleep 0.05; done; reply '{\"output\":\"listened\"}' ;;\n"
+            "    *'\"method\":\"command/execute\"'*) reply '{\"output\":\"plugin-ran\"}' ;;\n"
+            "    *'\"method\":\"shutdown\"'*) reply '{}'; exit 0 ;;\n"
+            "  esac\n"
+            "done\n", (int)getppid());
+    fclose(f);
+    chmod(path, 0755);
+}
+
+/* A plugin named notifier that makes the FIFO
+ * /tmp/repl_tty_plugin_<test pid>.fifo and forwards each line written to it
+ * to its stdout, writes its pid to <same>.pid, appends each line it
+ * receives to <same>.log, and offers the tool `wait`, which replies once the
+ * file <same>.gate exists. */
+static void write_notifier_plugin(const char* home) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/plugins/notifier", home);
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "#!/bin/bash\n"
+            "base=/tmp/repl_tty_plugin_%d\n"
+            "echo $$ > \"$base.pid\"\n"
+            "mkfifo \"$base.fifo\"\n"
+            "exec 3<>\"$base.fifo\"\n"
+            "cat <&3 &\n"
+            "feeder=$!\n"
+            "reply() { echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":'\"$1\"'}'; }\n"
+            "while IFS= read -r line; do\n"
+            "  printf '%%s\\n' \"$line\" >> \"$base.log\"\n"
+            "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*) reply '{\"name\":\"notifier\",\"version\":\"1.0.0\",\"hooks\":[],"
+            "\"tools\":[{\"name\":\"wait\",\"description\":\"Wait for the gate\",\"parameters\":[]}]}' ;;\n"
+            "    *'\"name\":\"wait\"'*) until [ -e \"$base.gate\" ]; do sleep 0.05; done;"
+            " reply '{\"success\":true,\"result\":\"waited\"}' ;;\n"
+            "    *'\"method\":\"shutdown\"'*) reply '{}'; break ;;\n"
+            "  esac\n"
+            "done\n"
+            "kill $feeder\n", (int)getppid());
+    fclose(f);
+    chmod(path, 0755);
+}
+
+/* The real voice-capture binary at $REPL_TTY_VOICE_BIN behind a wrapper that
+ * logs everything core writes to its stdin (plugin-stdin.log) and the plugin
+ * writes to its stdout (plugin-stdout.log), and pins PATH (fake recorders),
+ * HOME (voice.conf) and TMPDIR under $REPL_TTY_VOICE_DIR. */
+static void write_voice_plugin(const char* home, const char* dir, const char* bin) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/plugins/voice-capture", home);
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "#!/bin/bash\n"
+            "export PATH='%s/bin:/usr/bin:/bin' HOME='%s/home' TMPDIR='%s/tmp' SCAFFOLD_HOME='%s/scaffold-home'\n"
+            "tee '%s/plugin-stdin.log' | '%s' | tee '%s/plugin-stdout.log'\n",
+            dir, dir, dir, dir, dir, bin, dir);
+    fclose(f);
+    chmod(path, 0755);
+}
 
 /* Session configured against the mock server: never a real endpoint, never a
  * real key. */
 static void setup_session(AgentSession* session) {
     char home[] = "/tmp/repl_tty_home_XXXXXX";
     app_home_init(mkdtemp(home));
+    if (getenv("REPL_TTY_PLUGIN_CMD")) write_command_plugin(home);
+    if (getenv("REPL_TTY_NOTIFIER")) write_notifier_plugin(home);
+    if (getenv("REPL_TTY_VOICE_DIR") && getenv("REPL_TTY_VOICE_BIN")) {
+        write_voice_plugin(home, getenv("REPL_TTY_VOICE_DIR"), getenv("REPL_TTY_VOICE_BIN"));
+    }
+    if (getenv("REPL_TTY_VOICE_DIR") && getenv("REPL_TTY_VOICE_BIN")) {
+        write_voice_plugin(home, getenv("REPL_TTY_VOICE_DIR"), getenv("REPL_TTY_VOICE_BIN"));
+    }
     session->services = services_create_default();
     session_init(session);
     session_load_config(session);
@@ -68,6 +164,24 @@ static const ToolDef FAKE_SHELL = {
     .execute = fake_shell,
 };
 
+/* The Python file tool spin_forever loops in pure Python until it is
+ * interrupted. */
+static void register_spin_tool(AgentSession* session) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/tools", app_home_get());
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/tools/spin_forever.py", app_home_get());
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "def spin_forever():\n"
+            "    \"\"\"Loop until interrupted.\"\"\"\n"
+            "    while True:\n"
+            "        pass\n");
+    fclose(f);
+    if (python_interpreter_init() == 0) python_register_tool_schemas(&session->tools);
+}
+
 static void swallow_sigint(int sig) { (void)sig; }
 
 /* One-shot runs never read the terminal, so it must stay cooked. */
@@ -90,8 +204,13 @@ int repl_tty_child_main(void) {
     if (getenv("REPL_TTY_IGNORE_HUP")) signal(SIGHUP, SIG_IGN);
     AgentSession session = {0};
     setup_session(&session);
-    register_tool_from_def(&session.tools, &FAKE_SHELL);
+    if (getenv("REPL_TTY_PYTHON")) {
+        register_spin_tool(&session);
+    } else {
+        register_tool_from_def(&session.tools, &FAKE_SHELL);
+    }
     slash_commands_init(&session);
+    if (getenv("REPL_TTY_PROBE_CMD")) slash_command_register("zzprobe", "probe command", NULL);
     ui_init(UI_SINK_AUTO, 0, 0);
     status_line_init();
     status_line_set_model(session.session_data.config.model, session.session_data.config.context_window);

@@ -3,6 +3,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <ftw.h>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -37,9 +38,12 @@ void setUp(void) {
     mkdir(themes_dir().c_str(), 0755);
 }
 
+static int remove_entry(const char* path, const struct stat*, int, struct FTW*) {
+    return remove(path);
+}
+
 void tearDown(void) {
-    std::string cmd = "rm -rf " + std::string(g_home);
-    (void)!system(cmd.c_str());
+    nftw(g_home, remove_entry, 8, FTW_DEPTH | FTW_PHYS);
 }
 
 static void test_theme_file_extends_default(void) {

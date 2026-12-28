@@ -33,8 +33,8 @@ int compact_conversation(SessionData* session,
                         int target_token_count,
                         CompactionResult* result);
 /* Summarize every message older than config->preserve_recent_messages into the
- * rolling summary and drop them. They are dropped even when the summary fails
- * (result->summarized stays 0). The kept set never starts with a tool result. */
+ * rolling summary and drop them. When the summary fails nothing changes and
+ * COMPACT_ERROR is returned. The kept set never starts with a tool result. */
 int compact_conversation_to_recent(SessionData* session,
                                    const CompactionConfig* config,
                                    CompactionResult* result);

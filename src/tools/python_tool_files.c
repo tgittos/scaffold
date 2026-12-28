@@ -3,7 +3,9 @@
 #include "../../lib/util/log.h"
 #include "python_tool_files.h"
 #include "python_tool.h"
+#include "lib/agent/tool_batch_executor.h"
 #include "util/app_home.h"
+#include "util/interrupt.h"
 #include "ui/tui/app/ui.h"
 #include <Python.h>
 #include <cJSON.h>
@@ -231,6 +233,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"shell.py", "9a4ec6305520dfa85a5f4794465e5bdd8b99121b783a0e23c6524940bf44705b"},
     {"shell.py", "52959b7dfabee1b25af31c4e3bd092492633bcaab546bb978148e72403087ad1"},
     {"shell.py", "1b3f64a301bbd2c4989cb5bf071e7d4be2895e1aafa682205ff0e5e0df308f7f"},
+    {"shell.py", "bf8719babeb84f8ba6be77dee5d11f8f7a24931a552636ad3002cb1bc09258fd"},
     {"show_structure.py", "0d4b4a93d11425cc695540fd7f48ee8cab512d36edf27ff96e03d12317dcaa5e"},
     {"show_structure.py", "80e297d35bc2199241f2f7e6d29b3da2a4ebfcf31af4c58f953dd1f65a9e3e0a"},
     {"show_structure.py", "888d1f1deb44c2d0f1119b5a49666f45f0cfd591df7df194410147451d8f1ade"},
@@ -870,8 +873,19 @@ int execute_python_file_tool_call(const ToolCall *tool_call, ToolResult *result)
         return 0;
     }
 
+    PythonToolRun run;
+    python_tool_run_begin(&run);
     PyObject *result_obj = PyObject_CallFunction(invoke, "ss", tool_call->name, args_json);
+    python_tool_run_end(&run);
     free(args_json);
+    if (result_obj == NULL && PyErr_ExceptionMatches(PyExc_KeyboardInterrupt)
+        && interrupt_requested()) {
+        PyErr_Clear();
+        PyGILState_Release(gil);
+        result->result = strdup(TOOL_BATCH_INTERRUPTED_RESULT);
+        result->success = 0;
+        return 0;
+    }
     if (result_obj == NULL) {
         PyErr_Print();
         PyErr_Clear();

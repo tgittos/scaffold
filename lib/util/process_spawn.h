@@ -36,4 +36,27 @@ int process_spawn_capture(char *args[], char *buf, size_t buf_size);
  */
 pid_t process_spawn_logged(char *const argv[], const char *log_path);
 
+#define PROCESS_CHECK_TIMED_OUT        (-1)
+#define PROCESS_CHECK_INTERRUPTED      (-2)
+#define PROCESS_CHECK_FAILED_TO_START  (-3)
+
+/**
+ * Run `/bin/sh -c command` in cwd and wait for it, for a goal check.
+ *
+ * The child runs in its own process group with stdin from /dev/null and
+ * without PYTHONHOME or PYTHONDONTWRITEBYTECODE, which scaffold sets for its
+ * embedded Python. When the shell exits, times out, or interrupt_pending()
+ * becomes true, the whole group is killed with SIGKILL, so processes the
+ * command left running do not outlive it.
+ *
+ * @param exit_status  Output: the shell's exit code (128 + signal number when
+ *                     a signal killed it), or PROCESS_CHECK_TIMED_OUT,
+ *                     PROCESS_CHECK_INTERRUPTED or PROCESS_CHECK_FAILED_TO_START
+ * @param tail         Output: NUL-terminated last tail_size - 1 bytes of the
+ *                     combined stdout and stderr
+ * @return 0 when exit_status was set, -1 on invalid arguments
+ */
+int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
+                        int *exit_status, char *tail, size_t tail_size);
+
 #endif /* PROCESS_SPAWN_H */

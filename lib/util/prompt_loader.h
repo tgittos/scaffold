@@ -9,9 +9,11 @@
  * or cannot be read, only the core system prompt is returned.
  *
  * @param prompt_content Pointer to store the loaded prompt content (caller must free)
+ * @param live_section Text placed right after the core prompt's "# About Scaffold"
+ *        section, or NULL
  * @return 0 on success, -1 on failure (memory allocation error)
  */
-int load_system_prompt(char **prompt_content);
+int load_system_prompt(char **prompt_content, const char *live_section);
 
 /**
  * Free memory allocated for prompt content

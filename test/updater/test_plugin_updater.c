@@ -49,6 +49,42 @@ void test_plugin_update_available(void) {
     TEST_ASSERT_EQUAL(54321, results[0].asset_size);
 }
 
+#define RELEASES_JSON_NEWEST_NEEDS_NEWER_HOST \
+    "[{\"tag_name\":\"plugin-speak-v0.3.0\"," \
+    "\"body\":\"Plugin release: speak v0.3.0\\n\\nPlugin protocol: 99\"," \
+    "\"assets\":[{\"name\":\"speak\"," \
+    "\"browser_download_url\":\"https://example.com/speak-0.3.0\",\"size\":3}]}," \
+    "{\"tag_name\":\"plugin-speak-v0.2.0\"," \
+    "\"body\":\"Plugin release: speak v0.2.0\\n\\nPlugin protocol: 2\"," \
+    "\"assets\":[{\"name\":\"speak\"," \
+    "\"browser_download_url\":\"https://example.com/speak-0.2.0\",\"size\":2}]}]"
+
+void test_plugin_release_needing_newer_host_is_skipped(void) {
+    mock_http_set_response(RELEASES_JSON_NEWEST_NEEDS_NEWER_HOST, 0);
+
+    plugin_version_info_t plugins[] = {{ .name = "speak", .version = "0.1.0" }};
+    updater_release_t results[1];
+    updater_status_t statuses[1];
+
+    updater_check_plugins(plugins, 1, results, statuses);
+
+    TEST_ASSERT_EQUAL_INT(UPDATE_AVAILABLE, statuses[0]);
+    TEST_ASSERT_EQUAL_STRING("plugin-speak-v0.2.0", results[0].tag);
+    TEST_ASSERT_EQUAL_STRING("https://example.com/speak-0.2.0", results[0].download_url);
+}
+
+void test_plugin_only_release_needs_newer_host(void) {
+    mock_http_set_response(RELEASES_JSON_NEWEST_NEEDS_NEWER_HOST, 0);
+
+    plugin_version_info_t plugins[] = {{ .name = "speak", .version = "0.2.0" }};
+    updater_release_t results[1];
+    updater_status_t statuses[1];
+
+    updater_check_plugins(plugins, 1, results, statuses);
+
+    TEST_ASSERT_EQUAL_INT(UP_TO_DATE, statuses[0]);
+}
+
 void test_plugin_up_to_date(void) {
     mock_http_set_response(RELEASES_JSON_TWO_PLUGINS, 0);
 
@@ -217,6 +253,8 @@ int main(void) {
     UNITY_BEGIN();
 
     RUN_TEST(test_plugin_update_available);
+    RUN_TEST(test_plugin_release_needing_newer_host_is_skipped);
+    RUN_TEST(test_plugin_only_release_needs_newer_host);
     RUN_TEST(test_plugin_up_to_date);
     RUN_TEST(test_plugin_newer_than_release);
     RUN_TEST(test_plugin_tag_matching_ignores_scaffold_tags);

@@ -9,6 +9,7 @@ typedef struct {
     const char *id;
     const char *task;
     time_t start_time;
+    bool shell; /* a background shell task, not a subagent */
 } StatusAgentInfo;
 
 void status_line_init(void);

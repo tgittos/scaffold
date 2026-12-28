@@ -18,6 +18,7 @@ RUN apt-get update && apt-get install -y \
     jq \
     file \
     binutils \
+    gdb \
     && rm -rf /var/lib/apt/lists/*
 
 # CI mounts a checkout owned by the runner's uid; without this, git refuses it

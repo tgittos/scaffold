@@ -1,4 +1,6 @@
 #include "plugin_protocol.h"
+#include "../ui/tui/app/ui.h"
+#include "../ui/tui/text/text_c.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -85,6 +87,29 @@ char *plugin_protocol_build_tool_execute(const char *name, const char *arguments
     return json;
 }
 
+char *plugin_protocol_build_command_execute(const char *name, const char *args) {
+    if (!name) return NULL;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *params = cJSON_CreateObject();
+    if (!root || !params) {
+        cJSON_Delete(root);
+        cJSON_Delete(params);
+        return NULL;
+    }
+
+    cJSON_AddStringToObject(root, "jsonrpc", "2.0");
+    cJSON_AddStringToObject(root, "method", "command/execute");
+    cJSON_AddStringToObject(params, "name", name);
+    cJSON_AddStringToObject(params, "args", args ? args : "");
+    cJSON_AddItemToObject(root, "params", params);
+    cJSON_AddNumberToObject(root, "id", 0);
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return json;
+}
+
 char *plugin_protocol_build_shutdown(void) {
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
@@ -144,6 +169,31 @@ static ToolParameter *parse_plugin_tool_params(cJSON *params_array, int *count) 
 
     *count = parsed;
     return params;
+}
+
+int plugin_validate_name(const char *name) {
+    if (!name || name[0] == '\0') return -1;
+    size_t len = strlen(name);
+    if (len > 64) return -1;
+    /* Must start with a letter */
+    if (!((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'))) return -1;
+    /* Allowlist: [a-zA-Z0-9-] */
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-') continue;
+        return -1;
+    }
+    return 0;
+}
+
+char *plugin_protocol_parse_error(const char *json) {
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const char *msg = cJSON_GetStringValue(
+        cJSON_GetObjectItem(cJSON_GetObjectItem(root, "error"), "message"));
+    char *out = msg ? strdup(msg) : NULL;
+    cJSON_Delete(root);
+    return out;
 }
 
 int plugin_protocol_parse_manifest(const char *json, PluginManifest *out) {
@@ -236,6 +286,52 @@ int plugin_protocol_parse_manifest(const char *json, PluginManifest *out) {
         }
     }
 
+    cJSON *commands = cJSON_GetObjectItem(result, "commands");
+    if (commands && cJSON_IsArray(commands)) {
+        int n = cJSON_GetArraySize(commands);
+        if (n > 0) {
+            out->commands = calloc(n, sizeof(PluginCommand));
+            if (out->commands) {
+                int count = 0;
+                cJSON *c = NULL;
+                cJSON_ArrayForEach(c, commands) {
+                    if (!cJSON_IsObject(c)) continue;
+
+                    cJSON *cname = cJSON_GetObjectItem(c, "name");
+                    if (!cname || !cJSON_IsString(cname)) continue;
+                    if (plugin_validate_name(cJSON_GetStringValue(cname)) != 0) {
+                        ui_printf(UI_ERR, "Warning: plugin '%s': command '%s' refused (invalid name)\n",
+                                  out->name ? out->name : "?", cJSON_GetStringValue(cname));
+                        continue;
+                    }
+
+                    cJSON *cdesc = cJSON_GetObjectItem(c, "description");
+                    cJSON *cturn = cJSON_GetObjectItem(c, "turn");
+                    cJSON *ctimeout = cJSON_GetObjectItem(c, "timeout_ms");
+
+                    char *nm = strdup(cJSON_GetStringValue(cname));
+                    char *ds = strdup((cdesc && cJSON_IsString(cdesc))
+                                          ? cJSON_GetStringValue(cdesc) : "");
+                    if (!nm || !ds) {
+                        free(nm);
+                        free(ds);
+                        continue;
+                    }
+                    PluginCommand *cmd = &out->commands[count++];
+                    cmd->name = nm;
+                    cmd->description = ds;
+                    cmd->turn = cJSON_IsTrue(cturn) ? 1 : 0;
+
+                    int cap = cmd->turn ? 120000 : 5000;
+                    double t = (ctimeout && cJSON_IsNumber(ctimeout))
+                                   ? cJSON_GetNumberValue(ctimeout) : 0;
+                    cmd->timeout_ms = t < 1 ? 5000 : (t > cap ? cap : (int)t);
+                }
+                out->command_count = count;
+            }
+        }
+    }
+
     cJSON_Delete(root);
     return 0;
 }
@@ -317,6 +413,120 @@ int plugin_protocol_parse_tool_result(const char *json, PluginToolResult *out) {
     return 0;
 }
 
+int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!json) return -1;
+
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return -1;
+
+    cJSON *rpc_error = cJSON_GetObjectItem(root, "error");
+    if (rpc_error) {
+        cJSON *msg = cJSON_GetObjectItem(rpc_error, "message");
+        out->error = strdup(cJSON_IsString(msg) ? msg->valuestring : "Plugin error");
+        cJSON_Delete(root);
+        return out->error ? 0 : -1;
+    }
+
+    cJSON *result = cJSON_GetObjectItem(root, "result");
+    if (!cJSON_IsObject(result)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+
+    int ok = 1;
+    cJSON *err = cJSON_GetObjectItem(result, "error");
+    if (cJSON_IsString(err) && err->valuestring[0]) {
+        out->error = strdup(err->valuestring);
+        ok = out->error != NULL;
+    } else {
+        cJSON *o = cJSON_GetObjectItem(result, "output");
+        cJSON *sub = cJSON_GetObjectItem(result, "submit");
+        int has_output = cJSON_IsString(o);
+        int has_submit = cJSON_IsString(sub) && sub->valuestring[0];
+        if (has_output) out->output = strdup(o->valuestring);
+        if (has_submit) out->submit = strdup(sub->valuestring);
+        if ((has_output && !out->output) || (has_submit && !out->submit)) {
+            ok = 0;
+        } else if (!has_output && !has_submit) {
+            out->error = strdup("plugin returned no output");
+            ok = out->error != NULL;
+        }
+    }
+    cJSON_Delete(root);
+    if (!ok) {
+        plugin_command_result_cleanup(out);
+        return -1;
+    }
+    return 0;
+}
+
+PluginNotifyKind plugin_protocol_parse_notification(const char *json, char **text) {
+    *text = NULL;
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    if (!root || cJSON_GetObjectItem(root, "id")) {
+        cJSON_Delete(root);
+        return PLUGIN_NOTIFY_NONE;
+    }
+    static const struct { const char *method; PluginNotifyKind kind; } methods[] = {
+        {"input/submit", PLUGIN_NOTIFY_INPUT_SUBMIT},
+        {"status/set", PLUGIN_NOTIFY_STATUS_SET},
+        {"notice", PLUGIN_NOTIFY_NOTICE},
+    };
+    const char *method = cJSON_GetStringValue(cJSON_GetObjectItem(root, "method"));
+    const char *value = cJSON_GetStringValue(
+        cJSON_GetObjectItem(cJSON_GetObjectItem(root, "params"), "text"));
+    PluginNotifyKind kind = PLUGIN_NOTIFY_NONE;
+    for (size_t i = 0; method && value && i < sizeof(methods) / sizeof(methods[0]); i++) {
+        if (strcmp(method, methods[i].method) == 0) kind = methods[i].kind;
+    }
+    if (kind != PLUGIN_NOTIFY_NONE) {
+        *text = strdup(value);
+        if (!*text) kind = PLUGIN_NOTIFY_NONE;
+    }
+    cJSON_Delete(root);
+    return kind;
+}
+
+void plugin_protocol_sanitize_text(char *dst, size_t dst_size, const char *src, size_t max_cells) {
+    if (!dst || dst_size == 0) return;
+    dst[0] = '\0';
+    char *first = src ? strndup(src, strcspn(src, "\r\n")) : NULL;
+    if (!first) return;
+    /* Truncation leaves valid UTF-8, so a C1 control is exactly C2 80..9F. */
+    ui_text_truncate(dst, dst_size, first, max_cells, "");
+    free(first);
+
+    size_t n = 0;
+    for (const unsigned char *c = (const unsigned char *)dst; *c; c++) {
+        if (c[0] == 0xC2 && c[1] >= 0x80 && c[1] <= 0x9F) {
+            c++;
+        } else if (*c == '\t') {
+            dst[n++] = ' ';
+        } else if (*c >= 0x20 && *c != 0x7f) {
+            dst[n++] = (char)*c;
+        }
+    }
+    dst[n] = '\0';
+}
+
+#define NOTICE_MAX_BYTES 512
+
+void plugin_protocol_show_notice_text(const char *plugin_name, const char *text) {
+    char line[NOTICE_MAX_BYTES + 1];
+    plugin_protocol_sanitize_text(line, sizeof(line), text, NOTICE_MAX_BYTES);
+    if (line[0]) ui_notice(UI_WARN, "%s: %s", plugin_name ? plugin_name : "?", line);
+}
+
+void plugin_protocol_show_notice(const char *plugin_name, const char *json) {
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const char *notice = cJSON_GetStringValue(
+        cJSON_GetObjectItem(cJSON_GetObjectItem(root, "result"), "notice"));
+    if (notice) plugin_protocol_show_notice_text(plugin_name, notice);
+    cJSON_Delete(root);
+}
+
 /* --------------------------------------------------------------------------
  * Cleanup
  * -------------------------------------------------------------------------- */
@@ -345,6 +555,12 @@ void plugin_manifest_cleanup(PluginManifest *manifest) {
     }
     free(manifest->tools);
 
+    for (int i = 0; i < manifest->command_count; i++) {
+        free(manifest->commands[i].name);
+        free(manifest->commands[i].description);
+    }
+    free(manifest->commands);
+
     memset(manifest, 0, sizeof(PluginManifest));
 }
 
@@ -352,4 +568,12 @@ void plugin_tool_result_cleanup(PluginToolResult *result) {
     if (!result) return;
     free(result->result);
     memset(result, 0, sizeof(PluginToolResult));
+}
+
+void plugin_command_result_cleanup(PluginCommandResult *result) {
+    if (!result) return;
+    free(result->output);
+    free(result->submit);
+    free(result->error);
+    memset(result, 0, sizeof(*result));
 }

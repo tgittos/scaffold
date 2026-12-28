@@ -292,6 +292,91 @@ void test_goal_status_not_found(void) {
     free_tr(&tr);
 }
 
+static const char *CHECKED_GOAL_STATE =
+    "{\"done\":true,\"tested\":{\"check\":\"make test\"},"
+    "\"linted\":{\"check\":\"make lint\"}}";
+
+void test_goal_status_includes_check_results(void) {
+    char goal_id[40];
+    TEST_ASSERT_EQUAL_INT(0, goal_store_insert(gs, "Checked goal", "Build it",
+        CHECKED_GOAL_STATE, "test-q", goal_id));
+    goal_store_update_world_state(gs, goal_id, "{\"done\":true}");
+    GoalCheckRun run = {
+        .goal_id = goal_id, .key = "tested", .command = "make test",
+        .exit_status = 2, .started_at = 100, .finished_at = 101,
+        .commit_sha = NULL, .tree_dirty = -1, .output_tail = "1 failed",
+    };
+    TEST_ASSERT_EQUAL_INT(0, goal_store_record_check(gs, &run));
+
+    char args[128];
+    snprintf(args, sizeof(args), "{\"goal_id\":\"%s\"}", goal_id);
+    ToolCall tc = make_tc("gs_chk", "goal_status", args);
+    ToolResult tr = {0};
+    TEST_ASSERT_EQUAL(0, execute_goal_status(&tc, &tr));
+    TEST_ASSERT_EQUAL(1, tr.success);
+
+    cJSON *resp = parse_result(&tr);
+    TEST_ASSERT_NOT_NULL(resp);
+    TEST_ASSERT_EQUAL(1, (int)cJSON_GetNumberValue(
+        cJSON_GetObjectItem(resp, "assertions_satisfied")));
+    TEST_ASSERT_EQUAL(3, (int)cJSON_GetNumberValue(
+        cJSON_GetObjectItem(resp, "assertions_total")));
+
+    cJSON *checks = cJSON_GetObjectItem(resp, "checks");
+    TEST_ASSERT_NOT_NULL(checks);
+    TEST_ASSERT_EQUAL(2, cJSON_GetArraySize(checks));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(checks, "done"));
+
+    cJSON *tested = cJSON_GetObjectItem(checks, "tested");
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(tested, "passed")));
+    TEST_ASSERT_EQUAL(2, (int)cJSON_GetNumberValue(
+        cJSON_GetObjectItem(tested, "exit_status")));
+    TEST_ASSERT_EQUAL(101, (int)cJSON_GetNumberValue(
+        cJSON_GetObjectItem(tested, "finished_at")));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(tested, "output_tail"));
+
+    cJSON *linted = cJSON_GetObjectItem(checks, "linted");
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(linted, "passed")));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(linted, "run")));
+
+    cJSON_Delete(resp);
+    free_tc(&tc);
+    free_tr(&tr);
+}
+
+void test_goal_state_unchanged_by_orchestrator_operations(void) {
+    char goal_id[40];
+    TEST_ASSERT_EQUAL_INT(0, goal_store_insert(gs, "Checked goal", "Build it",
+        CHECKED_GOAL_STATE, "test-q", goal_id));
+
+    char args[128];
+    snprintf(args, sizeof(args), "{\"goal_id\":\"%s\"}", goal_id);
+    struct {
+        const char *name;
+        int (*execute)(const ToolCall *, ToolResult *);
+        const char *args;
+    } ops[] = {
+        {"list_goals", execute_list_goals, "{}"},
+        {"goal_status", execute_goal_status, args},
+        {"start_goal", execute_start_goal, args},
+        {"pause_goal", execute_pause_goal, args},
+        {"cancel_goal", execute_cancel_goal, args},
+    };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        ToolCall tc = make_tc("op", ops[i].name, ops[i].args);
+        ToolResult tr = {0};
+        TEST_ASSERT_EQUAL(0, ops[i].execute(&tc, &tr));
+        free_tc(&tc);
+        free_tr(&tr);
+
+        Goal *goal = goal_store_get(gs, goal_id);
+        TEST_ASSERT_NOT_NULL(goal);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(CHECKED_GOAL_STATE, goal->goal_state,
+                                         ops[i].name);
+        goal_free(goal);
+    }
+}
+
 /* ========================================================================
  * start_goal (validation only — supervisor spawn requires fork/exec)
  * ======================================================================== */
@@ -492,6 +577,7 @@ int main(int argc, char **argv) {
     /* goal_status */
     RUN_TEST(test_goal_status);
     RUN_TEST(test_goal_status_not_found);
+    RUN_TEST(test_goal_status_includes_check_results);
 
     /* start_goal */
     RUN_TEST(test_start_goal_activates_goal);
@@ -506,6 +592,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_cancel_goal);
     RUN_TEST(test_cancel_goal_already_completed);
     RUN_TEST(test_cancel_goal_not_found);
+
+    /* goal_state is immutable after insert */
+    RUN_TEST(test_goal_state_unchanged_by_orchestrator_operations);
 
     return UNITY_END();
 }
