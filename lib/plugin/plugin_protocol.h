@@ -8,7 +8,11 @@
 extern "C" {
 #endif
 
-#define PLUGIN_PROTOCOL_VERSION 1
+#define PLUGIN_PROTOCOL_VERSION 2
+
+/* Line in a plugin release's notes naming the protocol the plugin needs;
+ * written by .github/workflows/plugin-release.yml. */
+#define PLUGIN_RELEASE_PROTOCOL_MARKER "Plugin protocol: "
 
 /** Hook action codes returned by plugins */
 typedef enum {
@@ -90,6 +94,9 @@ int plugin_protocol_parse_manifest(const char *json, PluginManifest *out);
 int plugin_protocol_parse_hook_response(const char *json, HookResponse *out);
 int plugin_protocol_parse_tool_result(const char *json, PluginToolResult *out);
 int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *out);
+
+/* A response's error.message (heap, caller frees); NULL when it has none. */
+char *plugin_protocol_parse_error(const char *json);
 
 /* Classifies an id-less message; *text gets its params.text (heap, caller
  * frees). NONE, with *text NULL, for a message with an id, an unknown

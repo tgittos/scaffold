@@ -146,9 +146,24 @@ static void hook_continue(int id) {
     respond(id, result);
 }
 
-static void handle_initialize(int id) {
+#define MIN_PROTOCOL_VERSION 2
+
+static void handle_initialize(int id, const cJSON *params) {
+    /* NaN when the host sent none, which fails the comparison. */
+    double host = cJSON_GetNumberValue(cJSON_GetObjectItem(params, "protocol_version"));
+    if (!(host >= MIN_PROTOCOL_VERSION)) {
+        cJSON *root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "jsonrpc", "2.0");
+        cJSON_AddNumberToObject(root, "id", id);
+        cJSON *error = cJSON_AddObjectToObject(root, "error");
+        cJSON_AddNumberToObject(error, "code", -32602);
+        cJSON_AddStringToObject(error, "message", "needs a newer scaffold (plugin protocol 2); run scaffold --update");
+        send_json(root);
+        return;
+    }
     cJSON *result = cJSON_CreateObject();
     cJSON_AddStringToObject(result, "name", "speak");
+    cJSON_AddNumberToObject(result, "protocol_version", MIN_PROTOCOL_VERSION);
 #ifdef PLUGIN_VERSION
     cJSON_AddStringToObject(result, "version", PLUGIN_VERSION);
 #else
@@ -416,7 +431,7 @@ int main(void) {
         int done = 0;
 
         if (strcmp(method, "initialize") == 0) {
-            handle_initialize(id);
+            handle_initialize(id, params);
         } else if (strcmp(method, "command/execute") == 0) {
             handle_command(id, params);
         } else if (strcmp(method, "tool/execute") == 0) {

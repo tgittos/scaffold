@@ -214,7 +214,7 @@ static cJSON *plugin_call(Plugin *p, const char *method, const char *params, int
 }
 
 static void plugin_init(Plugin *p) {
-    cJSON *r = plugin_call(p, "initialize", "{\"protocol_version\":1,\"mode\":\"repl\"}", 1000);
+    cJSON *r = plugin_call(p, "initialize", "{\"protocol_version\":2,\"mode\":\"repl\"}", 1000);
     TEST_ASSERT_EQUAL_STRING("speak", cJSON_GetObjectItem(cJSON_GetObjectItem(r, "result"), "name")->valuestring);
     cJSON_Delete(r);
 }
@@ -520,9 +520,10 @@ static void test_speak_mode_tool_idempotent(void) {
 static void test_manifest(void) {
     Plugin p;
     plugin_start(&p);
-    cJSON *r = plugin_call(&p, "initialize", "{\"protocol_version\":1}", 1000);
+    cJSON *r = plugin_call(&p, "initialize", "{\"protocol_version\":2}", 1000);
     cJSON *result = cJSON_GetObjectItem(r, "result");
     TEST_ASSERT_EQUAL_STRING("speak", cJSON_GetObjectItem(result, "name")->valuestring);
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetObjectItem(result, "protocol_version")->valueint);
     TEST_ASSERT_TRUE(cJSON_IsString(cJSON_GetObjectItem(result, "version")));
 
     cJSON *cmds = cJSON_GetObjectItem(result, "commands");
@@ -555,6 +556,20 @@ static void test_manifest(void) {
     TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(on, "required")));
     cJSON_Delete(r);
     plugin_stop(&p);
+}
+
+static void test_refuses_older_protocol(void) {
+    const char *old_hosts[] = {"{\"protocol_version\":1}", "{}"};
+    for (int i = 0; i < 2; i++) {
+        Plugin p;
+        plugin_start(&p);
+        cJSON *r = plugin_call(&p, "initialize", old_hosts[i], 1000);
+        TEST_ASSERT_NULL(cJSON_GetObjectItem(r, "result"));
+        TEST_ASSERT_EQUAL_STRING("needs a newer scaffold (plugin protocol 2); run scaffold --update",
+                                 cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "error"), "message")));
+        cJSON_Delete(r);
+        plugin_stop(&p);
+    }
 }
 
 static void test_off_by_default(void) {
@@ -1091,6 +1106,7 @@ int main(void) {
 
     UNITY_BEGIN();
     RUN_TEST(test_manifest);
+    RUN_TEST(test_refuses_older_protocol);
     RUN_TEST(test_context_enhance_reports_state);
     RUN_TEST(test_speak_mode_tool_on_off);
     RUN_TEST(test_speak_mode_tool_on_plays_no_confirmation);

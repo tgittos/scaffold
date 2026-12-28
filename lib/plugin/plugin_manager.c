@@ -595,6 +595,15 @@ static int handshake_plugin(PluginProcess *plugin, const PluginManager *mgr) {
         return -1;
     }
 
+    char *refusal = plugin_protocol_parse_error(response);
+    if (refusal) {
+        ui_printf(UI_ERR, "Warning: plugin %s not loaded: %s\n", plugin->path, refusal);
+        LOG_ERROR("Plugin %s: initialize refused: %s", plugin->path, refusal);
+        free(refusal);
+        free(response);
+        return -1;
+    }
+
     if (plugin_protocol_parse_manifest(response, &plugin->manifest) != 0) {
         LOG_ERROR("Plugin %s: invalid manifest", plugin->path);
         free(response);

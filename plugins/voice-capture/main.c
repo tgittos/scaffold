@@ -381,9 +381,12 @@ static cJSON *response(cJSON *id) {
     return root;
 }
 
+#define MIN_PROTOCOL_VERSION 2
+
 static cJSON *manifest(void) {
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "name", "voice-capture");
+    cJSON_AddNumberToObject(r, "protocol_version", MIN_PROTOCOL_VERSION);
     cJSON_AddStringToObject(r, "version", PLUGIN_VERSION);
     cJSON_AddStringToObject(r, "description", "Hands-free voice conversation: speaks to the agent through the microphone");
     cJSON *hooks = cJSON_AddArrayToObject(r, "hooks");
@@ -510,7 +513,12 @@ int main(int argc, char **argv) {
         cJSON *root = response(id);
         int autostart = 0;
 
-        if (method && strcmp(method, "initialize") == 0) {
+        if (method && strcmp(method, "initialize") == 0 &&
+            !(cJSON_GetNumberValue(cJSON_GetObjectItem(params, "protocol_version")) >= MIN_PROTOCOL_VERSION)) {
+            cJSON *error = cJSON_AddObjectToObject(root, "error");
+            cJSON_AddNumberToObject(error, "code", -32602);
+            cJSON_AddStringToObject(error, "message", "needs a newer scaffold (plugin protocol 2); run scaffold --update");
+        } else if (method && strcmp(method, "initialize") == 0) {
             const char *mode = cJSON_GetStringValue(cJSON_GetObjectItem(params, "mode"));
             VoiceConfig c;
             load_config(&c);
