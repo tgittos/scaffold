@@ -1206,7 +1206,7 @@ File tools are invoked through `_scaffold_invoke(name, args_json)`, defined in `
 ### Python File Tools (10 embedded default tools from `src/tools/python_defaults/`)
 The binary's embedded zip (`scripts/embed_python.py`, mounted at `/zip`) holds the Python stdlib (`lib/`), these default tools (`python_defaults/`), the user docs (`docs/`) and the built-in skills from `data/skills/` (`skills/`); the skills scanner reads `/zip/skills` as its lowest-precedence root and `read_file` reads `/zip/...` paths like any other file.
 
-On init, an installed default tool file is replaced with the embedded version when its SHA-256 matches a previously shipped version (`SHIPPED_DEFAULT_TOOLS`); edited files are left alone. Hashes of replaced versions must be appended to the table when a default tool changes.
+On init, default tools are extracted from the embedded zip into `~/.local/scaffold/tools/` as real files, and a `.scaffold-manifest.json` records the SHA-256 of every file as last installed by us. An installed file whose hash still matches its manifest entry is unmodified and is refreshed from the embedded version; any other file is a user edit and is left alone. A corrupt manifest fails closed (existing files preserved, missing files installed, manifest not rewritten). Manifest entries for tools no longer shipped are retired only when the file still matches the recorded hash.
 
 - **`read_file`**: Read file contents with line numbers, returns dict with content/total_lines/range
 - **`write_file`**: Write or append content to file (mode: "write" or "append")

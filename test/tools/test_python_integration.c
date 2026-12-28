@@ -11,6 +11,7 @@
 #include "util/interrupt.h"
 #include "../test_fs_utils.h"
 #include <cJSON.h>
+#include <mbedtls/sha256.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -1414,6 +1415,9 @@ static void write_text_file(const char *path, const char *content) {
     fclose(f);
 }
 
+static void sha256_hex_of_string(const char *content, char out[65]);
+static void set_manifest_entry(const char *tools_dir, const char *filename, const char *hash);
+
 void test_retired_default_tools_removed_only_when_unmodified(void) {
     char home[] = "/tmp/retired_tools_XXXXXX";
     TEST_ASSERT_NOT_NULL(mkdtemp(home));
@@ -1429,6 +1433,14 @@ void test_retired_default_tools_removed_only_when_unmodified(void) {
     write_text_file(shipped, SHIPPED_APPEND_FILE_PY);
     write_text_file(customized, "def pip_list() -> dict:\n    return {}\n");
     write_text_file(user_tool, "def my_tool() -> dict:\n    return {}\n");
+    /* Manifest entries record what was installed: append_file.py is
+     * unmodified, pip_list.py's entry is the shipped hash, so the
+     * customized file no longer matches it. */
+    char hash[65];
+    sha256_hex_of_string(SHIPPED_APPEND_FILE_PY, hash);
+    set_manifest_entry(tools_dir, "append_file.py", hash);
+    sha256_hex_of_string("pip_list.py shipped version\n", hash);
+    set_manifest_entry(tools_dir, "pip_list.py", hash);
 
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
 
@@ -1442,8 +1454,8 @@ void test_retired_default_tools_removed_only_when_unmodified(void) {
     rmdir_recursive(home);
 }
 
-/* A historical shipped read_file.py, kept verbatim (including the retired
- * "Gate:" directive) so its SHA-256 still matches SHIPPED_DEFAULT_TOOLS. */
+/* An older shipped read_file.py, used as stale content that a manifest
+ * entry can prove is unmodified. */
 static const char *SHIPPED_READ_FILE_PY =
     "\"\"\"Read file contents with optional line range.\n"
     "\n"
@@ -1562,6 +1574,87 @@ static char *slurp(const char *path) {
     return buf;
 }
 
+static void sha256_hex_of_string(const char *content, char out[65]) {
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    mbedtls_sha256_starts(&ctx, 0);
+    mbedtls_sha256_update(&ctx, (const unsigned char *)content, strlen(content));
+    unsigned char digest[32];
+    mbedtls_sha256_finish(&ctx, digest);
+    mbedtls_sha256_free(&ctx);
+    for (int i = 0; i < 32; i++) {
+        snprintf(out + i * 2, 3, "%02x", digest[i]);
+    }
+}
+
+static void manifest_file_path(const char *tools_dir, char *out, size_t out_size) {
+    snprintf(out, out_size, "%s/.scaffold-manifest.json", tools_dir);
+}
+
+static void set_manifest_entry(const char *tools_dir, const char *filename, const char *hash) {
+    char path[600];
+    manifest_file_path(tools_dir, path, sizeof(path));
+    cJSON *root = NULL;
+    FILE *f = fopen(path, "r");
+    if (f != NULL) {
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        char *buf = malloc(size + 1);
+        TEST_ASSERT_NOT_NULL(buf);
+        size_t read = fread(buf, 1, size, f);
+        fclose(f);
+        buf[read] = '\0';
+        root = cJSON_Parse(buf);
+        free(buf);
+    }
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        root = cJSON_CreateObject();
+        TEST_ASSERT_NOT_NULL(root);
+        cJSON_AddNumberToObject(root, "version", 1);
+        cJSON_AddObjectToObject(root, "tools");
+    }
+    cJSON *tools = cJSON_GetObjectItemCaseSensitive(root, "tools");
+    if (!cJSON_IsObject(tools)) {
+        tools = cJSON_CreateObject();
+        TEST_ASSERT_NOT_NULL(tools);
+        cJSON_AddItemToObject(root, "tools", tools);
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(tools, filename);
+    cJSON_AddItemToObject(tools, filename, cJSON_CreateString(hash));
+    char *text = cJSON_PrintUnformatted(root);
+    TEST_ASSERT_NOT_NULL(text);
+    write_text_file(path, text);
+    free(text);
+    cJSON_Delete(root);
+}
+
+static void manifest_entry_hash(const char *tools_dir, const char *filename, char out[65]) {
+    char path[600];
+    manifest_file_path(tools_dir, path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc(size + 1);
+    TEST_ASSERT_NOT_NULL(buf);
+    size_t read = fread(buf, 1, size, f);
+    fclose(f);
+    buf[read] = '\0';
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    TEST_ASSERT_NOT_NULL(root);
+    cJSON *tools = cJSON_GetObjectItemCaseSensitive(root, "tools");
+    TEST_ASSERT_TRUE(cJSON_IsObject(tools));
+    cJSON *entry = cJSON_GetObjectItemCaseSensitive(tools, filename);
+    TEST_ASSERT_TRUE(cJSON_IsString(entry));
+    strncpy(out, entry->valuestring, 64);
+    out[64] = '\0';
+    cJSON_Delete(root);
+}
+
 void test_unmodified_old_default_is_refreshed(void) {
     char home[] = "/tmp/refresh_tools_XXXXXX";
     TEST_ASSERT_NOT_NULL(mkdtemp(home));
@@ -1574,13 +1667,64 @@ void test_unmodified_old_default_is_refreshed(void) {
     snprintf(old_path, sizeof(old_path), "%s/read_file.py", tools_dir);
     snprintf(edited_path, sizeof(edited_path), "%s/list_dir.py", tools_dir);
     const char *edited = "def list_dir(path: str) -> dict:\n    return {}\n";
+    /* Install first so a manifest exists, then roll read_file.py back
+     * to an older shipped version and record its hash in the manifest:
+     * an upgrade must refresh it, while the hand-edited list_dir.py
+     * (no manifest entry) must be left alone. */
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    python_cleanup_tool_files();
+
     write_text_file(old_path, SHIPPED_READ_FILE_PY);
     write_text_file(edited_path, edited);
+    char hash[65];
+    sha256_hex_of_string(SHIPPED_READ_FILE_PY, hash);
+    set_manifest_entry(tools_dir, "read_file.py", hash);
 
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
 
     TEST_ASSERT_NOT_NULL(strstr(slurp(old_path), "Thread-safe: true"));
     TEST_ASSERT_EQUAL_STRING(edited, slurp(edited_path));
+
+    python_cleanup_tool_files();
+    app_home_cleanup();
+    rmdir_recursive(home);
+}
+
+void test_manifest_written_and_user_edits_preserved(void) {
+    char home[] = "/tmp/manifest_tools_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_cleanup();
+    TEST_ASSERT_EQUAL_INT(0, app_home_init(home));
+
+    char tools_dir[512], read_path[600], manifest_path[600];
+    snprintf(tools_dir, sizeof(tools_dir), "%s/tools", home);
+    snprintf(read_path, sizeof(read_path), "%s/read_file.py", tools_dir);
+    manifest_file_path(tools_dir, manifest_path, sizeof(manifest_path));
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    struct stat st;
+    TEST_ASSERT_EQUAL_INT(0, stat(manifest_path, &st));
+
+    char installed_hash[65], recorded_hash[65];
+    sha256_hex_of_string(slurp(read_path), installed_hash);
+    manifest_entry_hash(tools_dir, "read_file.py", recorded_hash);
+    TEST_ASSERT_EQUAL_STRING(installed_hash, recorded_hash);
+
+    /* Edit the installed tool, then re-init: the edit must survive
+     * and the manifest entry must still hold the installed hash. */
+    char *edited = malloc(strlen(slurp(read_path)) + 32);
+    TEST_ASSERT_NOT_NULL(edited);
+    strcpy(edited, slurp(read_path));
+    strcat(edited, "\n# user edit\n");
+    write_text_file(read_path, edited);
+    free(edited);
+
+    python_cleanup_tool_files();
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+
+    TEST_ASSERT_NOT_NULL(strstr(slurp(read_path), "# user edit"));
+    manifest_entry_hash(tools_dir, "read_file.py", recorded_hash);
+    TEST_ASSERT_EQUAL_STRING(installed_hash, recorded_hash);
 
     python_cleanup_tool_files();
     app_home_cleanup();
@@ -2210,8 +2354,9 @@ int main(void) {
     RUN_TEST(test_list_dir_iso_timestamps);
     RUN_TEST(test_apply_patch_basic);
     RUN_TEST(test_retired_default_tools_removed_only_when_unmodified);
-    RUN_TEST(test_unmodified_old_default_is_refreshed);
-    RUN_TEST(test_file_tool_runs_on_non_main_thread);
+RUN_TEST(test_unmodified_old_default_is_refreshed);
+RUN_TEST(test_manifest_written_and_user_edits_preserved);
+RUN_TEST(test_file_tool_runs_on_non_main_thread);
     RUN_TEST(test_concurrent_calls_isolate_results);
     RUN_TEST(test_concurrent_calls_isolate_exceptions);
     RUN_TEST(test_invoke_nested_json_literals);
