@@ -134,6 +134,9 @@ static int handle_help(const char *args, AgentSession *session) {
                g_commands[i].name, g_commands[i].description);
     }
     ui_printf(UI_OUT, "\n");
+    ui_printf(UI_OUT, "  %-12s Run a shell command and share its output with the model\n", "!command");
+    ui_printf(UI_OUT, "  %-12s Run a shell command without sharing its output\n", "!!command");
+    ui_printf(UI_OUT, "\n");
     return 0;
 }
 
