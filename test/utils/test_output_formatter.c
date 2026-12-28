@@ -516,29 +516,29 @@ void test_tool_argument_failure_display(void) {
 }
 
 void test_todowrite_display(void) {
-    printf("\n--- Testing TodoWrite display ---\n");
+    printf("\n--- Testing todo_write display ---\n");
 
     // Single task should show "1 task: <content>"
-    log_tool_execution_improved("TodoWrite",
+    log_tool_execution_improved("todo_write",
         "{\"todos\": [{\"content\": \"Implement feature X\", \"status\": \"pending\"}]}",
         true, "Todos updated");
 
     // Multiple tasks should show count and first task
-    log_tool_execution_improved("TodoWrite",
+    log_tool_execution_improved("todo_write",
         "{\"todos\": [{\"content\": \"First task\", \"status\": \"pending\"}, "
         "{\"content\": \"Second task\", \"status\": \"in_progress\"}]}",
         true, "Todos updated");
 
     // Long content should be truncated
-    log_tool_execution_improved("TodoWrite",
+    log_tool_execution_improved("todo_write",
         "{\"todos\": [{\"content\": \"This is a very long task description that should be truncated for display purposes\", \"status\": \"pending\"}]}",
         true, "Todos updated");
 
     // Empty todos array should show "updated"
-    log_tool_execution_improved("TodoWrite", "{\"todos\": []}", true, "Todos updated");
+    log_tool_execution_improved("todo_write", "{\"todos\": []}", true, "Todos updated");
 
     // Malformed JSON should not crash
-    log_tool_execution_improved("TodoWrite", "invalid json", true, "Todos updated");
+    log_tool_execution_improved("todo_write", "invalid json", true, "Todos updated");
 
     TEST_ASSERT_TRUE(1);
 }

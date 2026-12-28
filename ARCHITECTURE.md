@@ -1228,8 +1228,8 @@ On init, default tools are extracted from the embedded zip into `~/.local/scaffo
 - **`messaging`**: Inter-agent messaging (operation: send_message, check_messages, subscribe_channel, publish_channel, check_channel_messages, get_agent_info)
 
 ### Todo Tools (2 tools)
-- **`TodoWrite`**: Create, update status/priority, delete, or bulk set todos
-- **`TodoRead`**: List and filter todos by status and priority
+- **`todo_write`**: Create, update status/priority, delete, or bulk set todos
+- **`todo_read`**: List and filter todos by status and priority
 
 ### GOAP Tool (1 dispatch tool)
 - **`goap`**: Goal/action management for supervisors (operation: get_goal, list_actions, create_goal, create_actions, update_action, dispatch_action, update_world_state, check_complete, get_action_results, save_plan_document). `check_complete` runs a goal's checked assertions and completes the goal when they pass

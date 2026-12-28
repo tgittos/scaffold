@@ -311,7 +311,7 @@ static char* build_dynamic_context(const AgentSession* session) {
                               "Your current internal todo list state is:\n\n";
 
     const char* todo_instructions = "\n\nTODO SYSTEM USAGE:\n"
-                                   "- Use TodoWrite to break medium/complex tasks into steps and track progress\n"
+                                   "- Use todo_write to break medium/complex tasks into steps and track progress\n"
                                    "- Update task status (in_progress, completed) as you work through them\n"
                                    "- Work through your todo items — they are YOUR execution plan, not a proposal";
 
