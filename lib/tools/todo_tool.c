@@ -143,7 +143,7 @@ int execute_todo_tool_call(const ToolCall *tool_call, ToolResult *result) {
     char* response = NULL;
     bool operation_success = false;
 
-    if (strcmp(tool_call->name, "TodoRead") == 0) {
+    if (strcmp(tool_call->name, "todo_read") == 0) {
         sync_todolist_from_store();
 
         size_t buffer_size = 256 + (g_todo_list->count * 512);
@@ -166,7 +166,7 @@ int execute_todo_tool_call(const ToolCall *tool_call, ToolResult *result) {
             strcat(response, "]}");
             operation_success = true;
         }
-    } else if (strcmp(tool_call->name, "TodoWrite") == 0) {
+    } else if (strcmp(tool_call->name, "todo_write") == 0) {
         if (tool_call->arguments) {
             char *todos_json = extract_json_array_parameter(tool_call->arguments, "todos");
             if (todos_json) {
@@ -438,10 +438,10 @@ int register_todo_tool(ToolRegistry* registry, TodoList* todo_list, Services* se
         return -1;
     }
     
-    int result = register_tool(registry, "TodoWrite",
+    int result = register_tool(registry, "todo_write",
                               "Write/replace the entire task list. Use for complex multi-step work requiring systematic tracking. "
                               "Pass the complete list — this replaces all existing tasks. "
-                              "Always call TodoRead first to avoid overwriting tasks you are not aware of.",
+                              "Always call todo_read first to avoid overwriting tasks you are not aware of.",
                               parameters, 1, execute_todo_tool_call);
 
     free(parameters[0].name);
@@ -453,9 +453,9 @@ int register_todo_tool(ToolRegistry* registry, TodoList* todo_list, Services* se
         return result;
     }
 
-    result = register_tool(registry, "TodoRead",
+    result = register_tool(registry, "todo_read",
                           "Read the current task list with all task IDs, statuses, and priorities. "
-                          "Always call this before TodoWrite to see current state.",
+                          "Always call this before todo_write to see current state.",
                           NULL, 0, execute_todo_tool_call);
 
     return result;

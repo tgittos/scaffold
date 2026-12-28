@@ -104,7 +104,7 @@ void test_todos_isolated_between_projects(void) {
     ToolCall write_call;
     memset(&write_call, 0, sizeof(write_call));
     write_call.id        = "tc-write";
-    write_call.name      = "TodoWrite";
+    write_call.name      = "todo_write";
     write_call.arguments = "{\"todos\":[{\"content\":\"task in projA\",\"status\":\"pending\",\"priority\":\"medium\"}]}";
 
     ToolResult write_result;
@@ -120,7 +120,7 @@ void test_todos_isolated_between_projects(void) {
     ToolCall read_call;
     memset(&read_call, 0, sizeof(read_call));
     read_call.id        = "tc-read";
-    read_call.name      = "TodoRead";
+    read_call.name      = "todo_read";
     read_call.arguments = "{}";
 
     ToolResult read_b;
