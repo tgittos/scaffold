@@ -17,8 +17,8 @@ Notes:
 - ARCHITECTURE.md directory tree (lines 1245-1439) must be kept in sync with actual files
 - Module Dependencies diagram (lines 291-347) is a simplified view -- prone to drift (missing Plugin, Auth, IPC, Orchestrator, Workflow layers)
 - Service Layer Pattern diagram (lines 270-289) includes ConfigSvc which is NOT in the Services container
-- Session-Based Design diagram (lines 247-267) uses stale name "RalphSession" -- actual type is AgentSession
-- Sequence diagram (line 202) uses "ralph" binary name -- should be "scaffold"
+- Session-Based Design diagram (lines 247-267) uses stale name "ScaffoldSession" -- actual type is AgentSession
+- Sequence diagram (line 202) uses "scaffold" binary name -- should be "scaffold"
 - docs/configuration.md provider detection table and approval gate categories must match code
 - docs/cli-reference.md must list all CLI flags from main.c (including internal ones)
 - Test files in CODE_OVERVIEW.md must match actual test/ directory contents
@@ -31,6 +31,6 @@ Notes:
 - --phase flag missing from docs/cli-reference.md Internal flags
 - --system-prompt-file, --check-update, --update missing from CLAUDE.md/AGENTS.md CLI tables
 - Python File Tools described as "loaded from ~/.local/scaffold/tools/" but they are embedded defaults from src/tools/python_defaults/
-- README.md docker -w path says /workspaces/ralph but should be /workspaces/ralph/scaffold
+- README.md docker -w path says /workspaces/scaffold but should be /workspaces/scaffold/scaffold
 - docs/autonomous-mode.md doesn't mention supervisor plan/execute phase splitting
 - docs/secret-tee.md not referenced in README.md documentation table

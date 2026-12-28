@@ -1,4 +1,4 @@
-# ralph Makefile - Modular build system
+# scaffold Makefile - Modular build system
 # Built with Cosmopolitan for universal binary compatibility
 
 # =============================================================================

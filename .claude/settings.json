@@ -4,7 +4,7 @@
     "allow": [
       "Bash(make:*)",
       "Bash(cosmocc:*)",
-      "Bash(./ralph:*)",
+      "Bash(./scaffold:*)",
       "Bash(valgrind:*)",
       "Bash(git add:*)",
       "Bash(mkdir:*)",

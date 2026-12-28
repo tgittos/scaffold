@@ -55,7 +55,7 @@ void python_tool_run_end(PythonToolRun *run);
  * Initialize the Python interpreter
  *
  * Sets up PYTHONHOME for embedded stdlib and initializes the interpreter.
- * Should be called once at ralph startup before any Python tool calls.
+ * Should be called once at scaffold startup before any Python tool calls.
  *
  * @return 0 on success, -1 on failure
  */
@@ -65,7 +65,7 @@ int python_interpreter_init(void);
  * Shutdown the Python interpreter
  *
  * Finalizes the Python interpreter and releases resources.
- * Should be called once at ralph shutdown.
+ * Should be called once at scaffold shutdown.
  */
 void python_interpreter_shutdown(void);
 

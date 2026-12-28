@@ -1,6 +1,6 @@
-# Ralph Architecture
+# Scaffold Architecture
 
-Ralph is a portable C-based AI assistant that provides a consistent interface across multiple LLM providers with an extensible tools system, persistent memory capabilities, and semantic document processing.
+Scaffold is a portable C-based AI assistant that provides a consistent interface across multiple LLM providers with an extensible tools system, persistent memory capabilities, and semantic document processing.
 
 ## System Architecture
 
@@ -441,7 +441,7 @@ graph TB
 
 ## MCP Client Architecture
 
-The Model Context Protocol (MCP) client enables Ralph to connect to external tool servers for extended capabilities.
+The Model Context Protocol (MCP) client enables Scaffold to connect to external tool servers for extended capabilities.
 
 ```mermaid
 graph TB
@@ -482,7 +482,7 @@ graph TB
 - **Background Connect**: interactive sessions connect servers on one thread per server after the UI is up (`mcp_client_start_connect()`); each server has a status (connecting, connected, needs authorization, failed, skipped) guarded by `MCPClient.lock`. Connected servers' tools are registered into the tool registry by the turn thread (`session_sync_mcp_tools()`, called from `manage_conversation_tokens()` before every request is built), so the registry is only ever mutated between rounds. One summary notice is printed when all servers settle; stdio servers' stderr goes to `$SCAFFOLD_HOME/logs/mcp-<server>.log`
 - **Namespaced Tools**: MCP tools registered as `mcp_{servername}_{toolname}` to avoid conflicts
 - **Environment Variable Expansion**: Supports `${VAR}` and `${VAR:-default}` in configuration
-- **Graceful Degradation**: MCP is optional; Ralph functions without MCP servers configured
+- **Graceful Degradation**: MCP is optional; Scaffold functions without MCP servers configured
 
 ### MCP Configuration
 MCP servers are configured in `scaffold.config.json`:
@@ -500,7 +500,7 @@ MCP servers are configured in `scaffold.config.json`:
 
 ## Plugin System
 
-Ralph supports a subprocess-based plugin system where plugins are standalone executables deployed to `~/.local/scaffold/plugins/`. The host discovers them at startup, spawns them as long-lived child processes, and communicates via JSON-RPC 2.0 over stdin/stdout. Plugins can register hooks into the agent pipeline and provide custom tools.
+Scaffold supports a subprocess-based plugin system where plugins are standalone executables deployed to `~/.local/scaffold/plugins/`. The host discovers them at startup, spawns them as long-lived child processes, and communicates via JSON-RPC 2.0 over stdin/stdout. Plugins can register hooks into the agent pipeline and provide custom tools.
 
 ```mermaid
 graph TB
@@ -711,7 +711,7 @@ graph TB
 
 ## Streaming Response Architecture
 
-Ralph supports Server-Sent Events (SSE) streaming for real-time response display.
+Scaffold supports Server-Sent Events (SSE) streaming for real-time response display.
 
 ```mermaid
 graph TB
@@ -755,7 +755,7 @@ graph TB
 
 ## Subagent System
 
-Ralph can spawn child processes to execute tasks in parallel.
+Scaffold can spawn child processes to execute tasks in parallel.
 
 ```mermaid
 graph TB
@@ -800,11 +800,11 @@ Each pass of the REPL loop hands the running subagents (task, start time), then 
 
 ## Background Shell Tasks
 
-The `shell` tool's `run_in_background` flag calls `_ralph_sys.background_start()`, which runs `background_task_start()` (`lib/tools/background_task.c`); it fails until the REPL calls `register_background_task_tools()`, which registers `task_stop`. `background_task_start()` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic and Codex request builders. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so `run_in_background` returns an error there and `task_stop` is absent.
+The `shell` tool's `run_in_background` flag calls `_scaffold_sys.background_start()`, which runs `background_task_start()` (`lib/tools/background_task.c`); it fails until the REPL calls `register_background_task_tools()`, which registers `task_stop`. `background_task_start()` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic and Codex request builders. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so `run_in_background` returns an error there and `task_stop` is absent.
 
 ## Inter-Agent Messaging System
 
-Ralph supports inter-agent communication through a messaging system that enables parent-child and peer-to-peer agent communication.
+Scaffold supports inter-agent communication through a messaging system that enables parent-child and peer-to-peer agent communication.
 
 ```mermaid
 graph TB
@@ -1089,7 +1089,7 @@ graph TB
 
 ## Data Persistence Layer
 
-Ralph uses a layered persistence architecture for semantic storage.
+Scaffold uses a layered persistence architecture for semantic storage.
 
 ```mermaid
 graph TB
@@ -1199,9 +1199,9 @@ Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls
 
 Scripts call other tools through `tools` in `__main__` (glue installed by `tools_python_install()`, backed by the `_scaffold_tools` C module). `execute_python_tool_call()` captures `tool_batch_current_session()` (a thread-local set by `tool_batch_dispatch()`) for the script's duration, so threads the script starts can call tools too. Each call releases the GIL and runs `tool_batch_dispatch()`; a nested Python file tool retakes the GIL with `PyGILState_Ensure()` on the same thread. Tools not marked `thread_safe` take a recursive lock, so concurrent script threads never run them in parallel. Results are returned uncapped as `(success, text)` and parsed to JSON in Python; `python` is refused, and `interrupt_pending()` or `python_execution_timed_out()` raise `KeyboardInterrupt` before the next call.
 
-Cancelling a turn stops Python tool code that never polls `_ralph_sys.cancelled()`. `execute_python_file_tool_call()` and `run_python_code()` register the calling thread (`python_tool_run_begin()`/`python_tool_run_end()`, with the GIL held) for the length of the call. `interrupt_handler_trigger()` writes a byte to the pipe from `interrupt_wake_fd()`, which is async-signal-safe; a watcher thread started by the first registration reads it, takes the GIL and calls `PyThreadState_SetAsyncExc(thread, KeyboardInterrupt)` for every registered run, on every raise, so code that swallowed one `KeyboardInterrupt` still stops on the next press. A run registered while the interrupt is already raised gets it at once. The exception lands at the thread's next bytecode, so a pure-Python loop or `os.walk` stops within milliseconds, while a blocking C call (`time.sleep`, a single long `re` match) finishes first. A `KeyboardInterrupt` while `interrupt_requested()` makes the tool return `TOOL_BATCH_INTERRUPTED_RESULT`, with the script's `stdout` added for `python`; one without it (a `python` timeout's `PyErr_SetInterrupt()`, or the tool raising it) stays an ordinary failure. `python_tool_run_end()` clears a pending exception the thread did not consume; when a nested file tool ends inside a `python` script on the same thread, the exception is raised again for the script.
+Cancelling a turn stops Python tool code that never polls `_scaffold_sys.cancelled()`. `execute_python_file_tool_call()` and `run_python_code()` register the calling thread (`python_tool_run_begin()`/`python_tool_run_end()`, with the GIL held) for the length of the call. `interrupt_handler_trigger()` writes a byte to the pipe from `interrupt_wake_fd()`, which is async-signal-safe; a watcher thread started by the first registration reads it, takes the GIL and calls `PyThreadState_SetAsyncExc(thread, KeyboardInterrupt)` for every registered run, on every raise, so code that swallowed one `KeyboardInterrupt` still stops on the next press. A run registered while the interrupt is already raised gets it at once. The exception lands at the thread's next bytecode, so a pure-Python loop or `os.walk` stops within milliseconds, while a blocking C call (`time.sleep`, a single long `re` match) finishes first. A `KeyboardInterrupt` while `interrupt_requested()` makes the tool return `TOOL_BATCH_INTERRUPTED_RESULT`, with the script's `stdout` added for `python`; one without it (a `python` timeout's `PyErr_SetInterrupt()`, or the tool raising it) stays an ordinary failure. `python_tool_run_end()` clears a pending exception the thread did not consume; when a nested file tool ends inside a `python` script on the same thread, the exception is raised again for the script.
 
-File tools are invoked through `_ralph_invoke(name, args_json)`, defined in `__main__` once by `python_load_tool_files()`. It decodes the JSON arguments (dropping top-level nulls so defaults apply), calls the tool function, and returns the JSON result envelope as its return value. Each call's state stays in its own Python frame, so concurrent file-tool calls on different threads never see each other's results.
+File tools are invoked through `_scaffold_invoke(name, args_json)`, defined in `__main__` once by `python_load_tool_files()`. It decodes the JSON arguments (dropping top-level nulls so defaults apply), calls the tool function, and returns the JSON result envelope as its return value. Each call's state stays in its own Python frame, so concurrent file-tool calls on different threads never see each other's results.
 
 ### Python File Tools (10 embedded default tools from `src/tools/python_defaults/`)
 The binary's embedded zip (`scripts/embed_python.py`, mounted at `/zip`) holds the Python stdlib (`lib/`), these default tools (`python_defaults/`), the user docs (`docs/`) and the built-in skills from `data/skills/` (`skills/`); the skills scanner reads `/zip/skills` as its lowest-precedence root and `read_file` reads `/zip/...` paths like any other file.
@@ -1262,8 +1262,8 @@ src/
 │   ├── python_tool.c/h     # Embedded Python interpreter
 │   ├── python_tool_files.c/h # Python file-based tools
 │   ├── python_extension.c/h  # Tool extension interface for Python
-│   ├── http_python.c/h     # Python extension for C HTTP client (_ralph_http module)
-│   ├── sys_python.c/h      # Python extension for system info (_ralph_sys module)
+│   ├── http_python.c/h     # Python extension for C HTTP client (_scaffold_http module)
+│   ├── sys_python.c/h      # Python extension for system info (_scaffold_sys module)
 │   ├── tools_python.c/h    # Python extension for calling tools from scripts (_scaffold_tools module, `tools` object)
 │   └── python_defaults/    # Default Python tool files
 │       ├── read_file.py

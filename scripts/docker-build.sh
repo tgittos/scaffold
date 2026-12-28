@@ -14,7 +14,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 [ $# -gt 0 ] || set -- ./scripts/build.sh
 exec docker run --rm --privileged \
     --name "scaffold-build-$(basename "$root")" \
-    -v "$root":/workspaces/ralph \
+    -v "$root":/workspaces/scaffold \
     -v "${SCAFFOLD_DEPS_VOLUME:-scaffold-deps}":/cache \
-    -w /workspaces/ralph \
+    -w /workspaces/scaffold \
     scaffold-dev "$@"

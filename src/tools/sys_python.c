@@ -20,7 +20,7 @@ void sys_python_set_progress_sink_for_test(progress_sink_fn fn) {
 }
 
 /**
- * _ralph_sys.get_executable_path()
+ * _scaffold_sys.get_executable_path()
  *
  * Returns the path to the current executable.
  */
@@ -39,7 +39,7 @@ static PyObject *py_get_executable_path(PyObject *self, PyObject *args) {
 }
 
 /**
- * _ralph_sys.get_app_home()
+ * _scaffold_sys.get_app_home()
  *
  * Returns the application home directory path (e.g. ~/.local/scaffold).
  * Returns None if app_home is not initialized.
@@ -57,7 +57,7 @@ static PyObject *py_get_app_home(PyObject *self, PyObject *args) {
 }
 
 /**
- * _ralph_sys.get_config_int(key, default)
+ * _scaffold_sys.get_config_int(key, default)
  *
  * Returns the integer config value for key, or default if the key is
  * unknown or config is not initialized.
@@ -75,7 +75,7 @@ static PyObject *py_get_config_int(PyObject *self, PyObject *args) {
 }
 
 /**
- * _ralph_sys.progress(line)
+ * _scaffold_sys.progress(line)
  *
  * Forwards a single output line to the live progress sink (the spinner's
  * detail line by default). Called from tool worker threads as output
@@ -98,7 +98,7 @@ static PyObject *py_progress(PyObject *self, PyObject *args) {
 }
 
 /**
- * _ralph_sys.cancelled()
+ * _scaffold_sys.cancelled()
  *
  * Returns 1 if a user cancellation (Ctrl-C mid-turn) is currently
  * latched, else 0. Tools that block in long waits can poll this in a
@@ -113,7 +113,7 @@ static PyObject *py_cancelled(PyObject *self, PyObject *args) {
 }
 
 /**
- * _ralph_sys.background_start(command, working_dir)
+ * _scaffold_sys.background_start(command, working_dir)
  *
  * Starts command as a background task (background_task_start()) and returns
  * {"task_id": ..., "output_path": ...}; raises RuntimeError with the reason
@@ -156,8 +156,8 @@ static PyMethodDef SysMethods[] = {
 
 static struct PyModuleDef sys_module = {
     PyModuleDef_HEAD_INIT,
-    "_ralph_sys",
-    "System information for ralph tools.",
+    "_scaffold_sys",
+    "System information for scaffold tools.",
     -1,
     SysMethods,
     NULL,
@@ -166,12 +166,12 @@ static struct PyModuleDef sys_module = {
     NULL
 };
 
-PyMODINIT_FUNC PyInit__ralph_sys(void) {
+PyMODINIT_FUNC PyInit__scaffold_sys(void) {
     return PyModule_Create(&sys_module);
 }
 
 int sys_python_init(void) {
-    if (PyImport_AppendInittab("_ralph_sys", PyInit__ralph_sys) == -1) {
+    if (PyImport_AppendInittab("_scaffold_sys", PyInit__scaffold_sys) == -1) {
         return -1;
     }
     return 0;

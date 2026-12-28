@@ -123,9 +123,9 @@ jobs:
       - name: Build release artifacts
         run: |
           docker run --rm --privileged \
-            -v ${{ github.workspace }}:/workspaces/ralph \
+            -v ${{ github.workspace }}:/workspaces/scaffold \
             -v $HOME/.local/bin:/uv-bin:ro \
-            -w /workspaces/ralph \
+            -w /workspaces/scaffold \
             -e PATH="/uv-bin:/opt/cosmos/bin:$PATH" \
             scaffold-dev:latest \
             bash -c "make -j$(nproc)"

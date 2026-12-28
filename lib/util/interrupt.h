@@ -1,5 +1,5 @@
-#ifndef RALPH_INTERRUPT_H
-#define RALPH_INTERRUPT_H
+#ifndef SCAFFOLD_INTERRUPT_H
+#define SCAFFOLD_INTERRUPT_H
 
 /**
  * Interrupt handling module for graceful Ctrl+C cancellation.

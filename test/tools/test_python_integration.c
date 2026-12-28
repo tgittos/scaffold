@@ -824,14 +824,14 @@ void test_python_tool_docstring_parsing(void) {
     python_cleanup_tool_files();
 }
 
-// Test that _ralph_sys module is importable and returns correct types
+// Test that _scaffold_sys module is importable and returns correct types
 void test_sys_module_accessible(void) {
     PythonExecutionParams params = {0};
     params.code = strdup(
-        "import _ralph_sys\n"
-        "h = _ralph_sys.get_app_home()\n"
+        "import _scaffold_sys\n"
+        "h = _scaffold_sys.get_app_home()\n"
         "assert isinstance(h, str), f'expected str, got {type(h)}'\n"
-        "p = _ralph_sys.get_executable_path()\n"
+        "p = _scaffold_sys.get_executable_path()\n"
         "assert p is None or isinstance(p, str)\n"
         "print('passed')\n"
     );
@@ -1003,16 +1003,16 @@ void test_pip_list_empty_site_packages(void) {
         "_pip = _ns['pip']\n"
         "\n"
         "import tempfile, os\n"
-        "# Mock _ralph_sys to return a temp dir as app home\n"
+        "# Mock _scaffold_sys to return a temp dir as app home\n"
         "d = tempfile.mkdtemp()\n"
         "sp = os.path.join(d, 'site-packages')\n"
         "os.makedirs(sp)\n"
         "\n"
         "import types\n"
-        "mock_sys = types.ModuleType('_ralph_sys')\n"
+        "mock_sys = types.ModuleType('_scaffold_sys')\n"
         "mock_sys.get_app_home = lambda: d\n"
         "import sys\n"
-        "sys.modules['_ralph_sys'] = mock_sys\n"
+        "sys.modules['_scaffold_sys'] = mock_sys\n"
         "\n"
         "result = _pip(action='list')\n"
         "assert result['count'] == 0, f'expected 0, got {result[\"count\"]}'\n"
@@ -1021,7 +1021,7 @@ void test_pip_list_empty_site_packages(void) {
         "# Clean up\n"
         "os.rmdir(sp)\n"
         "os.rmdir(d)\n"
-        "del sys.modules['_ralph_sys']\n"
+        "del sys.modules['_scaffold_sys']\n"
         "\n"
         "print('passed')\n"
     );

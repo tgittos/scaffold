@@ -185,7 +185,7 @@ static void child_setup_ipc(int stdout_write_fd) {
 
     char* parent_id = messaging_tool_get_agent_id();
     if (parent_id != NULL) {
-        setenv(RALPH_PARENT_AGENT_ID_ENV, parent_id, 1);
+        setenv(SCAFFOLD_PARENT_AGENT_ID_ENV, parent_id, 1);
         free(parent_id);
     }
 }
@@ -258,7 +258,7 @@ static int prefork_setup(SubagentManager *manager, char id_out[SUBAGENT_ID_LENGT
 
 /**
  * Spawn a new subagent to execute a task.
- * Forks a new process running ralph in subagent mode.
+ * Forks a new process running scaffold in subagent mode.
  */
 int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, const char *mode, char *subagent_id_out) {
     if (manager == NULL || task == NULL || subagent_id_out == NULL) return -1;
@@ -268,15 +268,15 @@ int subagent_spawn(SubagentManager *manager, const char *task, const char *conte
     if (prefork_setup(manager, id, stdout_pipefd) != 0)
         return -1;
 
-    char *ralph_path = subagent_get_executable_path();
-    if (ralph_path == NULL) {
+    char *scaffold_path = subagent_get_executable_path();
+    if (scaffold_path == NULL) {
         close(stdout_pipefd[0]); close(stdout_pipefd[1]);
         return -1;
     }
 
     pid_t pid = fork();
     if (pid == -1) {
-        free(ralph_path);
+        free(scaffold_path);
         close(stdout_pipefd[0]); close(stdout_pipefd[1]);
         return -1;
     }
@@ -287,7 +287,7 @@ int subagent_spawn(SubagentManager *manager, const char *task, const char *conte
 
         char *args[11];
         int ai = 0;
-        args[ai++] = ralph_path;
+        args[ai++] = scaffold_path;
         args[ai++] = "--subagent";
         args[ai++] = "--task";
         args[ai++] = (char*)task;
@@ -305,11 +305,11 @@ int subagent_spawn(SubagentManager *manager, const char *task, const char *conte
         }
         args[ai] = NULL;
 
-        execv(ralph_path, args);
+        execv(scaffold_path, args);
         _exit(127);
     }
 
-    free(ralph_path);
+    free(scaffold_path);
     close(stdout_pipefd[1]);
 
     return register_subagent(manager, id, pid, stdout_pipefd[0],

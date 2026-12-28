@@ -435,7 +435,7 @@ void test_subagent_spawn_basic(void) {
     memset(id, 0, sizeof(id));
 
     // Spawn a subagent
-    // Note: This will fork a process that tries to run ralph --subagent
+    // Note: This will fork a process that tries to run scaffold --subagent
     // The process will likely fail/exit quickly since --subagent isn't fully implemented
     int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
     TEST_ASSERT_EQUAL_INT(0, result);
@@ -740,9 +740,9 @@ void test_subagent_get_status_null_optional_params(void) {
     subagent_manager_cleanup(&manager);
 }
 
-// Note: Subagent execution is handled by RALPH_AGENT_MODE_BACKGROUND in lib/agent/agent.c.
-// The spawned processes execute ralph --subagent which uses this mode.
-// Direct unit testing would require linking against the full ralph infrastructure.
+// Note: Subagent execution is handled by SCAFFOLD_AGENT_MODE_BACKGROUND in lib/agent/agent.c.
+// The spawned processes execute scaffold --subagent which uses this mode.
+// Direct unit testing would require linking against the full scaffold infrastructure.
 
 // =========================================================================
 // Tool registration tests

@@ -39,13 +39,13 @@ static const char *get_python_str(const char *varname) {
 }
 
 void test_module_imports(void) {
-    PyObject *module = PyImport_ImportModule("_ralph_http");
-    TEST_ASSERT_NOT_NULL_MESSAGE(module, "Failed to import _ralph_http");
+    PyObject *module = PyImport_ImportModule("_scaffold_http");
+    TEST_ASSERT_NOT_NULL_MESSAGE(module, "Failed to import _scaffold_http");
     Py_DECREF(module);
 }
 
 void test_get_function_exists(void) {
-    PyObject *module = PyImport_ImportModule("_ralph_http");
+    PyObject *module = PyImport_ImportModule("_scaffold_http");
     TEST_ASSERT_NOT_NULL(module);
 
     PyObject *func = PyObject_GetAttrString(module, "get");
@@ -57,7 +57,7 @@ void test_get_function_exists(void) {
 }
 
 void test_post_function_exists(void) {
-    PyObject *module = PyImport_ImportModule("_ralph_http");
+    PyObject *module = PyImport_ImportModule("_scaffold_http");
     TEST_ASSERT_NOT_NULL(module);
 
     PyObject *func = PyObject_GetAttrString(module, "post");
@@ -70,9 +70,9 @@ void test_post_function_exists(void) {
 
 void test_get_missing_url_raises_type_error(void) {
     PyObject *result = run_python(
-        "import _ralph_http\n"
+        "import _scaffold_http\n"
         "try:\n"
-        "    _ralph_http.get()\n"
+        "    _scaffold_http.get()\n"
         "    _r1 = 'no_error'\n"
         "except TypeError:\n"
         "    _r1 = 'type_error'\n"
@@ -86,9 +86,9 @@ void test_get_missing_url_raises_type_error(void) {
 
 void test_get_bad_url_type_raises_type_error(void) {
     PyObject *result = run_python(
-        "import _ralph_http\n"
+        "import _scaffold_http\n"
         "try:\n"
-        "    _ralph_http.get(12345)\n"
+        "    _scaffold_http.get(12345)\n"
         "    _r2 = 'no_error'\n"
         "except TypeError:\n"
         "    _r2 = 'type_error'\n"
@@ -102,9 +102,9 @@ void test_get_bad_url_type_raises_type_error(void) {
 
 void test_post_missing_data_raises_type_error(void) {
     PyObject *result = run_python(
-        "import _ralph_http\n"
+        "import _scaffold_http\n"
         "try:\n"
-        "    _ralph_http.post('http://example.com')\n"
+        "    _scaffold_http.post('http://example.com')\n"
         "    _r3 = 'no_error'\n"
         "except TypeError:\n"
         "    _r3 = 'type_error'\n"
@@ -118,9 +118,9 @@ void test_post_missing_data_raises_type_error(void) {
 
 void test_get_bad_headers_type_raises_type_error(void) {
     PyObject *result = run_python(
-        "import _ralph_http\n"
+        "import _scaffold_http\n"
         "try:\n"
-        "    _ralph_http.get('http://example.com', headers='not-a-list')\n"
+        "    _scaffold_http.get('http://example.com', headers='not-a-list')\n"
         "    _r4 = 'no_error'\n"
         "except TypeError:\n"
         "    _r4 = 'type_error'\n"
@@ -136,8 +136,8 @@ void test_get_returns_dict_with_expected_keys(void) {
     /* Use a non-routable address with short timeout to exercise the full
      * code path returning a dict without needing a live server. */
     PyObject *result = run_python(
-        "import _ralph_http\n"
-        "r = _ralph_http.get('http://127.0.0.1:1/', timeout=1)\n"
+        "import _scaffold_http\n"
+        "r = _scaffold_http.get('http://127.0.0.1:1/', timeout=1)\n"
         "_r5_type = type(r).__name__\n"
         "_r5_has_status = 'status' in r\n"
         "_r5_has_ok = 'ok' in r\n"
@@ -162,8 +162,8 @@ void test_get_returns_dict_with_expected_keys(void) {
 
 void test_post_returns_dict(void) {
     PyObject *result = run_python(
-        "import _ralph_http\n"
-        "r = _ralph_http.post('http://127.0.0.1:1/', 'body', timeout=1)\n"
+        "import _scaffold_http\n"
+        "r = _scaffold_http.post('http://127.0.0.1:1/', 'body', timeout=1)\n"
         "_r6_type = type(r).__name__\n"
         "_r6_ok = str(r['ok'])\n"
     );
@@ -174,7 +174,7 @@ void test_post_returns_dict(void) {
 }
 
 void test_download_function_exists(void) {
-    PyObject *module = PyImport_ImportModule("_ralph_http");
+    PyObject *module = PyImport_ImportModule("_scaffold_http");
     TEST_ASSERT_NOT_NULL(module);
 
     PyObject *func = PyObject_GetAttrString(module, "download");
@@ -187,9 +187,9 @@ void test_download_function_exists(void) {
 
 void test_download_missing_args_raises_type_error(void) {
     PyObject *result = run_python(
-        "import _ralph_http\n"
+        "import _scaffold_http\n"
         "try:\n"
-        "    _ralph_http.download()\n"
+        "    _scaffold_http.download()\n"
         "    _rd1 = 'no_error'\n"
         "except TypeError:\n"
         "    _rd1 = 'type_error'\n"
@@ -203,9 +203,9 @@ void test_download_missing_args_raises_type_error(void) {
 
 void test_download_missing_dest_raises_type_error(void) {
     PyObject *result = run_python(
-        "import _ralph_http\n"
+        "import _scaffold_http\n"
         "try:\n"
-        "    _ralph_http.download('http://example.com')\n"
+        "    _scaffold_http.download('http://example.com')\n"
         "    _rd2 = 'no_error'\n"
         "except TypeError:\n"
         "    _rd2 = 'type_error'\n"
@@ -219,10 +219,10 @@ void test_download_missing_dest_raises_type_error(void) {
 
 void test_download_returns_dict_with_expected_keys(void) {
     PyObject *result = run_python(
-        "import _ralph_http, tempfile, os\n"
+        "import _scaffold_http, tempfile, os\n"
         "d = tempfile.mkdtemp()\n"
         "dest = os.path.join(d, 'out.tmp')\n"
-        "r = _ralph_http.download('http://127.0.0.1:1/', dest, timeout=1)\n"
+        "r = _scaffold_http.download('http://127.0.0.1:1/', dest, timeout=1)\n"
         "_rd3_type = type(r).__name__\n"
         "_rd3_has_ok = 'ok' in r\n"
         "_rd3_has_bw = 'bytes_written' in r\n"

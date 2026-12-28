@@ -80,7 +80,7 @@ without touching the context-window figures.
    `""`. Catch `OSError` and fall back to `proc.kill()`.
 2. *Orphaned reader threads.* When `t_out`/`t_err.join(timeout=2)` expires —
    a background process that called `setsid` still holds the pipe — the
-   reader thread keeps running, keeps calling `_ralph_sys.progress()` into
+   reader thread keeps running, keeps calling `_scaffold_sys.progress()` into
    whatever tool's spinner runs next, and its later output is dropped.
    Close the pipe or signal the reader to stop after a join timeout.
 3. *Interrupt flag leaks between tests.* In
@@ -228,7 +228,7 @@ verifiable — land them as separate commits, not one big change:
    *Done when:* Ctrl-C while a 60-second `shell` command is running returns
    to a clean prompt within ~1 second, with the child *process tree* dead
    (verify with a piped command like `sleep 60 | cat`).
-   *Landed 2026-11-20:* `_ralph_sys.cancelled()` + `start_new_session`/`killpg`
+   *Landed 2026-11-20:* `_scaffold_sys.cancelled()` + `start_new_session`/`killpg`
    in `shell` (the `python` tool stays timeout-only). All five steps of this
    entry are complete.
 5. Distinct, visible "cancelled" status for the stream-abort path (replace

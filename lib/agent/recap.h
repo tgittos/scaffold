@@ -6,7 +6,7 @@
 /**
  * Recap Generation Module
  *
- * This module provides conversation recap functionality for ralph.
+ * This module provides conversation recap functionality for scaffold.
  * It generates a brief summary of recent conversation history, or a
  * first-run greeting, using a one-shot LLM call that does NOT persist
  * to conversation history.

@@ -1,4 +1,4 @@
-# CI Workflow for ralph
+# CI Workflow for scaffold
 # Builds and tests using the devcontainer for consistency with development
 
 name: CI

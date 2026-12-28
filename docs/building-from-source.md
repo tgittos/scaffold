@@ -17,14 +17,14 @@ scripts/docker-build.sh
 scripts/docker-build.sh sh -c "./scripts/build.sh && ./scripts/run_tests.sh -q"
 ```
 
-`scripts/docker-build.sh` runs its arguments (default `./scripts/build.sh`) in `scaffold-dev` with the checkout at `/workspaces/ralph`. The container is named `scaffold-build-<checkout dir>`, so builds in several worktrees run side by side and each can be stopped with `docker stop scaffold-build-<checkout dir>`.
+`scripts/docker-build.sh` runs its arguments (default `./scripts/build.sh`) in `scaffold-dev` with the checkout at `/workspaces/scaffold`. The container is named `scaffold-build-<checkout dir>`, so builds in several worktrees run side by side and each can be stopped with `docker stop scaffold-build-<checkout dir>`.
 
 Without the wrapper:
 
 ```bash
 docker run --rm --privileged \
-    -v /your/checkout/path:/workspaces/ralph \
-    -w /workspaces/ralph \
+    -v /your/checkout/path:/workspaces/scaffold \
+    -w /workspaces/scaffold \
     scaffold-dev \
     ./scripts/build.sh
 ```

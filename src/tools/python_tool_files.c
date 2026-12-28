@@ -193,6 +193,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"list_dir.py", "e35fa145e7f4c5e71a6140c76bdd3a46e2688d270dac8e5f4d9666583f16f58f"},
     {"list_dir.py", "fab0ba392741a863a44dfdef206fdbb2eff1c3a9465e0307ca75e82b7394989f"},
     {"pip.py", "8fbd0ec1195ed293d22d35905a2606206f8b85634d9f37a67e3b36d9509033e6"},
+    {"pip.py", "ceefa4bb25c5ff7cc72b82734e3580e0d5125326539b37fa3bb68ed70ccc5eaf"},
     {"read_file.py", "105051de670deea01b310285d33955f23df2e16bd2264af2376038df217d25c7"},
     {"read_file.py", "1a18ac174a630b80496f165ea2e61ef505565dc6edb6d07ea128f76ce1e80d97"},
     {"read_file.py", "d9c0f255cf46c4635b2192efe9858487c5d7c8e8c1ba7d0bdfef660363ae8e8e"},
@@ -234,6 +235,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"shell.py", "52959b7dfabee1b25af31c4e3bd092492633bcaab546bb978148e72403087ad1"},
     {"shell.py", "1b3f64a301bbd2c4989cb5bf071e7d4be2895e1aafa682205ff0e5e0df308f7f"},
     {"shell.py", "bf8719babeb84f8ba6be77dee5d11f8f7a24931a552636ad3002cb1bc09258fd"},
+    {"shell.py", "027bd74976b0da4f14ed2de95259f61bdd1d64d8d745b01fb329f5766688878a"},
     {"show_structure.py", "0d4b4a93d11425cc695540fd7f48ee8cab512d36edf27ff96e03d12317dcaa5e"},
     {"show_structure.py", "80e297d35bc2199241f2f7e6d29b3da2a4ebfcf31af4c58f953dd1f65a9e3e0a"},
     {"show_structure.py", "888d1f1deb44c2d0f1119b5a49666f45f0cfd591df7df194410147451d8f1ade"},
@@ -245,6 +247,7 @@ static const struct { const char *filename; const char *sha256_hex; } SHIPPED_DE
     {"web_fetch.py", "33ae9d881ce489831a0aa1735281c36483921cc6dfda50a225a4f4051b99884b"},
     {"web_fetch.py", "5e923b1352d393b8c708e9b87612307a71a30d418675a6877fb192c85fdf55ab"},
     {"web_fetch.py", "96d2347fc3fc0f141fd22b0b979a4210caee0a7b06b57a3db546449edb7d7361"},
+    {"web_fetch.py", "0574f4fca9833446f464983756a7482b06835ff291d6e2c6eb4458047b5aab12"},
     {"write_file.py", "272cc0b199193a7d392b3dcd8a712c8947cab655244ac939a95cc82a4e4ddec7"},
     {"write_file.py", "814a285c93c3622969c1d9eaad2513fcbfaf38bc620784593c5eadeb1970a25d"},
     {"write_file.py", "a0a07933f4c568f5a650a49f309d99a585443286631fd856dace4225d79bc68f"},
@@ -354,7 +357,7 @@ static int extract_tool_schema(const char *func_name, PythonToolDef *tool_def) {
 
     // Introspects function signature, docstring, and Match:/Thread-safe: directives
     const char *schema_code =
-        "def _ralph_parse_docstring_args(doc):\n"
+        "def _scaffold_parse_docstring_args(doc):\n"
         "    \"\"\"Parse Args section from Google-style docstring.\"\"\"\n"
         "    args_desc = {}\n"
         "    if not doc:\n"
@@ -398,7 +401,7 @@ static int extract_tool_schema(const char *func_name, PythonToolDef *tool_def) {
         "        args_desc[current_param] = ' '.join(current_desc)\n"
         "    return args_desc\n"
         "\n"
-        "def _ralph_parse_tool_directives(doc):\n"
+        "def _scaffold_parse_tool_directives(doc):\n"
         "    \"\"\"Parse Match: and Thread-safe: directives from docstring.\"\"\"\n"
         "    result = {'match_arg': None, 'thread_safe': False}\n"
         "    if not doc:\n"
@@ -411,7 +414,7 @@ static int extract_tool_schema(const char *func_name, PythonToolDef *tool_def) {
         "            result['thread_safe'] = stripped[12:].strip().lower() == 'true'\n"
         "    return result\n"
         "\n"
-        "def _ralph_extract_schema(func_name):\n"
+        "def _scaffold_extract_schema(func_name):\n"
         "    import inspect\n"
         "    import json\n"
         "    import sys\n"
@@ -424,16 +427,16 @@ static int extract_tool_schema(const char *func_name, PythonToolDef *tool_def) {
         "        # Get module docstring for Match:/Thread-safe: directives\n"
         "        main_module = sys.modules.get('__main__')\n"
         "        module_doc = getattr(main_module, '__doc__', '') or ''\n"
-        "        tool_info = _ralph_parse_tool_directives(module_doc)\n"
+        "        tool_info = _scaffold_parse_tool_directives(module_doc)\n"
         "        # Also check function docstring for directives\n"
         "        if tool_info['match_arg'] is None:\n"
-        "            func_info = _ralph_parse_tool_directives(doc)\n"
+        "            func_info = _scaffold_parse_tool_directives(doc)\n"
         "            tool_info['match_arg'] = func_info['match_arg']\n"
         "            tool_info['thread_safe'] = tool_info['thread_safe'] or func_info['thread_safe']\n"
         "        # Get first line of docstring as description\n"
         "        desc = doc.split('\\n')[0].strip() if doc else func_name\n"
         "        # Parse Args section for parameter descriptions\n"
-        "        arg_descriptions = _ralph_parse_docstring_args(doc)\n"
+        "        arg_descriptions = _scaffold_parse_docstring_args(doc)\n"
         "        params = []\n"
         "        for name, param in sig.parameters.items():\n"
         "            p = {'name': name, 'type': 'string', 'required': True}\n"
@@ -482,7 +485,7 @@ static int extract_tool_schema(const char *func_name, PythonToolDef *tool_def) {
 
     char call_code[512];
     snprintf(call_code, sizeof(call_code),
-             "_ralph_schema_result = _ralph_extract_schema('%s')", func_name);
+             "_scaffold_schema_result = _scaffold_extract_schema('%s')", func_name);
 
     result = PyRun_String(call_code, Py_file_input, globals, globals);
     if (result == NULL) {
@@ -491,7 +494,7 @@ static int extract_tool_schema(const char *func_name, PythonToolDef *tool_def) {
     }
     Py_DECREF(result);
 
-    PyObject *schema_result = PyDict_GetItemString(globals, "_ralph_schema_result");
+    PyObject *schema_result = PyDict_GetItemString(globals, "_scaffold_schema_result");
     if (schema_result == NULL || schema_result == Py_None) {
         return -1;
     }
@@ -589,7 +592,7 @@ static int extract_tool_schema(const char *func_name, PythonToolDef *tool_def) {
 // never share a result slot. Top-level nulls are dropped so parameter
 // defaults apply.
 static const char *INVOKE_HELPER_CODE =
-    "def _ralph_invoke(name, args_json):\n"
+    "def _scaffold_invoke(name, args_json):\n"
     "    import json\n"
     "    try:\n"
     "        args = {k: v for k, v in json.loads(args_json or '{}').items() if v is not None}\n"
@@ -863,7 +866,7 @@ int execute_python_file_tool_call(const ToolCall *tool_call, ToolResult *result)
     PyGILState_STATE gil = PyGILState_Ensure();
     PyObject *main_module = PyImport_AddModule("__main__");
     PyObject *invoke = main_module != NULL
-        ? PyDict_GetItemString(PyModule_GetDict(main_module), "_ralph_invoke")
+        ? PyDict_GetItemString(PyModule_GetDict(main_module), "_scaffold_invoke")
         : NULL;
     if (invoke == NULL) {
         PyGILState_Release(gil);

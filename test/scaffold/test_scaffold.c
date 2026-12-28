@@ -131,7 +131,7 @@ void test_session_init_null_parameter(void) {
     TEST_ASSERT_EQUAL_INT(-1, result);
 }
 
-void test_ralph_init_and_cleanup_session(void) {
+void test_scaffold_init_and_cleanup_session(void) {
     AgentSession session = {0};
 
     int init_result = session_init(&session);
@@ -216,7 +216,7 @@ void test_session_process_message_null_parameters(void) {
     session_cleanup(&session);
 }
 
-void test_ralph_config_parameter_selection(void) {
+void test_scaffold_config_parameter_selection(void) {
     AgentSession session = {0};
     session_init(&session);
     
@@ -768,7 +768,7 @@ void test_tool_name_hardcoded_bug_fixed(void) {
     session.session_data.config.api_url = strdup("http://127.0.0.1:1/v1/chat/completions");
     config_set("api_max_retries", "0");
 
-    // Execute tool workflow which will eventually call the fixed ralph_execute_tool_loop
+    // Execute tool workflow which will eventually call the fixed scaffold_execute_tool_loop
     int result = session_execute_tool_workflow(&session, tool_calls, 1, "list indices", 100);
 
     // Tool execution should succeed
@@ -943,7 +943,7 @@ void test_build_anthropic_json_payload_cache_control_on_tools(void) {
     cleanup_tool_registry(&tools);
 }
 
-void test_ralph_api_type_detection(void) {
+void test_scaffold_api_type_detection(void) {
     TEST_ASSERT_EQUAL(API_TYPE_OPENAI,
                       session_configurator_detect_api_type("https://api.openai.com/v1/chat/completions"));
     TEST_ASSERT_EQUAL(API_TYPE_OPENAI,
@@ -967,12 +967,12 @@ int main(void) {
     RUN_TEST(test_build_json_payload_basic);
     RUN_TEST(test_build_json_payload_with_system_prompt);
     RUN_TEST(test_session_init_null_parameter);
-    RUN_TEST(test_ralph_init_and_cleanup_session);
+    RUN_TEST(test_scaffold_init_and_cleanup_session);
     RUN_TEST(test_session_init_gives_tools_the_session_services);
     RUN_TEST(test_session_load_config_null_parameter);
     RUN_TEST(test_session_load_config_basic);
     RUN_TEST(test_session_process_message_null_parameters);
-    RUN_TEST(test_ralph_config_parameter_selection);
+    RUN_TEST(test_scaffold_config_parameter_selection);
     RUN_TEST(test_session_execute_tool_workflow_null_parameters);
     RUN_TEST(test_session_execute_tool_workflow_api_failure_resilience);
     RUN_TEST(test_session_process_message_basic_workflow);
@@ -994,7 +994,7 @@ int main(void) {
     RUN_TEST(test_build_anthropic_json_payload_split_system);
     RUN_TEST(test_build_anthropic_json_payload_with_tools);
     RUN_TEST(test_build_anthropic_json_payload_cache_control_on_tools);
-    RUN_TEST(test_ralph_api_type_detection);
+    RUN_TEST(test_scaffold_api_type_detection);
 
     return UNITY_END();
 }

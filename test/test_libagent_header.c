@@ -48,8 +48,8 @@ void test_agent_identity_lifecycle(void) {
 }
 
 void test_version_defined(void) {
-    TEST_ASSERT_NOT_NULL(RALPH_VERSION);
-    TEST_ASSERT_TRUE(strlen(RALPH_VERSION) > 0);
+    TEST_ASSERT_NOT_NULL(SCAFFOLD_VERSION);
+    TEST_ASSERT_TRUE(strlen(SCAFFOLD_VERSION) > 0);
 }
 
 int main(void) {

@@ -1,4 +1,4 @@
-# Configuration variables for ralph build system
+# Configuration variables for scaffold build system
 
 CC := cosmocc
 CXX := cosmoc++
@@ -100,7 +100,7 @@ INCLUDES := -I. -I$(CURL_DIR)/include -I$(MBEDTLS_DIR)/include -I$(HNSWLIB_DIR) 
     -I$(SRCDIR)
 
 TEST_INCLUDES := $(INCLUDES) -I$(TESTDIR)/unity -I$(TESTDIR) \
-    -I$(TESTDIR)/ralph -I$(TESTDIR)/network -I$(TESTDIR)/llm \
+    -I$(TESTDIR)/scaffold -I$(TESTDIR)/network -I$(TESTDIR)/llm \
     -I$(TESTDIR)/session -I$(TESTDIR)/tools -I$(TESTDIR)/utils \
     -I$(TESTDIR)/auth
 

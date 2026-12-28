@@ -52,11 +52,11 @@ static int collect_plugin_versions(PluginManager *mgr,
 }
 
 static void print_version(void) {
-    ui_printf(UI_OUT, "scaffold %s (%s)\n", RALPH_VERSION, RALPH_GIT_HASH);
+    ui_printf(UI_OUT, "scaffold %s (%s)\n", SCAFFOLD_VERSION, SCAFFOLD_GIT_HASH);
 }
 
 static void print_help(const char *program_name) {
-    ui_printf(UI_OUT, "scaffold %s - autonomous coding agent\n\n", RALPH_VERSION);
+    ui_printf(UI_OUT, "scaffold %s - autonomous coding agent\n\n", SCAFFOLD_VERSION);
     ui_printf(UI_OUT, "Usage: %s [OPTIONS] [MESSAGE]\n\n", program_name);
     ui_printf(UI_OUT, "Options:\n");
     ui_printf(UI_OUT, "  -h, --help                   Show this help message and exit\n");
@@ -99,14 +99,14 @@ static int handle_check_update(void) {
 
     switch (status) {
     case UPDATE_AVAILABLE:
-        ui_printf(UI_OUT, "Update available: %s (current: %s)\n", release.tag, RALPH_VERSION);
+        ui_printf(UI_OUT, "Update available: %s (current: %s)\n", release.tag, SCAFFOLD_VERSION);
         if (release.body[0] != '\0') {
             ui_printf(UI_OUT, "\n%s\n", release.body);
         }
         ui_printf(UI_OUT, "\nRun: scaffold --update\n");
         return EXIT_SUCCESS;
     case UP_TO_DATE:
-        ui_printf(UI_OUT, "scaffold %s is up to date.\n", RALPH_VERSION);
+        ui_printf(UI_OUT, "scaffold %s is up to date.\n", SCAFFOLD_VERSION);
         return EXIT_SUCCESS;
     case CHECK_FAILED:
         ui_printf(UI_ERR, "Failed to check for updates.\n");
@@ -122,7 +122,7 @@ static int handle_update(void) {
     updater_status_t status = updater_check(&release);
 
     if (status == UP_TO_DATE) {
-        ui_printf(UI_OUT, "scaffold %s is already up to date.\n", RALPH_VERSION);
+        ui_printf(UI_OUT, "scaffold %s is already up to date.\n", SCAFFOLD_VERSION);
         return EXIT_SUCCESS;
     }
     if (status == CHECK_FAILED) {
@@ -650,7 +650,7 @@ int main(int argc, char *argv[]) {
         updater_release_t release;
         if (updater_check(&release) == UPDATE_AVAILABLE) {
             ui_printf(UI_ERR, "Update available: %s (current: %s). Run: scaffold --update\n",
-                    release.tag, RALPH_VERSION);
+                    release.tag, SCAFFOLD_VERSION);
         }
 
         /* Check plugin updates (batched — single API call) */

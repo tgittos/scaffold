@@ -7,7 +7,7 @@ Security Note: This tool intentionally allows fetching from localhost and
 internal network resources. This is a development tool where the agent may
 need to test local services, access development servers, or fetch from
 internal resources. SSRF protections are deliberately not implemented.
-The security boundary is the user's decision to run ralph with network access.
+The security boundary is the user's decision to run scaffold with network access.
 """
 
 import html.parser
@@ -26,19 +26,19 @@ def web_fetch(url: str, timeout: int = 30) -> dict:
     Returns:
         Dictionary with url, content, content_type, size, and truncated flag
     """
-    import _ralph_http
+    import _scaffold_http
 
     # Validate URL
     if not url.startswith(('http://', 'https://')):
         raise ValueError("URL must start with http:// or https://")
 
     headers = [
-        'User-Agent: Ralph/1.0 (Text-based web browser)',
+        'User-Agent: Scaffold/1.0 (Text-based web browser)',
         'Accept: text/html,application/xhtml+xml,text/plain,*/*',
     ]
 
     try:
-        result = _ralph_http.get(url, headers=headers, timeout=timeout)
+        result = _scaffold_http.get(url, headers=headers, timeout=timeout)
     except Exception as e:
         raise Exception(f"Fetch failed: {str(e)}")
 
