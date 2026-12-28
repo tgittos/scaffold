@@ -12,6 +12,9 @@ int repl_tty_child_main(void);
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <algorithm>
+#include <cstdlib>
+#include <ftw.h>
 #include <fcntl.h>
 #include <cstring>
 #include <fstream>
@@ -92,7 +95,14 @@ struct Script {
         std::lock_guard<std::mutex> lock(bodies_mu);
         return i < bodies.size() ? bodies[i] : std::string();
     }
+    std::atomic<int> uploads{0};
 };
+
+/* The transcription endpoint the voice-capture plugin uploads to. */
+char* stt_respond(const char*, void* data) {
+    static_cast<Script*>(data)->uploads++;
+    return strdup("{\"text\":\"spoken words 42\"}");
+}
 
 char* respond(const char* body, void* data) {
     Script* s = static_cast<Script*>(data);
@@ -115,17 +125,18 @@ struct Tty {
     VtScreen vt{80, 24};
     std::string raw;
     MockAPIServer server{};
-    MockAPIResponse response{};
+    MockAPIResponse responses[2]{};
 
     explicit Tty(Script& script, const char* child_env = nullptr) {
-        response.endpoint = "/v1/chat/completions";
-        response.method = "POST";
-        response.response_code = 200;
-        response.callback = respond;
-        response.callback_data = &script;
+        responses[0].endpoint = "/v1/chat/completions";
+        responses[0].method = "POST";
+        responses[0].response_code = 200;
+        responses[0].callback = respond;
+        responses[0].callback_data = &script;
+        responses[1] = {"/v1/audio/transcriptions", "POST", nullptr, 200, 0, 0, stt_respond, &script};
         server.port = MOCK_SERVER_DEFAULT_PORT;
-        server.responses = &response;
-        server.response_count = 1;
+        server.responses = responses;
+        server.response_count = 2;
         TEST_ASSERT_EQUAL(0, mock_api_server_start(&server));
         TEST_ASSERT_EQUAL(0, mock_api_server_wait_ready(&server, 1000));
 
@@ -287,12 +298,30 @@ std::string notification(const char* method, const char* text) {
 }  // namespace
 
 extern "C" void setUp(void) {}
+static char g_voice_dir[64] = "";
+
+static int remove_entry(const char* path, const struct stat*, int, struct FTW*) { return remove(path); }
+
+/* The fake recorder loops until killed, so a failed assertion must not leave it behind. */
+static void kill_recorders() {
+    if (FILE* f = fopen((std::string(g_voice_dir) + "/recorders").c_str(), "r")) {
+        int pid;
+        while (fscanf(f, "%d", &pid) == 1) kill(pid, SIGKILL);
+        fclose(f);
+    }
+}
+
 extern "C" void tearDown(void) {
     delete g_tty;
     g_tty = nullptr;
     delete g_script;
     g_script = nullptr;
     notifier_cleanup();
+    if (g_voice_dir[0]) kill_recorders();
+    if (g_voice_dir[0]) nftw(g_voice_dir, remove_entry, 8, FTW_DEPTH | FTW_PHYS);
+    g_voice_dir[0] = '\0';
+    unsetenv("REPL_TTY_VOICE_DIR");
+    unsetenv("REPL_TTY_VOICE_BIN");
 }
 
 static void test_typing_during_reply_survives(void) {
@@ -483,6 +512,157 @@ static void test_ctrl_c_returns_line_queued_behind_plugin_command(void) {
     TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Cancelled"), t.screen().c_str());
     TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Error"), t.screen().c_str());
     TEST_ASSERT_EQUAL_STRING_MESSAGE("> later", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(0, g_script->calls.load());
+}
+
+static std::string voice_path(const char* name) { return std::string(g_voice_dir) + "/" + name; }
+
+static std::string read_file(const std::string& path) {
+    std::string out;
+    if (FILE* f = fopen(path.c_str(), "r")) {
+        char buf[4096];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+        fclose(f);
+    }
+    return out;
+}
+
+static void write_file(const std::string& path, const std::string& body, mode_t mode) {
+    FILE* f = fopen(path.c_str(), "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs(body.c_str(), f);
+    fclose(f);
+    chmod(path.c_str(), mode);
+}
+
+static bool process_gone(int pid) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    std::string stat = read_file(path);
+    const size_t paren = stat.rfind(')');
+    return stat.empty() || (paren != std::string::npos && paren + 2 < stat.size() && stat[paren + 2] == 'Z');
+}
+
+/* Polls until cond() holds, pumping the terminal meanwhile. */
+template <typename F>
+static bool wait_until(Tty& t, F cond, int timeout_ms = 5000) {
+    for (int waited = 0; waited < timeout_ms; waited += 50) {
+        if (cond()) return true;
+        t.pump(50);
+    }
+    return cond();
+}
+
+/* A 1 s utterance (0x0C0C samples, RMS ~0.09) then silence at the real-time rate until killed. */
+static const char* kUtterance =
+    "head -c 32000 /dev/zero | tr '\\0' '\\014'\nwhile :; do head -c 3200 /dev/zero | tr '\\0' '\\001'; sleep 0.1; done\n";
+/* Never speech: a quiet room at the real-time rate. */
+static const char* kQuietRoom = "while :; do head -c 3200 /dev/zero | tr '\\0' '\\001'; sleep 0.1; done\n";
+
+/* Fake parecord on PATH (logging each start's pid as a line of "recorders"), the voice.conf extra
+ * lines and the real out/plugins/voice-capture behind the logging wrapper. */
+static void voice_fixture(const char* recorder_body, const char* extra_conf = "") {
+    snprintf(g_voice_dir, sizeof(g_voice_dir), "/tmp/repl-tty-voice-XXXXXX");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_voice_dir));
+    for (const char* sub : {"bin", "home", "home/.local", "home/.local/scaffold", "tmp", "scaffold-home"}) {
+        TEST_ASSERT_EQUAL(0, mkdir(voice_path(sub).c_str(), 0755));
+    }
+    write_file(voice_path("bin/parecord"),
+               "#!/bin/bash\nexport PATH=/usr/bin:/bin\necho $$ >> " + voice_path("recorders") + "\n" + recorder_body,
+               0755);
+    write_file(voice_path("home/.local/scaffold/voice.conf"),
+               std::string("endpoint=http://127.0.0.1:8888/v1/audio/transcriptions\nmodel=test-stt-model\n") + extra_conf,
+               0644);
+    char cwd[512];
+    TEST_ASSERT_NOT_NULL(getcwd(cwd, sizeof(cwd)));
+    setenv("REPL_TTY_VOICE_DIR", g_voice_dir, 1);
+    setenv("REPL_TTY_VOICE_BIN", (std::string(cwd) + "/out/plugins/voice-capture").c_str(), 1);
+}
+
+/* Recorder starts so far: the fake logs one pid per line. */
+static int recorder_starts() {
+    const std::string log = read_file(voice_path("recorders"));
+    return static_cast<int>(std::count(log.begin(), log.end(), '\n'));
+}
+
+/* Every row but the footer (the last one). */
+static std::string above_footer(const Tty& t) {
+    std::string out;
+    for (int y = 0; y < t.last_row(); y++) out += t.vt.row(y) + "\n";
+    return out;
+}
+
+/* /listen once: each utterance is submitted and answered, and the next one is captured with no
+ * keypress; the footer shows while the mode is on. */
+static void test_listen_hands_free(void) {
+    voice_fixture(kUtterance);
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= 1; }), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("🎤 listening") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 15000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return g_script->calls.load() >= 2; }, 15000), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return t.count("Hello there") >= 2; }), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+    TEST_ASSERT_EQUAL_INT(2, t.count("spoken words 42"));
+}
+
+/* Ctrl+C reaches the real voice-capture plugin as notifications/interrupt: it stops the recorder,
+ * uploads nothing, clears the footer and records no more; /listen turns it on again. */
+static void test_ctrl_c_stops_listen(void) {
+    voice_fixture(kUtterance);
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= 1; }), t.screen().c_str());
+    const int recorder = atoi(read_file(voice_path("recorders")).c_str());
+    TEST_ASSERT_TRUE(recorder > 0);
+
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] {
+        return read_file(voice_path("plugin-stdin.log")).find("\"method\":\"notifications/interrupt\"") !=
+               std::string::npos;
+    }), (read_file(voice_path("plugin-stdin.log")) + t.screen()).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return process_gone(recorder); }), "recorder still running");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return t.screen().find("🎤") == std::string::npos; }),
+                             t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, recorder_starts());
+    TEST_ASSERT_EQUAL_INT(0, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("spoken words"), t.screen().c_str());
+
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there", 15000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(2, t.count("Listening: speak"));
+    TEST_ASSERT_EQUAL_INT(1, g_script->uploads.load());
+    TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
+}
+
+/* A room that never speaks: clips end as silence and nothing on screen changes but the footer. */
+static void test_silence_changes_nothing(void) {
+    voice_fixture(kQuietRoom, "no_speech_ms=1000\n");
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/listen\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Listening: speak"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= 2; }, 15000), t.screen().c_str());
+    const std::string before = above_footer(t);
+    const int starts = recorder_starts();
+    const size_t raw_from = t.raw.size();
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return recorder_starts() >= starts + 2; }, 15000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING(before.c_str(), above_footer(t).c_str());
+    for (const char* absent : {"Nothing heard", "Error", "Cancelled", "Listening off"}) {
+        TEST_ASSERT_EQUAL_MESSAGE(0, t.count(absent), t.screen().c_str());
+    }
+    /* No turn opened meanwhile: the busy activity row never drew. */
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("Working", raw_from) == std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE(t.screen().find("🎤 listening") != std::string::npos);
+    TEST_ASSERT_EQUAL_INT(0, g_script->uploads.load());
     TEST_ASSERT_EQUAL_INT(0, g_script->calls.load());
 }
 
@@ -812,6 +992,9 @@ int main(void) {
     RUN_TEST(test_recap_queued_during_turn);
     RUN_TEST(test_plugin_command_queued_during_turn);
     RUN_TEST(test_ctrl_c_returns_line_queued_behind_plugin_command);
+    RUN_TEST(test_listen_hands_free);
+    RUN_TEST(test_ctrl_c_stops_listen);
+    RUN_TEST(test_silence_changes_nothing);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
     RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
     RUN_TEST(test_plugin_input_starts_turn);

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       plugin:
-        description: 'Plugin name (session-transcript or herdr-state)'
+        description: 'Plugin name (session-transcript, herdr-state or voice-capture)'
         required: true
         type: string
       bump:

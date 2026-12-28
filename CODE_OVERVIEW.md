@@ -247,6 +247,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 Built to `out/plugins/`. Not embedded in the scaffold binary — users install by copying to `~/.local/scaffold/plugins/`.
 
 - **`plugins/herdr-state/`** - herdr state plugin. Reports `working` / `idle` to herdr's Unix-socket API from a background sender thread; active only in `repl` mode with `HERDR_ENV`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` set
+- **`plugins/voice-capture/`** - voice-capture plugin: `main.c` (JSON-RPC loop, `/listen` and `listen_mode` toggle, capture thread, recording child, startup sweep), `capture.c` (backend choice, sample buffer), `capture_macos.c` (microphone authorization and AudioQueue via `cosmo_dlopen`), `capture_linux.c` (`parecord`/`pw-record` subprocess), `voice.c` (config, pause detection, WAV writing, transcription parsing, abandon-aware child wait) and `transcribe.c` (libcurl multipart POST to the STT endpoint). The top-level `plugins` target builds every object except `main.c` with the `plugins/voice-capture/%.o` rule, which waits only for cJSON, curl/mbedtls and zlib, and passes them to `plugins/voice-capture/Makefile`, which compiles `main.c` and the CA bundle source and links
 - **`plugins/session-transcript/`** - Session transcript plugin. Records user messages, model responses, and tool calls to per-session markdown files. Summarizes large tool arguments (e.g., `apply_patch`). Configurable via `~/.local/scaffold/transcript.conf`
 
 #### `lib/mcp/` - Model Context Protocol
@@ -405,6 +406,8 @@ The test directory mirrors the source structure:
 - **`test_plugin_manager.c`** - Plugin manager tests (init, discover, symlink rejection, shutdown, send_request, execute_tool, name validation, alive check; `notifications/interrupt` written whole or dropped on a full pipe without blocking; against a shell-script plugin, messages sent before and after a reply are handled and the reply still returned, `input/submit` dropped unless enabled, an idle `plugin_manager_pump()` read, and a status cleared when the plugin exits)
 - **`test_plugin_integration.c`** - Plugin integration tests
 - **`test_herdr_state.c`** - Drives the built `out/plugins/herdr-state` binary against a mock Unix-socket server (message contents, repl-only gating, dead and slow sockets, state coalescing, retry, no reply to a notification)
+- **`test_voice_capture_plugin.c`** - Drives the built `out/plugins/voice-capture` binary with fake `parecord`/`pw-record` scripts on `PATH` and a mock STT server (manifest, missing recorder, recorder order and flags, silence, recorder exit, submit, HTTP error, config from `$HOME` under `SCAFFOLD_HOME`, abandon while recording and while transcribing (from the mock server's request callback), recorder `SIGPIPE` disposition, recording child or plugin killed mid-clip, wall-clock deadline with and without speech, `Authorization: Bearer` sent but never shown, connection error, blank transcript, startup sweep)
+- **`test_voice_capture.c`** - Voice-capture core: config parsing, pause detection (all-zero stop at 2 s, dead-mic check (all zeros vs low noise vs speech), no-speech stop at the 30 s default, gated, paused, capped, partial frames), WAV header, transcription parsing, `voice_wait_child()` abandonment (stdin line, closed fd, whole process group) and group kill after the child exits or is killed, `voice_transcribe()` against the mock API server (including the 1 MiB body cap) and the macOS microphone authorization mapping
 - **`test_turn_end.c`** - `initialize` mode/session id and `turn_end` firing once per turn (completed, interrupted, error, context full) through the async executor; after a Ctrl+C the executor waits for the `turn_end` reply, and a Ctrl+C while it hangs cuts it short
 - **`test_hook_dispatcher.c`** - Hook dispatch tests (11 tests: no-plugin, no-subscriber, priority ordering, uninitialized skip)
 
@@ -476,7 +479,7 @@ The test directory mirrors the source structure:
 
 #### Test Infrastructure
 - **`test/unity/`** - Unity testing framework (vendored)
-- **`mock_api_server.c/h`** - Mock API server for testing
+- **`mock_api_server.c/h`** - Mock API server for testing; `mock_api_server_last_headers()` returns the last request's request line and headers
 - **`mock_embeddings.c/h`** - Mock embeddings for deterministic vector testing
 - **`mock_embeddings_server.c/h`** - Mock embeddings HTTP server
 - **`mock_embeddings_service.c`** - Mock embeddings service for DI
