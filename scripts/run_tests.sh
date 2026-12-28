@@ -173,6 +173,41 @@ print_progress() {
     esac
 }
 
+# The architecture-specific ELF with symbols for an APE binary:
+# path.aarch64.elf on aarch64, path.com.dbg on x86_64.
+debug_binary() {
+    if [ "$(uname -m)" = aarch64 ]; then
+        echo "$1.aarch64.elf"
+    else
+        echo "$1.com.dbg"
+    fi
+}
+
+# A gdb backtrace for a core file, symbolized from the crashed binary's debug
+# ELF. The core is written to the crashed process's working directory, which
+# is where its execfn is relative to. gdb fails to open a Cosmopolitan ELF and
+# its core together, so the symbols are added after the core is loaded.
+core_backtrace() {
+    local core="$1"
+    command -v gdb >/dev/null 2>&1 || { echo "(install gdb for a backtrace of $core)"; return; }
+    local exe dbg
+    exe=$(file "$core" | sed -n "s/.*execfn: '\([^']*\)'.*/\1/p")
+    dbg=$(cd "$(dirname "$core")" && debug_binary "$exe")
+    local args=(-q -batch -c "$core")
+    [ -n "$exe" ] && [ -f "$(dirname "$core")/$dbg" ] && args+=(-ex "add-symbol-file $(dirname "$core")/$dbg")
+    echo "Backtrace of ${exe:-unknown} ($core):"
+    gdb "${args[@]}" -ex bt 2>&1 | grep -v ' in ?? ()$\|^\[New LWP\|^warning: \|^of GDB\|^add symbol table\|^$'
+}
+
+# Core files in the project directory, one "mtime path" per line. Comparing
+# snapshots, not mtimes against a marker file, because a bind mount can give a
+# fresh core an mtime older than a file created before it.
+core_files() {
+    find "$PROJECT_DIR" -maxdepth 1 -type f \
+        \( -name core -o -name 'core.[0-9]*' -o -name '*.core' \) \
+        -printf '%T@ %p\n' 2>/dev/null | sort
+}
+
 # Run a single test
 run_test() {
     local test_path="$1"
@@ -184,20 +219,21 @@ run_test() {
     local exit_code
 
     cd "$PROJECT_DIR"
-    local marker
-    marker=$(mktemp)
+    local before
+    before=$(core_files)
     output=$(./"$test_path" 2>&1)
     exit_code=$?
 
     # A crashing child process leaves a core file without changing the
     # test's own exit status.
     local cores
-    cores=$(find "$PROJECT_DIR" -maxdepth 1 -type f \
-        \( -name core -o -name 'core.[0-9]*' -o -name '*.core' \) \
-        -newer "$marker" 2>/dev/null)
-    rm -f "$marker"
+    cores=$(comm -13 <(echo "$before") <(core_files) | cut -d' ' -f2-)
     if [ -n "$cores" ]; then
         output="$output"$'\n'"Core dumped: $cores"
+        local core
+        for core in $cores; do
+            output="$output"$'\n'"$(core_backtrace "$core")"
+        done
     fi
 
     local end_time=$(date +%s)000
@@ -220,10 +256,9 @@ run_test() {
         fi
     fi
 
-    # Detect segfault: crash text, death by signal, or a core file
+    # Detect a crash: death by signal or a core file
     local segfault=0
-    if echo "$output" | grep -qi "segmentation fault\|segfault\|SIGSEGV" \
-        || [ $exit_code -gt 128 ] || [ -n "$cores" ]; then
+    if [ $exit_code -gt 128 ] || [ -n "$cores" ]; then
         segfault=1
     fi
 
@@ -325,11 +360,10 @@ main() {
                 echo "${RED}${BOLD}   ╚══════════════════════════════════════════════════════════╝${NC}"
                 echo ""
                 echo "${YELLOW}   Run with valgrind for details:${NC}"
-                echo "${DIM}   valgrind --leak-check=full ./$test_path.aarch64.elf${NC}"
+                echo "${DIM}   valgrind --leak-check=full ./$(debug_binary "$test_path")${NC}"
                 echo ""
-                # Show last few lines of output
-                echo "${DIM}   Last output:${NC}"
-                echo "$output" | tail -10 | sed 's/^/   /'
+                echo "${DIM}   Output:${NC}"
+                echo "$output" | sed 's/^/   /'
                 echo ""
             else
                 print_progress $current $total "$name" "fail" "${failures}/${tests} failed"
