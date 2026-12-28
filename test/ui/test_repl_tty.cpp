@@ -971,6 +971,72 @@ static void test_resize_mid_stream(void) {
     TEST_ASSERT_EQUAL_MESSAGE(60, cells, footer.c_str());
 }
 
+/* `!!` runs locally: output is shown, no request reaches the model. */
+static void test_bang_bang_runs_locally_only(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!echo bang-local-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-local-42"), t.screen().c_str());
+    t.pump(300);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* `!` shares its output: the model gets a turn whose request carries it. */
+static void test_bang_shares_output_and_starts_turn(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!echo bang-shared-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("bang-shared-42") != std::string::npos,
+                             g_script->body(0).c_str());
+}
+
+static void test_bang_without_command_shows_usage(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Usage: !command"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+static void test_bang_nonzero_exit_shows_code(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!exit 7\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("[exit 7]"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* A `!!` typed while a turn runs waits for the turn to end, then runs. */
+static void test_bang_queued_during_turn_runs_after(void) {
+    Tty& t = open_tty(1500);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("first\r");
+    t.pump(200);
+    t.type("!!echo bang-after-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-after-42"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+}
+
+/* A `!` queued during a turn that is then interrupted still gets its turn. */
+static void test_bang_queued_during_interrupted_turn_starts_turn(void) {
+    Tty& t = open_tty(2000, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("vector_db"), t.screen().c_str());
+    t.type("!echo bang-int-42\r");
+    t.pump(200);
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-int-42"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->calls.load() >= 3, t.screen().c_str());
+}
+
 int main(void) {
     /* The mock server writes replies to clients the tests kill. */
     signal(SIGPIPE, SIG_IGN);
@@ -1016,5 +1082,11 @@ int main(void) {
     RUN_TEST(test_alternate_screen_until_exit);
     RUN_TEST(test_ctrl_z_leaves_and_reenters_screen);
     RUN_TEST(test_page_up_shows_jump_pill);
+    RUN_TEST(test_bang_bang_runs_locally_only);
+    RUN_TEST(test_bang_shares_output_and_starts_turn);
+    RUN_TEST(test_bang_without_command_shows_usage);
+    RUN_TEST(test_bang_nonzero_exit_shows_code);
+    RUN_TEST(test_bang_queued_during_turn_runs_after);
+    RUN_TEST(test_bang_queued_during_interrupted_turn_starts_turn);
     return UNITY_END();
 }

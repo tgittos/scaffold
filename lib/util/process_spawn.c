@@ -161,12 +161,24 @@ static void tail_append(char *buf, size_t cap, size_t *len, const char *data, si
     *len += n;
 }
 
-/* Returns 0 once the write end is closed, 1 while it may still produce output. */
-static int drain_output(int fd, char *tail, size_t cap, size_t *len) {
+/* Returns 0 once the write end is closed, 1 while it may still produce output.
+ * Keep-tail mode keeps the last cap bytes across calls; keep-head mode fills
+ * buf up to cap and discards the rest, setting *truncated when non-NULL. */
+static int drain_output(int fd, char *buf, size_t cap, size_t *len, int keep_tail, int *truncated) {
     char chunk[4096];
     ssize_t n;
     while ((n = read(fd, chunk, sizeof(chunk))) > 0) {
-        tail_append(tail, cap, len, chunk, (size_t)n);
+        if (keep_tail) {
+            tail_append(buf, cap, len, chunk, (size_t)n);
+        } else if (*len < cap) {
+            size_t copy = (size_t)n;
+            if (copy > cap - *len) copy = cap - *len;
+            memcpy(buf + *len, chunk, copy);
+            *len += copy;
+            if (copy < (size_t)n && truncated != NULL) *truncated = 1;
+        } else if (truncated != NULL) {
+            *truncated = 1;
+        }
     }
     return n == 0 ? 0 : 1;
 }
@@ -193,7 +205,7 @@ static char **check_environment(void) {
  * threads, so it makes only async-signal-safe calls. Reports a chdir or exec
  * failure by writing errno to status_fd, which is close-on-exec and so
  * closes silently on success. */
-static void exec_check_child(const char *command, const char *cwd, char **envp,
+static void exec_shell_child(const char *command, const char *cwd, char **envp,
                              int out_fd, int status_fd, long max_fd) {
     setpgid(0, 0);
 
@@ -227,14 +239,16 @@ static int exit_code_from(int wstatus) {
     return PROCESS_CHECK_FAILED_TO_START;
 }
 
-int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
-                        int *exit_status, char *tail, size_t tail_size) {
+static int run_shell(const char *command, const char *cwd, int timeout_sec,
+                     int *exit_status, char *buf, size_t buf_size,
+                     int keep_tail, int *truncated) {
     if (command == NULL || cwd == NULL || timeout_sec <= 0 ||
-        exit_status == NULL || tail == NULL || tail_size == 0) {
+        exit_status == NULL || buf == NULL || buf_size == 0) {
         return -1;
     }
-    tail[0] = '\0';
+    buf[0] = '\0';
     *exit_status = PROCESS_CHECK_FAILED_TO_START;
+    if (truncated != NULL) *truncated = 0;
 
     int out_pipe[2];
     int status_pipe[2];
@@ -262,7 +276,7 @@ int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
     if (pid == 0) {
         close(out_pipe[0]);
         close(status_pipe[0]);
-        exec_check_child(command, cwd, envp, out_pipe[1], status_pipe[1], max_fd);
+        exec_shell_child(command, cwd, envp, out_pipe[1], status_pipe[1], max_fd);
     }
     free(envp);
 
@@ -278,7 +292,7 @@ int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
 
     fcntl(out_pipe[0], F_SETFL, fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
 
-    size_t cap = tail_size - 1;
+    size_t cap = buf_size - 1;
     size_t len = 0;
     double deadline = monotonic_seconds() + timeout_sec;
     int wstatus = 0;
@@ -294,7 +308,7 @@ int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
          * poll() a short sleep while waiting for it. */
         struct pollfd pfd = { .fd = output_open ? out_pipe[0] : -1, .events = POLLIN };
         if (poll(&pfd, 1, output_open ? 100 : 10) > 0) {
-            output_open = drain_output(out_pipe[0], tail, cap, &len);
+            output_open = drain_output(out_pipe[0], buf, cap, &len, keep_tail, truncated);
         }
         int w = waitpid(pid, &wstatus, WNOHANG);
         if (w == pid) {
@@ -312,12 +326,22 @@ int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
     if (!exited && waitpid(pid, &wstatus, 0) != pid && outcome == 0) {
         outcome = PROCESS_CHECK_FAILED_TO_START;
     }
-    drain_output(out_pipe[0], tail, cap, &len);
+    drain_output(out_pipe[0], buf, cap, &len, keep_tail, truncated);
     close(out_pipe[0]);
-    tail[len] = '\0';
+    buf[len] = '\0';
 
     if (failed_to_start) *exit_status = PROCESS_CHECK_FAILED_TO_START;
     else if (outcome != 0) *exit_status = outcome;
     else *exit_status = exit_code_from(wstatus);
     return 0;
+}
+
+int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
+                        int *exit_status, char *tail, size_t tail_size) {
+    return run_shell(command, cwd, timeout_sec, exit_status, tail, tail_size, 1, NULL);
+}
+
+int process_spawn_shell_capture(const char *command, const char *cwd, int timeout_sec,
+                                int *exit_status, char *buf, size_t buf_size, int *truncated) {
+    return run_shell(command, cwd, timeout_sec, exit_status, buf, buf_size, 0, truncated);
 }
