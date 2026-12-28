@@ -187,6 +187,15 @@ int plugin_validate_name(const char *name) {
     return 0;
 }
 
+char *plugin_protocol_parse_error(const char *json) {
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const char *msg = cJSON_GetStringValue(
+        cJSON_GetObjectItem(cJSON_GetObjectItem(root, "error"), "message"));
+    char *out = msg ? strdup(msg) : NULL;
+    cJSON_Delete(root);
+    return out;
+}
+
 int plugin_protocol_parse_manifest(const char *json, PluginManifest *out) {
     if (!json || !out) return -1;
     memset(out, 0, sizeof(PluginManifest));

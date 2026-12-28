@@ -346,7 +346,7 @@ static void plugin_init_with(Plugin *p, const char *params) {
     cJSON_Delete(reply);
 }
 
-static void plugin_init(Plugin *p) { plugin_init_with(p, "{\"protocol_version\":1,\"mode\":\"repl\"}"); }
+static void plugin_init(Plugin *p) { plugin_init_with(p, "{\"protocol_version\":2,\"mode\":\"repl\"}"); }
 
 static void plugin_stop(Plugin *p) {
     plugin_send(p, "shutdown", "{}", 99);
@@ -496,10 +496,11 @@ static void expect_failure(const char *notice, int max_ms) {
 static void test_manifest(void) {
     Plugin p;
     plugin_start(&p);
-    plugin_send(&p, "initialize", "{\"protocol_version\":1}", 1);
+    plugin_send(&p, "initialize", "{\"protocol_version\":2}", 1);
     cJSON *reply;
     cJSON *r = plugin_result(&p, 1, 2000, &reply);
     TEST_ASSERT_EQUAL_STRING("voice-capture", cJSON_GetObjectItem(r, "name")->valuestring);
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetObjectItem(r, "protocol_version")->valueint);
     char *hooks = cJSON_PrintUnformatted(cJSON_GetObjectItem(r, "hooks"));
     TEST_ASSERT_EQUAL_STRING("[\"context_enhance\"]", hooks);
     free(hooks);
@@ -514,6 +515,21 @@ static void test_manifest(void) {
     free(cmds);
     cJSON_Delete(reply);
     plugin_stop(&p);
+}
+
+static void test_refuses_older_protocol(void) {
+    const char *old_hosts[] = {"{\"protocol_version\":1,\"mode\":\"repl\"}", "{\"mode\":\"repl\"}"};
+    for (int i = 0; i < 2; i++) {
+        Plugin p;
+        plugin_start(&p);
+        plugin_send(&p, "initialize", old_hosts[i], 1);
+        cJSON *reply = take(&p, NULL, 1, 2000);
+        TEST_ASSERT_NULL(cJSON_GetObjectItem(reply, "result"));
+        TEST_ASSERT_EQUAL_STRING("needs a newer scaffold (plugin protocol 2); run scaffold --update",
+                                 cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(reply, "error"), "message")));
+        cJSON_Delete(reply);
+        plugin_stop(&p);
+    }
 }
 
 static void test_command_toggles_listening(void) {
@@ -893,7 +909,7 @@ static void test_listen_config_ignored_outside_the_repl(void) {
     fake_recorder("parecord", SLEEP_BODY);
     write_config("listen=on\n");
     Plugin p;
-    plugin_init_with(&p, "{\"protocol_version\":1,\"mode\":\"oneshot\"}");
+    plugin_init_with(&p, "{\"protocol_version\":2,\"mode\":\"oneshot\"}");
     expect_listening(&p, 0);
     TEST_ASSERT_EQUAL_INT(0, queued_with(&p, "status/set"));
     expect_quiet_stop(&p);
@@ -1049,6 +1065,7 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
     UNITY_BEGIN();
     RUN_TEST(test_manifest);
+    RUN_TEST(test_refuses_older_protocol);
     RUN_TEST(test_command_toggles_listening);
     RUN_TEST(test_tool_toggles_listening);
     RUN_TEST(test_missing_recorder_fails_both_entry_points);

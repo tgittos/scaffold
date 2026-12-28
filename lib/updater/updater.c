@@ -1,5 +1,6 @@
 #include "updater.h"
 #include "../network/http_client.h"
+#include "../plugin/plugin_protocol.h"
 #include "build/version.h"
 #include <cJSON.h>
 #include <errno.h>
@@ -306,6 +307,12 @@ void updater_check_plugins(const plugin_version_info_t *plugins, int count,
             size_t prefix_len = strlen(prefix);
 
             if (strncmp(tag, prefix, prefix_len) != 0) continue;
+
+            /* A release this scaffold can't load is passed over for an older one. */
+            const char *body_text = cJSON_GetStringValue(cJSON_GetObjectItem(rel, "body"));
+            const char *needs = body_text ? strstr(body_text, PLUGIN_RELEASE_PROTOCOL_MARKER) : NULL;
+            if (needs && atoi(needs + strlen(PLUGIN_RELEASE_PROTOCOL_MARKER)) > PLUGIN_PROTOCOL_VERSION)
+                continue;
 
             /* This release matches this plugin — it's the latest since
              * GitHub returns releases newest-first */

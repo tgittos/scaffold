@@ -32,6 +32,17 @@ static void test_build_initialize(void) {
     free(json);
 }
 
+static void test_parse_error_message(void) {
+    char *msg = plugin_protocol_parse_error(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"needs a newer scaffold\"}}");
+    TEST_ASSERT_EQUAL_STRING("needs a newer scaffold", msg);
+    free(msg);
+    TEST_ASSERT_NULL(plugin_protocol_parse_error("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"x\"}}"));
+    TEST_ASSERT_NULL(plugin_protocol_parse_error("{\"id\":1,\"error\":{\"code\":-32602}}"));
+    TEST_ASSERT_NULL(plugin_protocol_parse_error("not json"));
+    TEST_ASSERT_NULL(plugin_protocol_parse_error(NULL));
+}
+
 static void test_build_initialize_with_mode_and_session(void) {
     char *json = plugin_protocol_build_initialize(1, "repl", "sess-123");
     TEST_ASSERT_NOT_NULL(json);
@@ -609,6 +620,7 @@ int main(void) {
     RUN_TEST(test_parse_notification_rejects);
     RUN_TEST(test_sanitize_text_first_line_without_controls);
     RUN_TEST(test_sanitize_text_caps_columns);
+    RUN_TEST(test_parse_error_message);
 
     return UNITY_END();
 }

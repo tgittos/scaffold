@@ -11,7 +11,7 @@ The primary way to install plugins is by downloading pre-built binaries from Git
 ```bash
 # Download a plugin from its GitHub Release
 curl -L -o ~/.local/scaffold/plugins/session-transcript \
-  https://github.com/tgittos/scaffold/releases/download/plugin-session-transcript-v1.0.0/session-transcript
+  https://github.com/tgittos/scaffold/releases/download/plugin-session-transcript-v0.0.1/session-transcript
 chmod +x ~/.local/scaffold/plugins/session-transcript
 ```
 
@@ -32,13 +32,22 @@ Scaffold discovers plugins on startup. Restart scaffold after adding or removing
 
 Each plugin is versioned independently using namespaced git tags in the format `plugin-<name>-v*` (e.g., `plugin-session-transcript-v1.2.0`). The build system compiles the version from the git tag into the plugin binary, making it available in the plugin's manifest during the initialize handshake.
 
+### Plugin protocol
+
+Scaffold sends its plugin protocol version in `initialize`; this scaffold sends `2`. A plugin that needs a newer protocol than the one it is sent answers `initialize` with a JSON-RPC error and is not loaded; scaffold prints `Warning: plugin <path> not loaded: <message>`. A plugin names the protocol it needs in its manifest's `protocol_version`.
+
+| Protocol | Adds |
+|----------|------|
+| 1 | Hooks, tools, `priority` |
+| 2 | Commands, plugin-initiated messages (`input/submit`, `status/set`, `notice`), `notice` in replies, `notifications/cancelled` and `notifications/interrupt` |
+
 ### GitHub Releases
 
-Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases do not include plugins. Plugin releases are never marked as the repository's latest release, which `scaffold --update` reads.
+Each plugin version gets its own GitHub Release, tagged with the namespaced tag. Release assets include cross-platform Cosmopolitan binaries ready for installation. Scaffold releases do not include plugins. Plugin releases are never marked as the repository's latest release, which `scaffold --update` reads. Each release's notes end with a `Plugin protocol: <n>` line, the plugin's manifest `protocol_version` (1 when it names none).
 
 ### Update checking
 
-Scaffold checks for plugin updates at startup by querying GitHub Releases for each installed plugin. Users can also check and update manually:
+Scaffold checks for plugin updates at startup by querying GitHub Releases for each installed plugin. A release whose `Plugin protocol` is newer than scaffold's is passed over for the newest release scaffold can load. Users can also check and update manually:
 
 - `scaffold --check-plugin-updates` — Query GitHub Releases for newer versions of all installed plugins and report available updates.
 - `scaffold --update-plugins` — Download and install the latest versions of all plugins from GitHub Releases, replacing the existing binaries in `~/.local/scaffold/plugins/`.
@@ -61,7 +70,7 @@ All messages are JSON-RPC 2.0, newline-terminated, over stdin/stdout. One JSON o
 Scaffold sends:
 
 ```json
-{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":1,"mode":"repl","session_id":"3f2c..."},"id":1}
+{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":2,"mode":"repl","session_id":"3f2c..."},"id":1}
 ```
 
 `mode` is the kind of session the plugin runs in; `session_id` is the session's UUID. Both are omitted when unknown (for example, when scaffold starts plugins only to check for updates).
@@ -77,12 +86,19 @@ Scaffold sends:
 
 A plugin that only makes sense in an interactive session should do nothing unless `mode` is `repl`.
 
+A plugin that needs a newer protocol than `params.protocol_version` (absent means 1) answers with an error instead of a manifest:
+
+```json
+{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"needs a newer scaffold (plugin protocol 2); run scaffold --update"}}
+```
+
 Plugin responds with its manifest:
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{
   "name":"my-plugin",
   "version":"1.0.0",
+  "protocol_version":2,
   "description":"What this plugin does",
   "hooks":["context_enhance","post_user_input"],
   "tools":[
@@ -105,6 +121,7 @@ Manifest fields:
 |-------|----------|---------|-------------|
 | `name` | yes | -- | Plugin identifier. Must not contain underscores. |
 | `version` | no | `"0.0.0"` | Semantic version string |
+| `protocol_version` | no | `1` | Plugin protocol the plugin needs (see [Plugin protocol](#plugin-protocol)) |
 | `description` | no | `""` | Human-readable description |
 | `hooks` | no | `[]` | Hook names this plugin subscribes to |
 | `tools` | no | `[]` | Tools this plugin provides |
