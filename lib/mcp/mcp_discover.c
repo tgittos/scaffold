@@ -154,7 +154,7 @@ static int legacy_initialize(MCPServerState *server) {
     cJSON_AddStringToObject(params, "protocolVersion", MCP_PROTOCOL_VERSION_LEGACY);
     cJSON_AddItemToObject(params, "capabilities", cJSON_CreateObject());
     cJSON_AddStringToObject(info, "name", "scaffold");
-    cJSON_AddStringToObject(info, "version", RALPH_VERSION);
+    cJSON_AddStringToObject(info, "version", SCAFFOLD_VERSION);
     cJSON_AddItemToObject(params, "clientInfo", info);
     char *params_str = cJSON_PrintUnformatted(params);
     cJSON_Delete(params);

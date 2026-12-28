@@ -4,7 +4,7 @@ Thread-safe: true
 Match: command
 
 Security Note: This tool intentionally executes arbitrary shell commands.
-The security boundary is the user's decision to run ralph and grant it
+The security boundary is the user's decision to run scaffold and grant it
 shell access - not this tool's input validation. The dangerous_patterns
 list provides defense-in-depth against obvious accidents, not a security
 boundary. This is by design for an agent development tool.
@@ -45,9 +45,9 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
     import threading
     import time
     from pathlib import Path
-    import _ralph_sys
+    import _scaffold_sys
 
-    max_timeout = _ralph_sys.get_config_int("shell_max_timeout", 300)
+    max_timeout = _scaffold_sys.get_config_int("shell_max_timeout", 300)
     if timeout <= 0:
         timeout = 30
     elif timeout > max_timeout:
@@ -100,7 +100,7 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
 
     if run_in_background:
         try:
-            task = _ralph_sys.background_start(command, working_dir)
+            task = _scaffold_sys.background_start(command, working_dir)
         except RuntimeError as e:
             return {"error": str(e), "exit_code": -1}
         task["note"] = "Running in the background. A task_completion message arrives when it exits; do not poll."
@@ -118,8 +118,8 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
 
     # Report each output line to the spinner's live detail as it arrives.
     # Convert happens in C; guard so shell.py still works if unavailable.
-    _progress = getattr(_ralph_sys, "progress", None)
-    _cancelled = getattr(_ralph_sys, "cancelled", None)
+    _progress = getattr(_scaffold_sys, "progress", None)
+    _cancelled = getattr(_scaffold_sys, "cancelled", None)
 
     def _drain(stream, chunks):
         """Read a text stream line by line, buffering and reporting each line.

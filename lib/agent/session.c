@@ -299,7 +299,7 @@ void session_wire_services(AgentSession* session) {
     } else {
         messaging_tool_set_services(session->services);
         messaging_tool_set_agent_id(session->session_id);
-        const char* parent_id = getenv(RALPH_PARENT_AGENT_ID_ENV);
+        const char* parent_id = getenv(SCAFFOLD_PARENT_AGENT_ID_ENV);
         if (parent_id != NULL && parent_id[0] != '\0') {
             messaging_tool_set_parent_agent_id(parent_id);
         }

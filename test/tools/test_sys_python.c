@@ -45,13 +45,13 @@ static const char *get_python_str(const char *varname) {
 }
 
 void test_sys_module_imports(void) {
-    PyObject *module = PyImport_ImportModule("_ralph_sys");
-    TEST_ASSERT_NOT_NULL_MESSAGE(module, "Failed to import _ralph_sys");
+    PyObject *module = PyImport_ImportModule("_scaffold_sys");
+    TEST_ASSERT_NOT_NULL_MESSAGE(module, "Failed to import _scaffold_sys");
     Py_DECREF(module);
 }
 
 void test_get_executable_path_exists(void) {
-    PyObject *module = PyImport_ImportModule("_ralph_sys");
+    PyObject *module = PyImport_ImportModule("_scaffold_sys");
     TEST_ASSERT_NOT_NULL(module);
 
     PyObject *func = PyObject_GetAttrString(module, "get_executable_path");
@@ -63,7 +63,7 @@ void test_get_executable_path_exists(void) {
 }
 
 void test_get_app_home_exists(void) {
-    PyObject *module = PyImport_ImportModule("_ralph_sys");
+    PyObject *module = PyImport_ImportModule("_scaffold_sys");
     TEST_ASSERT_NOT_NULL(module);
 
     PyObject *func = PyObject_GetAttrString(module, "get_app_home");
@@ -76,8 +76,8 @@ void test_get_app_home_exists(void) {
 
 void test_get_executable_path_returns_string_or_none(void) {
     PyObject *result = run_python(
-        "import _ralph_sys\n"
-        "p = _ralph_sys.get_executable_path()\n"
+        "import _scaffold_sys\n"
+        "p = _scaffold_sys.get_executable_path()\n"
         "_sp1 = type(p).__name__\n"
     );
     TEST_ASSERT_NOT_NULL(result);
@@ -91,8 +91,8 @@ void test_get_executable_path_returns_string_or_none(void) {
 
 void test_get_app_home_returns_string(void) {
     PyObject *result = run_python(
-        "import _ralph_sys\n"
-        "h = _ralph_sys.get_app_home()\n"
+        "import _scaffold_sys\n"
+        "h = _scaffold_sys.get_app_home()\n"
         "_sp2 = type(h).__name__\n"
     );
     TEST_ASSERT_NOT_NULL(result);
@@ -116,9 +116,9 @@ void test_get_config_int(void) {
     config_get()->shell_max_timeout = 1234;
 
     PyObject *result = run_python(
-        "import _ralph_sys\n"
-        "_sp3 = _ralph_sys.get_config_int('shell_max_timeout', 7)\n"
-        "_sp4 = _ralph_sys.get_config_int('no_such_key', 7)\n"
+        "import _scaffold_sys\n"
+        "_sp3 = _scaffold_sys.get_config_int('shell_max_timeout', 7)\n"
+        "_sp4 = _scaffold_sys.get_config_int('no_such_key', 7)\n"
     );
     TEST_ASSERT_NOT_NULL(result);
     Py_XDECREF(result);
@@ -132,12 +132,12 @@ void test_get_config_int(void) {
 
 void test_cancelled_reflects_interrupt_flag(void) {
     TEST_ASSERT_EQUAL_INT(0, interrupt_pending()); /* precondition: clear */
-    TEST_ASSERT_NOT_NULL(run_python("import _ralph_sys; before = str(_ralph_sys.cancelled())"));
+    TEST_ASSERT_NOT_NULL(run_python("import _scaffold_sys; before = str(_scaffold_sys.cancelled())"));
     TEST_ASSERT_EQUAL_STRING("0", get_python_str("before"));
 
     interrupt_handler_trigger();
     TEST_ASSERT_EQUAL_INT(1, interrupt_pending());
-    TEST_ASSERT_NOT_NULL(run_python("import _ralph_sys; after = str(_ralph_sys.cancelled())"));
+    TEST_ASSERT_NOT_NULL(run_python("import _scaffold_sys; after = str(_scaffold_sys.cancelled())"));
     TEST_ASSERT_EQUAL_STRING("1", get_python_str("after"));
 
     interrupt_clear();

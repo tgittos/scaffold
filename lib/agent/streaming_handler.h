@@ -8,7 +8,7 @@
 /**
  * Streaming Handler Module
  *
- * This module provides the application-layer streaming orchestration for ralph.
+ * This module provides the application-layer streaming orchestration for scaffold.
  * It connects streaming infrastructure to the display system and handles the
  * complete streaming message flow including tool execution.
  *
@@ -21,7 +21,7 @@
  * The caller supplies the detected LLMProvider to avoid redundant provider
  * detection (message_dispatcher_select_mode already resolved it).
  *
- * @param session The ralph session
+ * @param session The scaffold session
  * @param provider The detected LLM provider (must support streaming)
  * @param user_message The user's input message
  * @param max_tokens Maximum tokens for the response

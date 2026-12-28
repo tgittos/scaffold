@@ -1,4 +1,4 @@
-# Dependency building rules for ralph
+# Dependency building rules for scaffold
 
 # Common download function - usage: $(call download,name,version,url)
 # Downloads and extracts if not already present

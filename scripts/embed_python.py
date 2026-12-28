@@ -11,7 +11,7 @@ a Cosmopolitan binary. It solves the zipcopy accumulation problem by:
 4. Always starting from the clean base to avoid accumulation
 
 Usage:
-    # Normal embedding for ralph (called by make)
+    # Normal embedding for scaffold (called by make)
     uv run scripts/embed_python.py
 
     # Embed into scaffold
@@ -35,19 +35,19 @@ from pathlib import Path
 
 # Paths relative to script location
 SCRIPT_DIR = Path(__file__).parent.absolute()
-RALPH_ROOT = SCRIPT_DIR.parent
-BUILD_DIR = RALPH_ROOT / "build"
+SCAFFOLD_ROOT = SCRIPT_DIR.parent
+BUILD_DIR = SCAFFOLD_ROOT / "build"
 TEMP_ZIP = BUILD_DIR / "python-embed.zip"
 
-PYTHON_STDLIB_DIR = RALPH_ROOT / os.environ.get("PYTHON_DIR", "build") / "cpython-build" / "results" / "py-tmp"
-PYTHON_DEFAULTS_DIR = RALPH_ROOT / "src" / "tools" / "python_defaults"
-DOCS_DIR = RALPH_ROOT / "docs"
-BUILTIN_SKILLS_DIR = RALPH_ROOT / "data" / "skills"
+PYTHON_STDLIB_DIR = SCAFFOLD_ROOT / os.environ.get("PYTHON_DIR", "build") / "cpython-build" / "results" / "py-tmp"
+PYTHON_DEFAULTS_DIR = SCAFFOLD_ROOT / "src" / "tools" / "python_defaults"
+DOCS_DIR = SCAFFOLD_ROOT / "docs"
+BUILTIN_SKILLS_DIR = SCAFFOLD_ROOT / "data" / "skills"
 
 
 def get_target_paths(name: str) -> tuple[Path, Path, Path]:
     """Return (target, target_base, stamp_file) for the given binary name."""
-    target = RALPH_ROOT / "out" / name
+    target = SCAFFOLD_ROOT / "out" / name
     target_base = BUILD_DIR / f"{name}.base"
     stamp_file = BUILD_DIR / f".embed-python-{name}.stamp"
     return target, target_base, stamp_file
@@ -183,7 +183,7 @@ def create_embed_zip() -> Path:
         print(f"Error adding defaults to zip: {result.stderr}", file=sys.stderr)
         sys.exit(1)
 
-    for subdir, cwd in (("docs/", RALPH_ROOT), ("skills/", BUILTIN_SKILLS_DIR.parent)):
+    for subdir, cwd in (("docs/", SCAFFOLD_ROOT), ("skills/", BUILTIN_SKILLS_DIR.parent)):
         result = run_shell(f"zip -qr {TEMP_ZIP.absolute()} {subdir}", cwd=cwd)
         if result.returncode != 0:
             print(f"Error adding {subdir} to zip: {result.stderr}", file=sys.stderr)
@@ -272,7 +272,7 @@ def embed(target: Path, target_base: Path, stamp_file: Path, force: bool = False
 def main():
     args = sys.argv[1:]
 
-    # Parse --target <name> (default: ralph)
+    # Parse --target <name> (default: scaffold)
     name = "scaffold"
     if "--target" in args:
         idx = args.index("--target")

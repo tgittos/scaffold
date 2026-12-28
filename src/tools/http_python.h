@@ -6,12 +6,12 @@
  * on Python's urllib + ssl (which requires OpenSSL).
  *
  * Python Usage:
- *   import _ralph_http
+ *   import _scaffold_http
  *
- *   result = _ralph_http.get("https://example.com")
+ *   result = _scaffold_http.get("https://example.com")
  *   # result = {"status": 200, "data": "...", "size": 1234}
  *
- *   result = _ralph_http.post("https://api.example.com/data",
+ *   result = _scaffold_http.post("https://api.example.com/data",
  *                             '{"key": "value"}',
  *                             headers=["Authorization: Bearer tok"])
  *   # result = {"status": 200, "data": "...", "size": 1234}
@@ -21,7 +21,7 @@
 #define HTTP_PYTHON_H
 
 /**
- * Initialize the _ralph_http Python extension module.
+ * Initialize the _scaffold_http Python extension module.
  *
  * Must be called before Py_Initialize() to register the module.
  * The module provides:

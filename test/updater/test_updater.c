@@ -90,7 +90,7 @@ void test_check_up_to_date(void) {
     /* Use current compiled version - should be equal, not an update */
     char tag[32];
     snprintf(tag, sizeof(tag), "v%d.%d.%d",
-             RALPH_VERSION_MAJOR, RALPH_VERSION_MINOR, RALPH_VERSION_PATCH);
+             SCAFFOLD_VERSION_MAJOR, SCAFFOLD_VERSION_MINOR, SCAFFOLD_VERSION_PATCH);
     snprintf(json_buf, sizeof(json_buf), RELEASE_JSON_TEMPLATE, tag);
     mock_http_set_response(json_buf, 0);
 

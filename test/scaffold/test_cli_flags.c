@@ -32,21 +32,21 @@ void test_version_long_flag(void) {
     char *output = run_command("./out/scaffold --version 2>&1");
     TEST_ASSERT_NOT_NULL(output);
     TEST_ASSERT_NOT_NULL(strstr(output, "scaffold"));
-    TEST_ASSERT_NOT_NULL(strstr(output, RALPH_VERSION));
+    TEST_ASSERT_NOT_NULL(strstr(output, SCAFFOLD_VERSION));
 }
 
 void test_version_short_flag(void) {
     char *output = run_command("./out/scaffold -v 2>&1");
     TEST_ASSERT_NOT_NULL(output);
     TEST_ASSERT_NOT_NULL(strstr(output, "scaffold"));
-    TEST_ASSERT_NOT_NULL(strstr(output, RALPH_VERSION));
+    TEST_ASSERT_NOT_NULL(strstr(output, SCAFFOLD_VERSION));
 }
 
 void test_help_long_flag(void) {
     char *output = run_command("./out/scaffold --help 2>&1");
     TEST_ASSERT_NOT_NULL(output);
     TEST_ASSERT_NOT_NULL(strstr(output, "scaffold"));
-    TEST_ASSERT_NOT_NULL(strstr(output, RALPH_VERSION));
+    TEST_ASSERT_NOT_NULL(strstr(output, SCAFFOLD_VERSION));
     TEST_ASSERT_NOT_NULL(strstr(output, "Usage:"));
     TEST_ASSERT_NOT_NULL(strstr(output, "Options:"));
     TEST_ASSERT_NOT_NULL(strstr(output, "--help"));

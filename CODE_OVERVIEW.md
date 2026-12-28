@@ -1,6 +1,6 @@
-# Ralph Code Overview
+# Scaffold Code Overview
 
-This document provides a comprehensive overview of Ralph's codebase structure and where to find major functionality. For visual architecture diagrams, see [ARCHITECTURE.md](ARCHITECTURE.md).
+This document provides a comprehensive overview of Scaffold's codebase structure and where to find major functionality. For visual architecture diagrams, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Directory Structure
 
@@ -15,8 +15,8 @@ Application-specific code that uses the library layer. This is a thin wrapper ar
 - **`python_tool.c/h`** - Embedded Python interpreter execution; the interpreter includes `sqlite3`, linked against the vendored SQLite; the GIL is released after init and taken per call; `python_tool_run_begin()`/`python_tool_run_end()` register threads running Python tool code so a watcher thread raises `KeyboardInterrupt` in them when the interrupt is raised
 - **`python_tool_files.c/h`** - Python file-based tool loading system (supports freeform tool invocation for tools with Match: directive; "Thread-safe: true" docstring directive marks tools that run concurrently within a batch; unmodified older shipped default tool files are refreshed from the embedded versions via `SHIPPED_DEFAULT_TOOLS` hashes)
 - **`python_extension.c/h`** - Tool extension interface for Python tools integration with lib/
-- **`http_python.c/h`** - Python extension for C HTTP client (`_ralph_http` module: get, post, download)
-- **`sys_python.c/h`** - Python extension for system info (`_ralph_sys` module: get_executable_path, get_app_home, get_config_int, progress — forwards a tool's live output line to the spinner's detail, cancelled — 1 while a Ctrl-C interrupt is latched, background_start — starts a background task for `shell`'s `run_in_background`)
+- **`http_python.c/h`** - Python extension for C HTTP client (`_scaffold_http` module: get, post, download)
+- **`sys_python.c/h`** - Python extension for system info (`_scaffold_sys` module: get_executable_path, get_app_home, get_config_int, progress — forwards a tool's live output line to the spinner's detail, cancelled — 1 while a Ctrl-C interrupt is latched, background_start — starts a background task for `shell`'s `run_in_background`)
 - **`tools_python.c/h`** - Python extension letting `python` tool scripts call other tools (`_scaffold_tools` module: call, list; `tools`/`ToolError` glue in `__main__`); dispatches via `tool_batch_dispatch()` with the GIL released, uncapped results, refuses `python`, raises `KeyboardInterrupt` on Ctrl-C/timeout between calls
 
 ##### Python Default Tools (in `python_defaults/`)
@@ -25,7 +25,7 @@ Application-specific code that uses the library layer. This is a thin wrapper ar
 - **`list_dir.py`** - List directory contents with filtering and ISO timestamps
 - **`search_files.py`** - Search files by content/pattern with optional context lines, matched_files, total_matches_found
 - **`apply_patch.py`** - Apply text patches using Codex-compatible block find-and-replace format; appends "run the relevant tests" hint to success details
-- **`shell.py`** - Shell command execution with timeout; streams output via `Popen` (one reader thread per pipe to avoid deadlock), reporting each line to `_ralph_sys.progress()` as it arrives, and decodes bytes that are not UTF-8 as U+FFFD; runs the command in its own session and polls `_ralph_sys.cancelled()` every 0.1s, SIGKILLing the whole process group on timeout or Ctrl-C, including when the cancel arrives as `KeyboardInterrupt` (`timed_out` / `cancelled` result keys)
+- **`shell.py`** - Shell command execution with timeout; streams output via `Popen` (one reader thread per pipe to avoid deadlock), reporting each line to `_scaffold_sys.progress()` as it arrives, and decodes bytes that are not UTF-8 as U+FFFD; runs the command in its own session and polls `_scaffold_sys.cancelled()` every 0.1s, SIGKILLing the whole process group on timeout or Ctrl-C, including when the cancel arrives as `KeyboardInterrupt` (`timed_out` / `cancelled` result keys)
 - **`web_fetch.py`** - Fetch and process web content
 - **`pip.py`** - Package management: install pure-Python packages or list installed packages (action parameter: "install" or "list")
 - **`search_history.py`** - Search git history with structured output (operations: log, pickaxe, blame, diff)
@@ -35,7 +35,7 @@ Application-specific code that uses the library layer. This is a thin wrapper ar
 
 ### `lib/` - Reusable Library Layer
 
-Generic, CLI-independent components that can be reused. The ralph CLI is a thin wrapper around this library.
+Generic, CLI-independent components that can be reused. The scaffold CLI is a thin wrapper around this library.
 
 #### `lib/agent/` - Agent Abstraction and Session Management
 - **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration; `agent_oneshot_turn()` runs the one-shot turn with Ctrl+C cancelling it (returns 130).
@@ -320,8 +320,8 @@ The test directory mirrors the source structure:
 - **`test_basic_components.cpp`** - Spacer, Newline, spinner pulse on a fake clock, progress bar rounding and clamping
 - **`replay.hpp`** - Test-only `tui::test::Replay`: scripted input and a fake clock through `Root`, read back via `VtScreen`
 
-#### `test/ralph/` - Core Functionality Tests
-- **`test_ralph.c`** - Core Ralph functionality tests
+#### `test/scaffold/` - Core Functionality Tests
+- **`test_scaffold.c`** - Core Scaffold functionality tests
 - **`test_iterative_loop_empty.c`** - Empty-round retry and give-up behavior of the tool loop (mock SSE server)
 - **`test_context_overflow.c`** - Compact-and-retry-once on context overflow and empty length stops, streaming and buffered (mock server)
 - **`test_iterative_loop_cancel.c`** - A follow-up round cancelled by Ctrl+C returns without retry or backoff (mock SSE server)
@@ -490,7 +490,7 @@ The test directory mirrors the source structure:
 - **`mock_embeddings_service.c`** - Mock embeddings service for DI
 - **`test/updater/mock_http.c`** - Mock HTTP for updater tests
 - **`test/fixtures/test.jpg`** - Test image fixture for image attachment tests
-- **`test/stubs/`** - Test stubs for isolated unit testing (ralph_stub, services_stub, output_formatter_stub, python_tool_stub)
+- **`test/stubs/`** - Test stubs for isolated unit testing (scaffold_stub, services_stub, output_formatter_stub, python_tool_stub)
 
 ---
 

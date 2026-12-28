@@ -9,7 +9,7 @@
  *
  * Provides a unified, thread-safe abstraction for agent identity that was
  * previously scattered across session->session_id, g_agent_id global, and
- * RALPH_PARENT_AGENT_ID environment variable.
+ * SCAFFOLD_PARENT_AGENT_ID environment variable.
  *
  * Thread safety: All public functions are thread-safe. Internal state is
  * protected by mutex.

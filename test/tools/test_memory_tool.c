@@ -24,7 +24,7 @@
 
 extern void hnswlib_clear_all(void);
 
-#define MOCK_GROUP_RALPH      6
+#define MOCK_GROUP_SCAFFOLD      6
 #define MOCK_GROUP_GEOGRAPHY  7
 
 static char g_test_home[256];
@@ -44,16 +44,16 @@ void setUp(void) {
     // Initialize mock embeddings with semantic groups
     mock_embeddings_init_test_groups();
 
-    // Ralph-related content group
-    mock_embeddings_assign_to_group("Ralph", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("Cosmopolitan", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("portability", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("mbedtls", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("TLS", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("shell command", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("LLM provider", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("features", MOCK_GROUP_RALPH);
-    mock_embeddings_assign_to_group("capabilities", MOCK_GROUP_RALPH);
+    // Scaffold-related content group
+    mock_embeddings_assign_to_group("Scaffold", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("Cosmopolitan", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("portability", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("mbedtls", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("TLS", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("shell command", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("LLM provider", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("features", MOCK_GROUP_SCAFFOLD);
+    mock_embeddings_assign_to_group("capabilities", MOCK_GROUP_SCAFFOLD);
 
     // Geography content group
     mock_embeddings_assign_to_group("capital", MOCK_GROUP_GEOGRAPHY);
@@ -256,7 +256,7 @@ void test_remember_tool_with_valid_content(void) {
     ToolCall tool_call = {
         .id = "test_memory_id",
         .name = "remember",
-        .arguments = "{\"content\": \"Ralph is a C program that uses Cosmopolitan for portability\", "
+        .arguments = "{\"content\": \"Scaffold is a C program that uses Cosmopolitan for portability\", "
                     "\"type\": \"fact\", \"source\": \"test\", \"importance\": \"high\"}"
     };
 
@@ -387,9 +387,9 @@ void test_memory_tool_json_escaping(void) {
 void test_memory_persistence_across_calls(void) {
     // Store multiple memories
     const char* memories[] = {
-        "Ralph uses mbedtls for TLS support",
-        "Ralph can execute shell commands",
-        "Ralph supports multiple LLM providers"
+        "Scaffold uses mbedtls for TLS support",
+        "Scaffold can execute shell commands",
+        "Scaffold supports multiple LLM providers"
     };
 
     for (int i = 0; i < 3; i++) {
@@ -412,11 +412,11 @@ void test_memory_persistence_across_calls(void) {
         free(result.result);
     }
 
-    // Recall memories about Ralph
+    // Recall memories about Scaffold
     ToolCall recall_call = {
         .id = "recall_multi",
         .name = "recall_memories",
-        .arguments = "{\"query\": \"Ralph features and capabilities\", \"k\": 5}"
+        .arguments = "{\"query\": \"Scaffold features and capabilities\", \"k\": 5}"
     };
 
     ToolResult recall_result = {0};
