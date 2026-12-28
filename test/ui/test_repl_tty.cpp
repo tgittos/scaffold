@@ -1023,6 +1023,20 @@ static void test_bang_queued_during_turn_runs_after(void) {
     TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
 }
 
+/* A `!` queued during a turn that is then interrupted still gets its turn. */
+static void test_bang_queued_during_interrupted_turn_starts_turn(void) {
+    Tty& t = open_tty(2000, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("vector_db"), t.screen().c_str());
+    t.type("!echo bang-int-42\r");
+    t.pump(200);
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-int-42"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->calls.load() >= 3, t.screen().c_str());
+}
+
 int main(void) {
     /* The mock server writes replies to clients the tests kill. */
     signal(SIGPIPE, SIG_IGN);
@@ -1073,5 +1087,6 @@ int main(void) {
     RUN_TEST(test_bang_without_command_shows_usage);
     RUN_TEST(test_bang_nonzero_exit_shows_code);
     RUN_TEST(test_bang_queued_during_turn_runs_after);
+    RUN_TEST(test_bang_queued_during_interrupted_turn_starts_turn);
     return UNITY_END();
 }

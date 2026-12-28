@@ -237,13 +237,16 @@ static int run_bang_line(char* line, int defer_turn) {
     int exit_status = PROCESS_CHECK_FAILED_TO_START;
     int truncated = 0;
     process_spawn_shell_capture(command, cwd, timeout, &exit_status, buf, (size_t)cap + 1, &truncated);
+    /* A Ctrl+C that stopped the command must not instantly stop the next one. */
+    interrupt_clear();
 
     ui_printf(UI_OUT, "$ %s\n", command);
     ui_printf(UI_OUT, "%s", buf);
     if (buf[0] != '\0' && buf[strlen(buf) - 1] != '\n') ui_printf(UI_OUT, "\n");
     if (truncated) {
         ui_printf(UI_OUT, "\n[... output truncated at %d bytes]\n", cap);
-    } else if (exit_status == PROCESS_CHECK_TIMED_OUT) {
+    }
+    if (exit_status == PROCESS_CHECK_TIMED_OUT) {
         ui_printf(UI_OUT, "\n[timed out after %ds]\n", timeout);
     } else if (exit_status == PROCESS_CHECK_INTERRUPTED) {
         ui_printf(UI_OUT, "\n[interrupted]\n");
@@ -736,6 +739,7 @@ static void repl_handle_executor_event(int event) {
 
     if (event == ASYNC_EVENT_INTERRUPTED && g_steer_queue != NULL) {
         restore_queued_input();
+        if (bang_shared) start_continue_turn();
         return;
     }
 
