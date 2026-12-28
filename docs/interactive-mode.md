@@ -239,10 +239,13 @@ The model can also look at an image itself: `read_file` on a PNG, JPEG, GIF or W
 | Action | Key/Command |
 |--------|-------------|
 | Exit | `quit`, `exit`, or `Ctrl+D` |
+| Run a shell command | `!command` (output shared with the model) or `!!command` (local only) |
 | Steer the running turn | `Enter` |
 | New line in the prompt | `Shift+Enter`, `Alt+Enter` or `Ctrl+J` |
 | Cancel current operation | `Ctrl+C` (first returns queued lines to the prompt) |
 | Debug HTTP traffic | Launch with `--debug` flag |
+
+Prefix a command with `!` to run it in the shell without asking the model first: the merged output is shown in the transcript, appended to the conversation as a user message, and the model gets a turn immediately. Use `!!` when the output should stay local — shown in the transcript but never sent to the model. A `!` line typed while a turn runs waits until the turn ends. Ctrl+C during a `!` command kills it; timed-out and interrupted commands are shown but start no turn.
 
 While a turn runs, a line sent with Enter steers it: it is shown above the prompt as a dimmed user message tagged `· steering` and enters the conversation as a user message before the model's next request, once the current tool calls finish. If the turn ends first, it runs as the next turn. Ctrl+C puts lines not yet sent back into the prompt and leaves the turn running; press it again to cancel the turn. Up and Down browse earlier input and skip lines that are still waiting to be sent. Shift+Enter needs a terminal that supports the kitty keyboard protocol or sends it as Alt+Enter (`ESC CR`); Ctrl+J works everywhere.
 
