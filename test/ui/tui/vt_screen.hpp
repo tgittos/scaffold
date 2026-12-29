@@ -25,6 +25,8 @@ public:
     bool cursor_visible() const { return cursor_visible_; }
     bool alt_screen() const { return alt_; }
     bool mouse() const { return mouse_; }  // SGR button-event mouse reporting (?1002;1006)
+    /* Kitty keyboard mode stack depth; terminals keep one per screen. */
+    int kitty_depth(bool alt) const { return alt ? alt_kitty_ : main_kitty_; }
     const std::string& clipboard() const { return clipboard_; }  // last OSC 52 payload, base64
     Style style_at(int x, int y) const;
     const std::vector<std::string>& errors() const { return errors_; }
@@ -58,6 +60,8 @@ private:
     bool cursor_visible_ = true;
     bool alt_ = false;
     bool mouse_ = false;
+    int main_kitty_ = 0;
+    int alt_kitty_ = 0;
 };
 
 }  // namespace tui::test

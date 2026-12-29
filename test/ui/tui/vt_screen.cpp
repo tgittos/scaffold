@@ -150,7 +150,11 @@ void VtScreen::csi(std::string_view params, char final) {
         private_mode(params.substr(1), final);
         return;
     }
-    if (final == 'u' && (params == ">1" || params == "<")) return;  // kitty keyboard push/pop
+    if (final == 'u' && (params == ">1" || params == "<")) {
+        int& depth = alt_ ? alt_kitty_ : main_kitty_;
+        depth = params == "<" ? std::max(0, depth - 1) : depth + 1;
+        return;
+    }
     const std::vector<int> n = numbers(params);
     pending_wrap_ = false;
     switch (final) {

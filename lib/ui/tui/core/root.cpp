@@ -47,7 +47,7 @@ void Root::resize(Size s) {
     size_ = s;
     tree_.set_terminal_size(s);
     if (options_.mode == Mode::Inline) inline_.on_resize(s);
-    else if (entered_) fullscreen_.enter();
+    else if (entered_) fullscreen_.clear();
     needs_frame_ = true;
 }
 

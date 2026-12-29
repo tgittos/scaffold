@@ -5,10 +5,9 @@
 
 namespace tui {
 
-/* What RawMode's destructor writes to leave: modifyOtherKeys off, kitty
- * keyboard protocol off, bracketed paste off. Signal handlers that cannot
- * run the destructor use this too. */
-inline constexpr char kInputModesOff[] = "\x1b[>4;0m\x1b[<u\x1b[?2004l";
+/* What RawMode's destructor writes to leave: modifyOtherKeys off, bracketed
+ * paste off. Signal handlers that cannot run the destructor use this too. */
+inline constexpr char kInputModesOff[] = "\x1b[>4;0m\x1b[?2004l";
 
 /* Puts a terminal into raw input mode with bracketed paste for its lifetime:
  * no line buffering, echo or flow control; ISIG stays on so Ctrl-C still

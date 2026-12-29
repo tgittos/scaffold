@@ -6,8 +6,12 @@
 namespace tui {
 
 void FullscreenRenderer::enter() {
+    backend_.write("\x1b[?1049h\x1b[?1002;1006h\x1b[>1u");
+    clear();
+}
+
+void FullscreenRenderer::clear() {
     Writer w(backend_.caps());
-    w.text("\x1b[?1049h\x1b[?1002;1006h");
     w.to(0, 0);
     w.clear_eos();
     backend_.write(w.out());
@@ -43,7 +47,7 @@ void FullscreenRenderer::frame(const CellBuffer& screen, std::optional<Point> cu
 void FullscreenRenderer::leave() {
     Writer w(backend_.caps());
     w.reset();
-    w.text("\x1b[?1002;1006l\x1b[?1049l");
+    w.text("\x1b[<u\x1b[?1002;1006l\x1b[?1049l");
     w.cursor(true);
     backend_.write(w.out());
     prev_ = CellBuffer();
