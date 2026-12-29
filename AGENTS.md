@@ -200,6 +200,10 @@ valgrind --leak-check=full ./test/test_foo.com.dbg      # x86_64
 
 Branch all work from `develop`, never `master`, and target PRs at `develop`. `master` only receives releases and hotfixes.
 
+**Worktrees**: Do all feature and fix work in a separate git worktree, never in the main checkout. Fetch first, then create the worktree on a new branch from `origin/develop`, e.g. `git worktree add -b <branch> ../scaffold-<slug> origin/develop`, and build and test inside it (the `scaffold-deps` cache is shared across worktrees). Hotfixes are the exception: branch from `origin/master` and target `master`. Remove the worktree once its PR merges.
+
+**Review before pushing**: Before pushing a branch or opening a PR, spawn a subagent in `review` mode on the diff (`git diff origin/develop...HEAD`; `origin/master...HEAD` for a hotfix) and address its real findings. Do not enable auto-merge until the review is done and its findings are addressed.
+
 ## Versioning & Releases
 
 **Single source of truth**: Git tags (`v*`). The build generates `build/version.h` from `git describe --tags`, providing version string, git hash, and dirty flag. No version numbers in config files.
