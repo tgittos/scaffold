@@ -29,6 +29,11 @@ void setUp(void) {
 
 void tearDown(void) {
     cleanup_tool_registry(&registry);
+    /* Self-healing: an assertion failure longjmps out of a test and
+     * skips its inline cleanup, which would leave
+     * tool_files_initialized set and make the next test's
+     * python_init_tool_files() a no-op. */
+    python_cleanup_tool_files();
     app_home_cleanup();
 }
 
@@ -1670,7 +1675,8 @@ void test_unmodified_old_default_is_refreshed(void) {
     /* Install first so a manifest exists, then roll read_file.py back
      * to an older shipped version and record its hash in the manifest:
      * an upgrade must refresh it, while the hand-edited list_dir.py
-     * (no manifest entry) must be left alone. */
+     * (whose hash no longer matches its recorded entry) must be left
+     * alone. */
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     python_cleanup_tool_files();
 
@@ -1684,6 +1690,105 @@ void test_unmodified_old_default_is_refreshed(void) {
 
     TEST_ASSERT_NOT_NULL(strstr(slurp(old_path), "Thread-safe: true"));
     TEST_ASSERT_EQUAL_STRING(edited, slurp(edited_path));
+
+    python_cleanup_tool_files();
+    app_home_cleanup();
+    rmdir_recursive(home);
+}
+
+/* Regression test: an install extracted before the manifest existed
+ * has no manifest at all. A stale default (here an older
+ * read_file.py) must still be refreshed, not mistaken for a user
+ * edit, and the new manifest must record it. */
+void test_stale_default_without_manifest_is_refreshed(void) {
+    char home[] = "/tmp/premanifest_tools_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_cleanup();
+    TEST_ASSERT_EQUAL_INT(0, app_home_init(home));
+
+    char tools_dir[512], read_path[600];
+    snprintf(tools_dir, sizeof(tools_dir), "%s/tools", home);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(tools_dir, 0755));
+    snprintf(read_path, sizeof(read_path), "%s/read_file.py", tools_dir);
+    write_text_file(read_path, SHIPPED_READ_FILE_PY);
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+
+    TEST_ASSERT_NOT_NULL(strstr(slurp(read_path), "Thread-safe: true"));
+    char recorded[65], installed[65];
+    manifest_entry_hash(tools_dir, "read_file.py", recorded);
+    sha256_hex_of_string(slurp(read_path), installed);
+    TEST_ASSERT_EQUAL_STRING(installed, recorded);
+
+    python_cleanup_tool_files();
+    app_home_cleanup();
+    rmdir_recursive(home);
+}
+
+/* Regression test: a manifest that exists but has no entry for a
+ * default (the state a buggy first run leaves behind) must also
+ * refresh the stale file instead of preserving it forever. */
+void test_stale_default_missing_manifest_entry_is_refreshed(void) {
+    char home[] = "/tmp/missing_entry_tools_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_cleanup();
+    TEST_ASSERT_EQUAL_INT(0, app_home_init(home));
+
+    char tools_dir[512], read_path[600], manifest_path[600];
+    snprintf(tools_dir, sizeof(tools_dir), "%s/tools", home);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(tools_dir, 0755));
+    snprintf(read_path, sizeof(read_path), "%s/read_file.py", tools_dir);
+    manifest_file_path(tools_dir, manifest_path, sizeof(manifest_path));
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    python_cleanup_tool_files();
+
+    write_text_file(read_path, SHIPPED_READ_FILE_PY);
+    write_text_file(manifest_path, "{\"version\":1,\"tools\":{}}");
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+
+    TEST_ASSERT_NOT_NULL(strstr(slurp(read_path), "Thread-safe: true"));
+    char recorded[65], installed[65];
+    manifest_entry_hash(tools_dir, "read_file.py", recorded);
+    sha256_hex_of_string(slurp(read_path), installed);
+    TEST_ASSERT_EQUAL_STRING(installed, recorded);
+
+    python_cleanup_tool_files();
+    app_home_cleanup();
+    rmdir_recursive(home);
+}
+
+/* A non-string manifest entry must fail closed like any other
+ * corrupt manifest: the installed file is preserved (not refreshed
+ * over) and the manifest is not rewritten. */
+void test_nonstring_manifest_entry_fails_closed(void) {
+    char home[] = "/tmp/nonstring_manifest_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_cleanup();
+    TEST_ASSERT_EQUAL_INT(0, app_home_init(home));
+
+    char tools_dir[512], read_path[600], manifest_path[600];
+    snprintf(tools_dir, sizeof(tools_dir), "%s/tools", home);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(tools_dir, 0755));
+    snprintf(read_path, sizeof(read_path), "%s/read_file.py", tools_dir);
+    manifest_file_path(tools_dir, manifest_path, sizeof(manifest_path));
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    python_cleanup_tool_files();
+
+    char *edited = malloc(strlen(slurp(read_path)) + 32);
+    TEST_ASSERT_NOT_NULL(edited);
+    strcpy(edited, slurp(read_path));
+    strcat(edited, "\n# user edit\n");
+    write_text_file(read_path, edited);
+    free(edited);
+    write_text_file(manifest_path, "{\"version\":1,\"tools\":{\"read_file.py\":123}}");
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+
+    TEST_ASSERT_NOT_NULL(strstr(slurp(read_path), "# user edit"));
+    TEST_ASSERT_NOT_NULL(strstr(slurp(manifest_path), "\"read_file.py\":123"));
 
     python_cleanup_tool_files();
     app_home_cleanup();
@@ -2354,8 +2459,11 @@ int main(void) {
     RUN_TEST(test_list_dir_iso_timestamps);
     RUN_TEST(test_apply_patch_basic);
     RUN_TEST(test_retired_default_tools_removed_only_when_unmodified);
-RUN_TEST(test_unmodified_old_default_is_refreshed);
-RUN_TEST(test_manifest_written_and_user_edits_preserved);
+    RUN_TEST(test_unmodified_old_default_is_refreshed);
+    RUN_TEST(test_stale_default_without_manifest_is_refreshed);
+    RUN_TEST(test_stale_default_missing_manifest_entry_is_refreshed);
+    RUN_TEST(test_nonstring_manifest_entry_fails_closed);
+    RUN_TEST(test_manifest_written_and_user_edits_preserved);
 RUN_TEST(test_file_tool_runs_on_non_main_thread);
     RUN_TEST(test_concurrent_calls_isolate_results);
     RUN_TEST(test_concurrent_calls_isolate_exceptions);

@@ -146,8 +146,11 @@ static int sha256_hex_of_file(const char *path, char out[65]) {
  * directory as real files, so users can edit and customize them. The
  * manifest records the SHA-256 of every file as last installed by us;
  * on startup a file whose hash still matches its manifest entry is
- * unmodified and is refreshed from the embedded version, while any
- * other file is a user edit and is left alone. The manifest is a
+ * unmodified and is refreshed from the embedded version, as is a
+ * file with no manifest entry at all (extracted before manifests
+ * existed, or dropped by an older run). Only a file whose hash
+ * differs from its recorded entry is a proven user edit and is left
+ * alone. The manifest is a
  * dotfile, so the tool loader (which skips dotfiles) never sees it. */
 #define TOOL_MANIFEST_FILENAME ".scaffold-manifest.json"
 #define TOOL_MANIFEST_VERSION 1
@@ -209,9 +212,20 @@ static manifest_state_t manifest_load(const char *tools_dir, cJSON **out) {
     cJSON *parsed = cJSON_Parse(buf);
     free(buf);
     if (parsed == NULL || !cJSON_IsObject(parsed)) return MANIFEST_CORRUPT;
-    if (!cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(parsed, "tools"))) {
+    cJSON *tools = cJSON_GetObjectItemCaseSensitive(parsed, "tools");
+    if (!cJSON_IsObject(tools)) {
         cJSON_Delete(parsed);
         return MANIFEST_CORRUPT;
+    }
+    /* A non-string entry would read as "absent" via manifest_get and
+     * refresh over a user edit, so a malformed entry fails closed
+     * like any other corrupt manifest. */
+    cJSON *entry = NULL;
+    cJSON_ArrayForEach(entry, tools) {
+        if (!cJSON_IsString(entry)) {
+            cJSON_Delete(parsed);
+            return MANIFEST_CORRUPT;
+        }
     }
     cJSON_Delete(*out);
     *out = parsed;
@@ -343,7 +357,10 @@ static int extract_default_tools(const char *tools_dir) {
 
         /* Existing file: refresh it only when we can prove it is an
          * unmodified install -- either it already is the embedded
-         * version, or its hash still matches the manifest entry. */
+         * version, its hash still matches the manifest entry, or it
+         * has no manifest entry (extracted before manifests existed,
+         * or dropped by a previous run). Only a recorded hash that
+         * differs from the file proves a user edit. */
         char installed_hash[65];
         if (state == MANIFEST_CORRUPT || sha256_hex_of_file(dest_path, installed_hash) != 0) {
             free(content);
@@ -359,7 +376,7 @@ static int extract_default_tools(const char *tools_dir) {
             continue;
         }
         const char *recorded = manifest_get(manifest, embedded_name);
-        if (recorded != NULL && strcmp(installed_hash, recorded) == 0) {
+        if (recorded == NULL || strcmp(installed_hash, recorded) == 0) {
             if (write_file(dest_path, content) == 0) {
                 extracted++;
                 manifest_set(manifest, embedded_name, embedded_hash);
