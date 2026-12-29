@@ -147,11 +147,18 @@ Element tool_row(const ToolRowProps& p, Hooks& h) {
 Element activity_row(const AppState& s) {
     /* A running tool's row carries its own spinner. */
     if (s.busy && !s.tools.empty()) return nullptr;
-    std::vector<Element> rows;
-    for (const std::string& line : {footer_left(s.status, s.busy), s.busy ? std::string() : footer_agents(s.status)})
-        if (!line.empty()) rows.push_back(Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line));
-    if (rows.empty()) return nullptr;
-    return Box({.direction = FlexDirection::Column}, std::move(rows));
+    const std::string line = footer_left(s.status, s.busy);
+    if (line.empty()) return nullptr;
+    return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line);
+}
+
+/* The running subagents and background tasks. Idle only; the blank row is
+ * added by the caller, so the line rests directly on the row below it. */
+Element agents_row(const AppState& s) {
+    if (s.busy) return nullptr;
+    const std::string line = footer_agents(s.status);
+    if (line.empty()) return nullptr;
+    return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line);
 }
 
 constexpr int kWheelRows = 3;
@@ -292,9 +299,13 @@ Element App(const AppProps& p, Hooks& h) {
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));
     /* Busy, the activity row sits a row below whatever is above it; idle, its └ hangs off the answer. */
     Element activity = activity_row(s);
+    Element agents = agents_row(s);
+    const bool has_agents = static_cast<bool>(agents);
     const bool above = last || rows.size() > transcript_rows;
-    const bool has_activity = static_cast<bool>(activity);
+    const bool has_activity = static_cast<bool>(activity) || has_agents;
     rows.push_back(with_margin(std::move(activity), s.busy && above ? 1 : 0));
+    /* The space goes before the agents line, not after it. */
+    rows.push_back(with_margin(std::move(agents), 1));
     if (p.fullscreen) {
         const int max = std::max(0, metrics->content_height() - metrics->view.h);
         const bool scrolled = top && *top < max;
@@ -337,7 +348,9 @@ Element App(const AppProps& p, Hooks& h) {
         rows.push_back(with_margin(user_line(q, {.dim = true}, "steering"), pending_margin()));
     for (const std::string& q : s.queued)
         rows.push_back(with_margin(user_line(q, {.dim = true}, "queued"), pending_margin()));
-    const int input_margin = has_activity || above || !first_pending ? 1 : 0;
+    /* With agents shown and nothing pending between, the agents line rests
+     * directly on the prompt; otherwise keep the usual gap. */
+    const int input_margin = has_agents && first_pending ? 0 : has_activity || above || !first_pending ? 1 : 0;
     /* Non-interactive runs never read the terminal, so no prompt, no choice
      * list and no cursor: just the transcript and the status footer. */
     if (p.interactive) {
