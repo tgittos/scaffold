@@ -842,6 +842,15 @@ static void test_hangup_ends_repl(void) {
     t.pid = -1;
 }
 
+/* Kitty-protocol terminals keep a keyboard mode stack per screen. Anything
+ * left on the main stack makes the shell receive CSI u keys; anything left
+ * on the alternate stack is inherited by the next full-screen program. */
+static void assert_kitty_stacks_empty(const Tty& t) {
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>1u") != std::string::npos, "kitty keyboard protocol not requested");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, t.vt.kitty_depth(false), "kitty mode left on the main screen");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, t.vt.kitty_depth(true), "kitty mode left on the alternate screen");
+}
+
 /* SIGTERM must hand the terminal back before dying: mouse reporting,
  * bracketed paste, kitty and modifyOtherKeys off, main screen restored.
  * Without this the shell inherits the modes and prints SGR mouse
@@ -866,6 +875,7 @@ static void test_sigterm_restores_terminal(void) {
     for (const char* off : {"\x1b[?1002;1006l", "\x1b[?1049l", "\x1b[?2004l", "\x1b[<u", "\x1b[>4;0m"}) {
         TEST_ASSERT_TRUE_MESSAGE(t.raw.find(off) != std::string::npos, off);
     }
+    assert_kitty_stacks_empty(t);
 }
 
 /* Without bracketed paste mode the terminal sends each pasted line break as
@@ -946,6 +956,7 @@ static void test_alternate_screen_until_exit(void) {
     TEST_ASSERT_FALSE(t.vt.alt_screen());
     TEST_ASSERT_FALSE(t.vt.mouse());
     TEST_ASSERT_TRUE(t.vt.cursor_visible());
+    assert_kitty_stacks_empty(t);
 }
 
 /* Ctrl+Z hands the main screen back before stopping and re-enters on resume.
@@ -957,12 +968,38 @@ static void test_ctrl_z_leaves_and_reenters_screen(void) {
     const size_t before = t.raw.size();
     t.type("\x1b[122;5u");
     t.pump(500);
-    const size_t off = t.raw.find("\x1b[?1002;1006l\x1b[?1049l", before);
+    const size_t off = t.raw.find("\x1b[<u\x1b[?1002;1006l\x1b[?1049l", before);
     TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, "screen not handed back");
-    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1002;1006h", off) != std::string::npos, "screen not re-entered");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1002;1006h\x1b[>1u", off) != std::string::npos, "screen not re-entered");
     TEST_ASSERT_TRUE(t.vt.alt_screen());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
     t.assert_prompt_and_footer_at_bottom();
+}
+
+/* Resizes and a suspend/resume repaint the alternate screen without pushing
+ * the kitty mode again, so the one pop on exit empties both stacks. */
+static void test_kitty_mode_balanced_across_resize_and_suspend(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_EQUAL_INT(1, t.vt.kitty_depth(true));
+    for (unsigned short cols : {70, 60}) {
+        winsize ws{24, cols, 0, 0};
+        ioctl(t.master, TIOCSWINSZ, &ws);
+        t.vt.resize(cols, 24);
+        t.pump(500);
+    }
+    t.type("\x1b[122;5u");
+    t.pump(500);
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, t.vt.kitty_depth(true));
+    TEST_ASSERT_EQUAL_INT(0, t.vt.kitty_depth(false));
+    t.type("exit\r");
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(t.pid, &status, WNOHANG) == 0; i++) t.pump(30);
+    t.pid = -1;
+    t.pump(100);
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status), "REPL did not exit");
+    assert_kitty_stacks_empty(t);
 }
 
 /* Scrolled up, a pill offers the way back; Ctrl+End takes it. */
@@ -1125,6 +1162,7 @@ int main(void) {
     RUN_TEST(test_resize_mid_stream);
     RUN_TEST(test_alternate_screen_until_exit);
     RUN_TEST(test_ctrl_z_leaves_and_reenters_screen);
+    RUN_TEST(test_kitty_mode_balanced_across_resize_and_suspend);
     RUN_TEST(test_page_up_shows_jump_pill);
     RUN_TEST(test_bang_bang_runs_locally_only);
     RUN_TEST(test_bang_shares_output_and_starts_turn);

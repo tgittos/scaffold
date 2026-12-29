@@ -47,7 +47,7 @@ void Root::resize(Size s) {
     size_ = s;
     tree_.set_terminal_size(s);
     if (options_.mode == Mode::Inline) inline_.on_resize(s);
-    else if (entered_) fullscreen_.enter();
+    else if (entered_) fullscreen_.clear();
     needs_frame_ = true;
 }
 
@@ -60,7 +60,8 @@ std::optional<int64_t> Root::next_deadline() const {
 namespace {
 
 /* The signal the terminal driver sends for this key under ISIG, 0 if none.
- * Such a key reaches the decoder only when the terminal encodes it as CSI u. */
+ * Such a key reaches the decoder only when the terminal encodes it as CSI u
+ * or modifyOtherKeys. */
 int signal_for(const InputEvent& e) {
     const KeyEvent* k = std::get_if<KeyEvent>(&e);
     if (k == nullptr || k->code != KeyCode::Char || !k->mods.ctrl || k->mods.alt || k->mods.shift) return 0;

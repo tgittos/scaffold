@@ -124,6 +124,16 @@ std::optional<KeyEvent> control_key(unsigned char b) {
     return std::nullopt;
 }
 
+std::optional<InputEvent> codepoint_key(int code, Mods mods) {
+    const char32_t cp = static_cast<char32_t>(code);
+    if (cp == 13) return key(KeyCode::Enter, mods);
+    if (cp == 9) return key(KeyCode::Tab, mods);
+    if (cp == 127) return key(KeyCode::Backspace, mods);
+    if (cp == 27) return key(KeyCode::Escape, mods);
+    if (cp < 0x20 || (cp >= 0x80 && cp <= 0x9F) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return std::nullopt;
+    return char_event(cp, mods);
+}
+
 std::optional<InputEvent> csi_event(std::string_view params, char final, bool& paste_start) {
     if (!params.empty() && params[0] == '<' && (final == 'M' || final == 'm')) {
         const std::vector<int> n = numbers(params.substr(1));
@@ -151,17 +161,13 @@ std::optional<InputEvent> csi_event(std::string_view params, char final, bool& p
         case 'Z': return key(KeyCode::Tab, {.shift = true});
         case 'I': return FocusEvent{true};
         case 'O': return FocusEvent{false};
-        case 'u': {
-            const char32_t cp = static_cast<char32_t>(n[0]);
-            if (cp == 13) return key(KeyCode::Enter, mods);
-            if (cp == 9) return key(KeyCode::Tab, mods);
-            if (cp == 127) return key(KeyCode::Backspace, mods);
-            if (cp == 27) return key(KeyCode::Escape, mods);
-            if (cp < 0x20 || (cp >= 0x80 && cp <= 0x9F) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return std::nullopt;
-            return char_event(cp, mods);
-        }
+        case 'u': return codepoint_key(n[0], mods);
         case '~':
             switch (n[0]) {
+                /* xterm modifyOtherKeys: CSI 27;<mods>;<code>~ */
+                case 27:
+                    if (n.size() < 3) return std::nullopt;
+                    return codepoint_key(n[2], mods);
                 /* xterm modifyOtherKeys level 2: Enter, Tab and Backspace
                  * arrive in this form, with the modifier in n[1]. */
                 case 13: return key(KeyCode::Enter, mods);

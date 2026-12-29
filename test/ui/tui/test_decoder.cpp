@@ -137,6 +137,30 @@ static void test_modified_ascii_keys(void) {
     TEST_ASSERT_EQUAL_STRING("A", k.text.c_str());
 }
 
+/* xterm's default modifyOtherKeys encoding is CSI 27;<mods>;<code>~
+ * (Herdr sends this). */
+static void test_modify_other_keys_27_form(void) {
+    KeyEvent k = only_key("\x1b[27;2;72~");
+    assert_key(KeyCode::Char, U'h', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("H", k.text.c_str());
+
+    k = only_key("\x1b[27;2;104~");
+    assert_key(KeyCode::Char, U'h', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("H", k.text.c_str());
+
+    k = only_key("\x1b[27;5;99~");
+    assert_key(KeyCode::Char, U'c', {.ctrl = true}, k);
+    TEST_ASSERT_EQUAL_STRING("", k.text.c_str());
+
+    assert_key(KeyCode::Char, U'd', {.ctrl = true}, only_key("\x1b[27;5;100~"));
+    assert_key(KeyCode::Enter, 0, {.shift = true}, only_key("\x1b[27;2;13~"));
+    assert_key(KeyCode::Tab, 0, {.shift = true}, only_key("\x1b[27;2;9~"));
+    assert_key(KeyCode::Backspace, 0, {.alt = true}, only_key("\x1b[27;3;127~"));
+    assert_key(KeyCode::Escape, 0, {.shift = true}, only_key("\x1b[27;2;27~"));
+
+    TEST_ASSERT_EQUAL_UINT(0, decode("\x1b[27;2~").size());
+}
+
 static void test_paste_is_one_event(void) {
     std::vector<InputEvent> ev = decode("\x1b[200~a\nb\x1b[A\x1b[201~");
     TEST_ASSERT_EQUAL_UINT(1, ev.size());
@@ -236,6 +260,7 @@ int main(void) {
     RUN_TEST(test_csi_and_ss3);
     RUN_TEST(test_modified_enter_tab_backspace);
     RUN_TEST(test_modified_ascii_keys);
+    RUN_TEST(test_modify_other_keys_27_form);
     RUN_TEST(test_paste_is_one_event);
     RUN_TEST(test_paste_split_across_feeds);
     RUN_TEST(test_mouse_and_focus);
