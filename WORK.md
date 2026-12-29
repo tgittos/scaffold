@@ -1,7 +1,8 @@
-# Bug Report
+# Work
 
-Track of issues observed while running scaffold. One section per bug:
-symptom, where it shows up, and what was expected. Newest entries first;
+Track of work on scaffold: bugs observed while running it, gaps against
+other tools, and planned changes. One section per item: what it is,
+where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
@@ -367,5 +368,6 @@ and fenced code; piped output gets the same layout without escapes.
 
 ---
 
-_Add new bugs above this line. Keep each entry self-contained: a
-**Priority** line, symptom, where it reproduces, what was expected._
+_Add new items above this line. Keep each entry self-contained: a
+**Priority** line, what it is, where it shows up, what is expected or
+wanted._
