@@ -29,6 +29,11 @@ void setUp(void) {
 
 void tearDown(void) {
     cleanup_tool_registry(&registry);
+    /* Self-healing: an assertion failure longjmps out of a test and
+     * skips its inline cleanup, which would leave
+     * tool_files_initialized set and make the next test's
+     * python_init_tool_files() a no-op. */
+    python_cleanup_tool_files();
     app_home_cleanup();
 }
 
@@ -1754,6 +1759,42 @@ void test_stale_default_missing_manifest_entry_is_refreshed(void) {
     rmdir_recursive(home);
 }
 
+/* A non-string manifest entry must fail closed like any other
+ * corrupt manifest: the installed file is preserved (not refreshed
+ * over) and the manifest is not rewritten. */
+void test_nonstring_manifest_entry_fails_closed(void) {
+    char home[] = "/tmp/nonstring_manifest_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_cleanup();
+    TEST_ASSERT_EQUAL_INT(0, app_home_init(home));
+
+    char tools_dir[512], read_path[600], manifest_path[600];
+    snprintf(tools_dir, sizeof(tools_dir), "%s/tools", home);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(tools_dir, 0755));
+    snprintf(read_path, sizeof(read_path), "%s/read_file.py", tools_dir);
+    manifest_file_path(tools_dir, manifest_path, sizeof(manifest_path));
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    python_cleanup_tool_files();
+
+    char *edited = malloc(strlen(slurp(read_path)) + 32);
+    TEST_ASSERT_NOT_NULL(edited);
+    strcpy(edited, slurp(read_path));
+    strcat(edited, "\n# user edit\n");
+    write_text_file(read_path, edited);
+    free(edited);
+    write_text_file(manifest_path, "{\"version\":1,\"tools\":{\"read_file.py\":123}}");
+
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+
+    TEST_ASSERT_NOT_NULL(strstr(slurp(read_path), "# user edit"));
+    TEST_ASSERT_NOT_NULL(strstr(slurp(manifest_path), "\"read_file.py\":123"));
+
+    python_cleanup_tool_files();
+    app_home_cleanup();
+    rmdir_recursive(home);
+}
+
 void test_manifest_written_and_user_edits_preserved(void) {
     char home[] = "/tmp/manifest_tools_XXXXXX";
     TEST_ASSERT_NOT_NULL(mkdtemp(home));
@@ -2421,6 +2462,7 @@ int main(void) {
     RUN_TEST(test_unmodified_old_default_is_refreshed);
     RUN_TEST(test_stale_default_without_manifest_is_refreshed);
     RUN_TEST(test_stale_default_missing_manifest_entry_is_refreshed);
+    RUN_TEST(test_nonstring_manifest_entry_fails_closed);
     RUN_TEST(test_manifest_written_and_user_edits_preserved);
 RUN_TEST(test_file_tool_runs_on_non_main_thread);
     RUN_TEST(test_concurrent_calls_isolate_results);

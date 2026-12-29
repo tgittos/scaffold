@@ -212,9 +212,20 @@ static manifest_state_t manifest_load(const char *tools_dir, cJSON **out) {
     cJSON *parsed = cJSON_Parse(buf);
     free(buf);
     if (parsed == NULL || !cJSON_IsObject(parsed)) return MANIFEST_CORRUPT;
-    if (!cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(parsed, "tools"))) {
+    cJSON *tools = cJSON_GetObjectItemCaseSensitive(parsed, "tools");
+    if (!cJSON_IsObject(tools)) {
         cJSON_Delete(parsed);
         return MANIFEST_CORRUPT;
+    }
+    /* A non-string entry would read as "absent" via manifest_get and
+     * refresh over a user edit, so a malformed entry fails closed
+     * like any other corrupt manifest. */
+    cJSON *entry = NULL;
+    cJSON_ArrayForEach(entry, tools) {
+        if (!cJSON_IsString(entry)) {
+            cJSON_Delete(parsed);
+            return MANIFEST_CORRUPT;
+        }
     }
     cJSON_Delete(*out);
     *out = parsed;
