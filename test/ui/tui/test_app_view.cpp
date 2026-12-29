@@ -95,7 +95,10 @@ static void test_idle_prompt_and_footer(void) {
     l = lines(view(s));
     TEST_ASSERT_EQUAL(5, l.size());
     TEST_ASSERT_NOT_NULL(strstr(l[0].c_str(), "└ 5 tokens"));
-    TEST_ASSERT_NOT_NULL(strstr(l[1].c_str(), "1 agent: review (25s)"));
+    /* The blank row sits before the agents line, so the agents line rests
+     * directly on top of the prompt. */
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "1 agent: review (25s)"));
     TEST_ASSERT_EQUAL_STRING(">", l[3].c_str());
 }
 
