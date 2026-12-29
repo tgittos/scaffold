@@ -46,6 +46,21 @@ using namespace tui::app;
 volatile sig_atomic_t g_screen_fd = -1;
 volatile sig_atomic_t g_resumed = 0;
 struct sigaction g_prev_tstp;
+struct sigaction g_prev_term;
+
+/* SIGTERM (herdr, a supervisor, a stuck-tab kill): hand the terminal back
+ * before dying, then die by the signal. Without this the shell inherits
+ * mouse reporting and prints SGR mouse sequences as text. */
+void on_term(int sig) {
+    const int saved_errno = errno;
+    if (g_screen_fd >= 0) {
+        (void)!write(g_screen_fd, tui::kFullscreenOff, sizeof(tui::kFullscreenOff) - 1);
+        (void)!write(g_screen_fd, tui::kInputModesOff, sizeof(tui::kInputModesOff) - 1);
+    }
+    sigaction(SIGTERM, &g_prev_term, nullptr);
+    errno = saved_errno;
+    raise(sig);
+}
 
 void on_tstp(int) {
     const int saved_errno = errno;
@@ -75,9 +90,16 @@ void claim_screen_signals(int fd) {
     sigaction(SIGTSTP, &sa, &g_prev_tstp);
     /* A parent that ignores job control keeps it ignored. */
     if (g_prev_tstp.sa_handler == SIG_IGN) sigaction(SIGTSTP, &g_prev_tstp, nullptr);
+    struct sigaction term = {};
+    term.sa_handler = on_term;
+    sigemptyset(&term.sa_mask);
+    term.sa_flags = SA_RESTART;
+    sigaction(SIGTERM, &term, &g_prev_term);
+    if (g_prev_term.sa_handler == SIG_IGN) sigaction(SIGTERM, &g_prev_term, nullptr);
 }
 
 void release_screen_signals() {
+    sigaction(SIGTERM, &g_prev_term, nullptr);
     sigaction(SIGTSTP, &g_prev_tstp, nullptr);
     tui::app::restore_screen_on_crash(-1);
     g_screen_fd = -1;

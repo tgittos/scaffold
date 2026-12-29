@@ -842,6 +842,32 @@ static void test_hangup_ends_repl(void) {
     t.pid = -1;
 }
 
+/* SIGTERM must hand the terminal back before dying: mouse reporting,
+ * bracketed paste, kitty and modifyOtherKeys off, main screen restored.
+ * Without this the shell inherits the modes and prints SGR mouse
+ * sequences as text. */
+static void test_sigterm_restores_terminal(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1002;1006h") != std::string::npos, "mouse reporting not enabled");
+    kill(t.pid, SIGTERM);
+    int status = -1;
+    pid_t done = 0;
+    /* Drain while waiting: the pty drops unread output when the slave
+     * closes on death, so the off-sequences must be read before then. */
+    for (int i = 0; i < 60 && (done = waitpid(t.pid, &status, WNOHANG)) == 0; i++) {
+        t.pump(50);
+        usleep(10000);
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(t.pid, done, "REPL kept running after SIGTERM");
+    TEST_ASSERT_TRUE_MESSAGE(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM, "REPL did not die by SIGTERM");
+    t.pid = -1;
+    t.pump(100);
+    for (const char* off : {"\x1b[?1002;1006l", "\x1b[?1049l", "\x1b[?2004l", "\x1b[<u", "\x1b[>4;0m"}) {
+        TEST_ASSERT_TRUE_MESSAGE(t.raw.find(off) != std::string::npos, off);
+    }
+}
+
 /* Without bracketed paste mode the terminal sends each pasted line break as
  * Enter, and every line would go out as its own message. */
 static void test_multiline_paste_is_one_message(void) {
@@ -1090,6 +1116,7 @@ int main(void) {
     RUN_TEST(test_one_shot_renders_no_prompt_or_cursor);
     RUN_TEST(test_one_shot_ctrl_c_cancels);
     RUN_TEST(test_hangup_ends_repl);
+    RUN_TEST(test_sigterm_restores_terminal);
     RUN_TEST(test_multiline_paste_is_one_message);
     RUN_TEST(test_shift_enter_inserts_newline);
     RUN_TEST(test_shift_letter_inserts_capital);
