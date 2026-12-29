@@ -1,9 +1,93 @@
-# Bug Report
+# Work
 
-Track of issues observed while running scaffold. One section per bug:
-symptom, where it shows up, and what was expected. Newest entries first;
+Track of work on scaffold: bugs observed while running it, gaps against
+other tools, and planned changes. One section per item: what it is,
+where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
+
+## 9. Model picker slash command
+
+**Priority: medium** — convenience; switching models today means editing
+config or restarting with `--model`.
+
+**Symptom:** There is no interactive way to switch models. The `models`
+config section only maps tier names (`simple`/`standard`/`high`) to model
+IDs, and `--model <name>` is a startup flag.
+
+**Expected:** A slash command that opens the popup (choice) window and
+lets the user pick a model config. The config system is extended to hold
+a named model config carrying at least the model ID, its context window
+size, and the API server URL (base URL) to use for it, so picking one
+applies all three. The picker lists the configured model configs; the
+selection applies immediately and is persisted for future runs.
+
+**Where:** `lib/ui/model_commands.c` (existing model command handling),
+`lib/util/config.c` (config schema), `lib/ui/tui/app/view.cpp`
+(choice/popup rendering).
+
+## 8. Input UX gaps against Claude Code
+
+**Priority: medium** — none blocks day-to-day use; the P1 items below are
+the ones a user feels every day. Each bullet is independently shippable.
+
+**Symptom:** The REPL prompt is missing several input conveniences Claude
+Code has. Audited against Claude Code 2.1.358 (docs + binary) and scaffold's
+`lib/ui/tui`. Scaffold is at parity or ahead on: multiline entry
+(Enter submits; Shift+Enter/Alt+Enter/Ctrl+J newline — Shift+Enter on
+terminals without the Kitty protocol was fixed in #178 via
+modifyOtherKeys), the emacs-style editor (kill/yank/yank-pop, Ctrl+_
+undo, Ctrl+T transpose, Ctrl+R reverse-i-search), persistent history,
+slash-command completion, bracketed text paste, and busy-time input
+(Enter steers into the next round rather than queueing until a tool
+boundary). The gaps:
+
+- **P1 — `@file` autocomplete.** Claude: `@` opens a git-aware,
+  `.gitignore`-respecting file picker. Scaffold: no popup; the only `@`
+  handling is post-submit image attachment for `.png/.jpg/…` paths typed
+  in full (`lib/network/image_attachment.c`).
+- **P1 — Clipboard image paste.** Claude: Ctrl+V/Cmd+V pastes an
+  `[Image #N]` chip at the cursor. Scaffold: Ctrl+V is unbound and
+  `PasteEvent` is text-only (`lib/ui/tui/input/events.hpp`).
+- **P1 — Large-paste handling.** Claude collapses pastes over 800 chars
+  or 3 lines into a `[Pasted text #N]` placeholder (cached, resent on
+  history recall, deleted whole with Ctrl+W/K). Scaffold inserts raw
+  text, flooding the prompt and polluting history.
+- **P1 — Ctrl+L redraw.** Claude redraws in place, keeping input and
+  history. Scaffold has no clear-screen action.
+- **P2 — External editor.** Claude: Ctrl+G / Ctrl+X Ctrl+E opens `$EDITOR`,
+  optionally preloaded with the last reply as `#`-comments. Scaffold: none.
+- **P2 — Ctrl+S stash/restore** of the draft, including pasted content
+  and `!` shell mode. Scaffold: none.
+- **P2 — Ctrl+O transcript viewer** (expanded tool usage, timestamps,
+  model) and Meta+T thinking toggle. Scaffold shows the thinking tail
+  live but has no expand/toggle or transcript view (Ctrl+T is transpose).
+- **P2 — Cleared-draft recall.** Claude keeps the last ~10 drafts
+  cleared with Ctrl+C and brings one back with Up. Scaffold has no
+  draft-clearing key at all (Ctrl+C interrupts/cancels a turn; the draft
+  stays in the editor), so there is no cleared-draft recall either.
+- **P2 — Invisible-Unicode stripping** on submit (tag chars, bidi
+  controls, zero-width) with a notice. Scaffold passes them through.
+- **P2 — Prompt suggestions**: grayed starter examples / post-turn
+  next-prompt hints, accepted with Tab. Scaffold has no ghost text.
+- **P2 — Multi-key chords and a real keybindings file.** Claude's
+  `~/.claude/keybindings.json` supports sequences (`Ctrl+X Ctrl+E`) and
+  live reload. Scaffold's `keybindings` config can only rebind/unbind
+  existing single-chord actions.
+- **P3 — Vim mode** (INSERT/NORMAL/VISUAL). Scaffold is emacs-only.
+- **P3 — Emoji shortcodes** (`:name:`), mid-prompt `/` completion
+  (scaffold only completes a lone `/token`), double-Ctrl+C-to-exit,
+  Ctrl+B to background a task. Shift+Tab permission-mode cycling is not
+  a gap: scaffold deliberately has no approval layer. Voice input is
+  covered by `/listen` instead of Claude's hold-Space voice.
+
+**Where:** `lib/ui/tui/components/{text_input,line_editor,select_list}.cpp`,
+`lib/ui/tui/input/{decoder,keymap}.cpp`, `lib/ui/tui/app/view.cpp`,
+`lib/agent/repl.c`.
+
+**Expected:** Parity on the P1 items first (`@file` completion can reuse
+the existing `SelectList` popup and git-root scoping), then P2/P3 as
+independent changes.
 
 ## 7. Turn ends with "no visible response after 4 attempts" against a local OpenAI-compatible server (splash/omlx)
 
@@ -89,8 +173,8 @@ without touching the context-window figures.
    clear, leaving the flag latched for every later test. Clear it in
    `tearDown()`.
 4. *Slow, collision-prone sentinel tests.* The group-kill tests use fixed
-   `/tmp/sf_cancel` / `/tmp/sf_timeout` paths and two `sleep(6)` waits
-   (~12s of suite time). Use `mkstemp`-style paths and a ~2s fixture sleep.
+    `/tmp/sf_cancel` / `/tmp/sf_timeout` paths and three `sleep(6)` waits
+    (~18s of suite time). Use `mkstemp`-style paths and a ~2s fixture sleep.
 5. *No controlling terminal.* `start_new_session` detaches the command from
    the terminal, so prompts that open `/dev/tty` (ssh, sudo, git credential
    helpers) now fail immediately with `ENXIO` instead of hanging until the
@@ -304,5 +388,6 @@ and fenced code; piped output gets the same layout without escapes.
 
 ---
 
-_Add new bugs above this line. Keep each entry self-contained: a
-**Priority** line, symptom, where it reproduces, what was expected._
+_Add new items above this line. Keep each entry self-contained: a
+**Priority** line, what it is, where it shows up, what is expected or
+wanted._
