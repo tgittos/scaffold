@@ -858,8 +858,12 @@ static void test_shift_enter_inserts_newline(void) {
     Tty& t = open_tty();
     TEST_ASSERT_TRUE(t.wait_for(">"));
     TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>1u") != std::string::npos, "kitty keyboard protocol not requested");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>4;2m") != std::string::npos, "modifyOtherKeys not requested");
     t.type("one\x1b[13;2utwo");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("  two"), t.screen().c_str());
+    /* The modifyOtherKeys form inserts a newline too. */
+    t.type("\x1b[13;2~three");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("  three"), t.screen().c_str());
     TEST_ASSERT_EQUAL(0, g_script->calls.load());
 }
 

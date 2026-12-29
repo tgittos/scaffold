@@ -90,6 +90,11 @@ std::optional<InputEvent> csi_event(std::string_view params, char final, bool& p
         }
         case '~':
             switch (n[0]) {
+                /* xterm modifyOtherKeys level 2: Enter, Tab and Backspace
+                 * arrive in this form, with the modifier in n[1]. */
+                case 13: return key(KeyCode::Enter, mods);
+                case 9: return key(KeyCode::Tab, mods);
+                case 127: return key(KeyCode::Backspace, mods);
                 case 1:
                 case 7: return key(KeyCode::Home, mods);
                 case 2: return key(KeyCode::Insert, mods);
