@@ -867,6 +867,18 @@ static void test_shift_enter_inserts_newline(void) {
     TEST_ASSERT_EQUAL(0, g_script->calls.load());
 }
 
+/* modifyOtherKeys level 2 sends Shift+a as CSI 97;2~ (or CSI 65;2~);
+ * both must insert a capital, not vanish. */
+static void test_shift_letter_inserts_capital(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("\x1b[97;2~");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> A"), t.screen().c_str());
+    t.type("\x1b[65;2~");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> AA"), t.screen().c_str());
+    TEST_ASSERT_EQUAL(0, g_script->calls.load());
+}
+
 /* A terminal speaking the kitty protocol sends Ctrl+C as CSI 99;5u, which
  * the terminal driver does not turn into SIGINT. */
 static void test_csi_u_ctrl_c_clears_input(void) {
@@ -1080,6 +1092,7 @@ int main(void) {
     RUN_TEST(test_hangup_ends_repl);
     RUN_TEST(test_multiline_paste_is_one_message);
     RUN_TEST(test_shift_enter_inserts_newline);
+    RUN_TEST(test_shift_letter_inserts_capital);
     RUN_TEST(test_csi_u_ctrl_c_clears_input);
     RUN_TEST(test_idle_ctrl_c_clears_input);
     RUN_TEST(test_resize_mid_stream);

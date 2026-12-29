@@ -12,8 +12,9 @@ constexpr char kPasteOn[] = "\x1b[?2004h";
 constexpr char kPasteOff[] = "\x1b[?2004l";
 /* Kitty keyboard protocol, flag 1 (disambiguate): modified Enter arrives as
  * CSI 13;<mods>u, so Shift+Enter differs from Enter. Flag 4 is left off:
- * it would make plain letters arrive as CSI u too, and the decoder does not
- * fill their text. Ctrl+letter keys then arrive as CSI u too instead of
+ * shift-only letters are unambiguous as plain bytes, and no other key
+ * needs the text encoding flag 4 would trigger. Ctrl+letter keys then
+ * arrive as CSI u too instead of
  * being turned into signals by the terminal driver; Root raises those
  * signals itself. xterm modifyOtherKeys level 2 does the same job in
  * CSI ... ~ form for terminals that do not implement the Kitty protocol;
