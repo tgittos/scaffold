@@ -6,6 +6,26 @@ where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
+## 9. Model picker slash command
+
+**Priority: medium** — convenience; switching models today means editing
+config or restarting with `--model`.
+
+**Symptom:** There is no interactive way to switch models. The `models`
+config section only maps tier names (`simple`/`standard`/`high`) to model
+IDs, and `--model <name>` is a startup flag.
+
+**Expected:** A slash command that opens the popup (choice) window and
+lets the user pick a model config. The config system is extended to hold
+a named model config carrying at least the model ID, its context window
+size, and the API server URL (base URL) to use for it, so picking one
+applies all three. The picker lists the configured model configs; the
+selection applies immediately and is persisted for future runs.
+
+**Where:** `lib/ui/model_commands.c` (existing model command handling),
+`lib/util/config.c` (config schema), `lib/ui/tui/app/view.cpp`
+(choice/popup rendering).
+
 ## 8. Input UX gaps against Claude Code
 
 **Priority: medium** — none blocks day-to-day use; the P1 items below are
