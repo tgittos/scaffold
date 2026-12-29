@@ -53,6 +53,19 @@ static void test_csi_and_ss3(void) {
     assert_key(KeyCode::Char, U'a', {.ctrl = true}, only_key("\x1b[97;5u"));
 }
 
+/* Modified Enter/Tab/Backspace in the two encodings terminals use when the
+ * app asks for extended keys: Kitty CSI u, and xterm modifyOtherKeys ~. */
+static void test_modified_enter_tab_backspace(void) {
+    assert_key(KeyCode::Enter, 0, {.shift = true}, only_key("\x1b[13;2u"));
+    assert_key(KeyCode::Enter, 0, {.alt = true}, only_key("\x1b[13;3u"));
+    assert_key(KeyCode::Enter, 0, {}, only_key("\x1b[13;1u"));
+    assert_key(KeyCode::Enter, 0, {.shift = true}, only_key("\x1b[13;2~"));
+    assert_key(KeyCode::Enter, 0, {.ctrl = true}, only_key("\x1b[13;5~"));
+    assert_key(KeyCode::Enter, 0, {}, only_key("\x1b[13;1~"));
+    assert_key(KeyCode::Tab, 0, {.shift = true}, only_key("\x1b[9;2~"));
+    assert_key(KeyCode::Backspace, 0, {.alt = true}, only_key("\x1b[127;3~"));
+}
+
 static void test_paste_is_one_event(void) {
     std::vector<InputEvent> ev = decode("\x1b[200~a\nb\x1b[A\x1b[201~");
     TEST_ASSERT_EQUAL_UINT(1, ev.size());
@@ -150,6 +163,7 @@ int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_plain_and_control_keys);
     RUN_TEST(test_csi_and_ss3);
+    RUN_TEST(test_modified_enter_tab_backspace);
     RUN_TEST(test_paste_is_one_event);
     RUN_TEST(test_paste_split_across_feeds);
     RUN_TEST(test_mouse_and_focus);
