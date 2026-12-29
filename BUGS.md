@@ -152,8 +152,8 @@ without touching the context-window figures.
    clear, leaving the flag latched for every later test. Clear it in
    `tearDown()`.
 4. *Slow, collision-prone sentinel tests.* The group-kill tests use fixed
-   `/tmp/sf_cancel` / `/tmp/sf_timeout` paths and two `sleep(6)` waits
-   (~12s of suite time). Use `mkstemp`-style paths and a ~2s fixture sleep.
+    `/tmp/sf_cancel` / `/tmp/sf_timeout` paths and three `sleep(6)` waits
+    (~18s of suite time). Use `mkstemp`-style paths and a ~2s fixture sleep.
 5. *No controlling terminal.* `start_new_session` detaches the command from
    the terminal, so prompts that open `/dev/tty` (ssh, sudo, git credential
    helpers) now fail immediately with `ENXIO` instead of hanging until the
