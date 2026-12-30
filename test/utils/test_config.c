@@ -353,21 +353,16 @@ void test_config_get_bool_nonexistent_key(void) {
     TEST_ASSERT_FALSE(config_get_bool("nonexistent_key", false));
 }
 
-void test_config_model_tier_defaults(void) {
+void test_config_tier_keys_absent(void) {
     TEST_ASSERT_EQUAL(0, config_init());
 
-    agent_config_t *config = config_get();
-    TEST_ASSERT_NOT_NULL(config);
-    TEST_ASSERT_EQUAL_STRING("o4-mini", config->model_simple);
-    TEST_ASSERT_EQUAL_STRING("gpt-5-mini-2025-08-07", config->model_standard);
-    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", config->model_high);
-
-    TEST_ASSERT_EQUAL_STRING("o4-mini", config_get_string("model_simple"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5-mini-2025-08-07", config_get_string("model_standard"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", config_get_string("model_high"));
+    TEST_ASSERT_NULL(config_get_string("model_simple"));
+    TEST_ASSERT_NULL(config_get_string("model_standard"));
+    TEST_ASSERT_NULL(config_get_string("model_high"));
+    TEST_ASSERT_EQUAL(-1, config_set("model_simple", "x"));
 }
 
-void test_config_model_tiers_load_from_file(void) {
+void test_config_models_section_ignored_and_dropped_on_save(void) {
     FILE *test_file = fopen("test_config.json", "w");
     TEST_ASSERT_NOT_NULL(test_file);
 
@@ -387,38 +382,18 @@ void test_config_model_tiers_load_from_file(void) {
     TEST_ASSERT_EQUAL(0, config_init());
     TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
 
-    agent_config_t *config = config_get();
-    TEST_ASSERT_NOT_NULL(config);
-    TEST_ASSERT_EQUAL_STRING("custom-small", config->model_simple);
-    TEST_ASSERT_EQUAL_STRING("custom-medium", config->model_standard);
-    TEST_ASSERT_EQUAL_STRING("custom-large", config->model_high);
-}
-
-void test_config_model_tiers_save_to_file(void) {
-    TEST_ASSERT_EQUAL(0, config_init());
-
-    TEST_ASSERT_EQUAL(0, config_set("model_simple", "my-simple"));
-    TEST_ASSERT_EQUAL(0, config_set("model_standard", "my-standard"));
-    TEST_ASSERT_EQUAL(0, config_set("model_high", "my-high"));
+    TEST_ASSERT_EQUAL_STRING("simple", config_resolve_model("simple"));
+    TEST_ASSERT_EQUAL((size_t)0, config_model_config_count());
 
     TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
 
-    config_cleanup();
-    TEST_ASSERT_EQUAL(0, config_init());
-    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
-
-    agent_config_t *config = config_get();
-    TEST_ASSERT_EQUAL_STRING("my-simple", config->model_simple);
-    TEST_ASSERT_EQUAL_STRING("my-standard", config->model_standard);
-    TEST_ASSERT_EQUAL_STRING("my-high", config->model_high);
-}
-
-void test_config_resolve_model_tier_names(void) {
-    TEST_ASSERT_EQUAL(0, config_init());
-
-    TEST_ASSERT_EQUAL_STRING("o4-mini", config_resolve_model("simple"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5-mini-2025-08-07", config_resolve_model("standard"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", config_resolve_model("high"));
+    FILE *saved = fopen("test_config.json", "r");
+    TEST_ASSERT_NOT_NULL(saved);
+    char text[8192];
+    size_t read = fread(text, 1, sizeof(text) - 1, saved);
+    fclose(saved);
+    text[read] = '\0';
+    TEST_ASSERT_NULL(strstr(text, "\"models\""));
 }
 
 void test_config_resolve_model_raw_id(void) {
@@ -755,10 +730,8 @@ int main(void) {
     RUN_TEST(test_config_enable_streaming_load_from_file);
     RUN_TEST(test_config_enable_streaming_save_to_file);
     RUN_TEST(test_config_get_bool_nonexistent_key);
-    RUN_TEST(test_config_model_tier_defaults);
-    RUN_TEST(test_config_model_tiers_load_from_file);
-    RUN_TEST(test_config_model_tiers_save_to_file);
-    RUN_TEST(test_config_resolve_model_tier_names);
+    RUN_TEST(test_config_tier_keys_absent);
+    RUN_TEST(test_config_models_section_ignored_and_dropped_on_save);
     RUN_TEST(test_config_resolve_model_raw_id);
     RUN_TEST(test_config_resolve_model_null);
     RUN_TEST(test_config_shell_max_timeout);

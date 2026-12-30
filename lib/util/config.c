@@ -62,9 +62,6 @@ static int config_set_defaults(agent_config_t *config)
     config->effort = NULL;
     config->config_file_path = NULL;
     config->config_loaded = false;
-    config->model_simple = NULL;
-    config->model_standard = NULL;
-    config->model_high = NULL;
     config->model_configs = NULL;
     config->model_config_count = 0;
 
@@ -92,15 +89,6 @@ static int config_set_defaults(agent_config_t *config)
     config->enable_streaming = DEFAULT_ENABLE_STREAMING;
     config->json_output_mode = DEFAULT_JSON_OUTPUT_MODE;
     config->check_updates = DEFAULT_CHECK_UPDATES;
-
-    config->model_simple = strdup(DEFAULT_MODEL_SIMPLE);
-    if (!config->model_simple) return -1;
-
-    config->model_standard = strdup(DEFAULT_MODEL_STANDARD);
-    if (!config->model_standard) return -1;
-
-    config->model_high = strdup(DEFAULT_MODEL_HIGH);
-    if (!config->model_high) return -1;
 
     return 0;
 }
@@ -438,26 +426,6 @@ int config_load_from_file(const char *filepath)
         g_config->check_updates = cJSON_IsTrue(item);
     }
 
-    item = cJSON_GetObjectItem(json, "models");
-    if (cJSON_IsObject(item)) {
-        cJSON *child;
-        child = cJSON_GetObjectItem(item, "simple");
-        if (cJSON_IsString(child)) {
-            new_val = strdup(child->valuestring);
-            if (new_val) { free(g_config->model_simple); g_config->model_simple = new_val; }
-        }
-        child = cJSON_GetObjectItem(item, "standard");
-        if (cJSON_IsString(child)) {
-            new_val = strdup(child->valuestring);
-            if (new_val) { free(g_config->model_standard); g_config->model_standard = new_val; }
-        }
-        child = cJSON_GetObjectItem(item, "high");
-        if (cJSON_IsString(child)) {
-            new_val = strdup(child->valuestring);
-            if (new_val) { free(g_config->model_high); g_config->model_high = new_val; }
-        }
-    }
-
     (void)config_update_api_key_selection(g_config);
 
     cJSON_Delete(json);
@@ -526,17 +494,6 @@ int config_save_to_file(const char *filepath)
 
     cJSON_AddBoolToObject(json, "enable_streaming", g_config->enable_streaming);
     cJSON_AddBoolToObject(json, "check_updates", g_config->check_updates);
-
-    cJSON *models = cJSON_CreateObject();
-    if (models) {
-        if (g_config->model_simple)
-            cJSON_AddStringToObject(models, "simple", g_config->model_simple);
-        if (g_config->model_standard)
-            cJSON_AddStringToObject(models, "standard", g_config->model_standard);
-        if (g_config->model_high)
-            cJSON_AddStringToObject(models, "high", g_config->model_high);
-        cJSON_AddItemToObject(json, "models", models);
-    }
 
     if (g_config->model_config_count > 0 && g_config->model_configs) {
         cJSON *model_configs = cJSON_CreateObject();
@@ -652,9 +609,6 @@ void config_cleanup(void)
     free(g_config->system_prompt);
     free(g_config->effort);
     free(g_config->config_file_path);
-    free(g_config->model_simple);
-    free(g_config->model_standard);
-    free(g_config->model_high);
     free(g_config->theme);
     free(g_config->color);
     free(g_config->keybindings_json);
@@ -712,15 +666,6 @@ int config_set(const char *key, const char *value)
                      new_val);
             free(new_val);
         }
-    } else if (strcmp(key, "model_simple") == 0) {
-        free(g_config->model_simple);
-        g_config->model_simple = new_val;
-    } else if (strcmp(key, "model_standard") == 0) {
-        free(g_config->model_standard);
-        g_config->model_standard = new_val;
-    } else if (strcmp(key, "model_high") == 0) {
-        free(g_config->model_high);
-        g_config->model_high = new_val;
     } else if (strcmp(key, "context_window") == 0) {
         free(new_val);
         if (value) {
@@ -787,12 +732,6 @@ const char* config_get_string(const char *key)
         return g_config->system_prompt;
     } else if (strcmp(key, "effort") == 0) {
         return g_config->effort;
-    } else if (strcmp(key, "model_simple") == 0) {
-        return g_config->model_simple;
-    } else if (strcmp(key, "model_standard") == 0) {
-        return g_config->model_standard;
-    } else if (strcmp(key, "model_high") == 0) {
-        return g_config->model_high;
     } else if (strcmp(key, "theme") == 0) {
         return g_config->theme;
     } else if (strcmp(key, "color") == 0) {
@@ -871,13 +810,6 @@ const char* config_resolve_model(const char *name)
 
     const model_config_t *mc = config_find_model_config(name);
     if (mc) return mc->model;
-
-    if (strcmp(name, "simple") == 0 && g_config->model_simple)
-        return g_config->model_simple;
-    if (strcmp(name, "standard") == 0 && g_config->model_standard)
-        return g_config->model_standard;
-    if (strcmp(name, "high") == 0 && g_config->model_high)
-        return g_config->model_high;
 
     return name;
 }

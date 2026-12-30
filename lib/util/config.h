@@ -41,9 +41,6 @@ typedef struct {
     bool json_output_mode;
     bool check_updates;
 
-    char *model_simple;         // "simple" tier model ID
-    char *model_standard;       // "standard" tier model ID
-    char *model_high;           // "high" tier model ID
     char *theme;                // built-in theme name, or themes/<name>.json under the app home
     char *color;                // "auto", "never", "16", "256" or "truecolor"
     char *keybindings_json;     // unformatted JSON of the "keybindings" object
@@ -144,11 +141,9 @@ bool config_get_bool(const char *key, bool default_value);
 
 /**
  * Resolve a model name: if it matches a `model_configs` entry name, return
- * that entry's model ID; else if it matches a tier name ("simple",
- * "standard", "high"), return the mapped model ID; otherwise return the
- * input as-is.
+ * that entry's model ID; otherwise return the input as-is.
  *
- * @param name Model config name, tier name or raw model ID
+ * @param name Model config name or raw model ID
  * @return Model ID string (points to config internals or to name itself — do NOT free)
  */
 const char* config_resolve_model(const char *name);
