@@ -216,10 +216,10 @@ struct Tty {
     }
 
     /* The status row is the last row, directly under the prompt. */
-    void assert_prompt_and_footer_at_bottom() {
+    void assert_prompt_and_footer_at_bottom(const std::string& model = "test-model") {
         const int y = last_row();
         TEST_ASSERT_TRUE_MESSAGE(y >= 1, screen().c_str());
-        TEST_ASSERT_TRUE_MESSAGE(vt.row(y).find("test-model") != std::string::npos, screen().c_str());
+        TEST_ASSERT_TRUE_MESSAGE(vt.row(y).find(model) != std::string::npos, screen().c_str());
         TEST_ASSERT_EQUAL_STRING_MESSAGE(">", vt.row(y - 1).c_str(), screen().c_str());
     }
 
@@ -232,6 +232,16 @@ struct Tty {
         return n;
     }
 };
+
+/* Polls until cond() holds, pumping the terminal meanwhile. */
+template <typename F>
+static bool wait_until(Tty& t, F cond, int timeout_ms = 5000) {
+    for (int waited = 0; waited < timeout_ms; waited += 50) {
+        if (cond()) return true;
+        t.pump(50);
+    }
+    return cond();
+}
 
 /* Unity fails by longjmp, past destructors, so the child, the mock server
  * and the script they share are owned here and torn down in tearDown(). */
@@ -423,6 +433,38 @@ static void test_mode_choice(void) {
     t.assert_prompt_and_footer_at_bottom();
 }
 
+/* Bare /model opens the model_configs picker seeded in the child's config
+ * file; moving to the second entry and confirming switches the session (and
+ * the status line) to its model, so the next request carries it. The child's
+ * mkdtemp home is not visible to this process, so persistence of the pick
+ * to config.json is pinned by Task 2's unit tests, not here. */
+static void test_repl_tty_model_picker(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_MODEL_PICKER");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("/model\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("mock-first"), t.screen().c_str());
+    t.type("\x1b[B\r");
+    /* "picked-model" also appears as a hint in the open picker, so wait for
+     * the post-apply notice first; with the picker closed, the string can
+     * only come from the status line. */
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Switched to mock-second"), t.screen().c_str());
+    t.pump(300);
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("picked-model") != std::string::npos, t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom("picked-model");
+    t.type("Hello there\r");
+    bool sent = false;
+    for (int waited = 0; waited < 5000; waited += 50) {
+        t.pump(50);
+        if (strstr(mock_api_server_last_body(), "\"picked-model\"") != nullptr) {
+            sent = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(sent, mock_api_server_last_body());
+    /* g_last_body is set before respond() increments calls, so poll. */
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return g_script->calls.load() >= 1; }), t.screen().c_str());
+}
+
 /* The list opens on the active mode, and Esc or Ctrl-C closes it and gives
  * the prompt back. */
 static void test_mode_choice_keeps_and_closes(void) {
@@ -542,16 +584,6 @@ static bool process_gone(int pid) {
     std::string stat = read_file(path);
     const size_t paren = stat.rfind(')');
     return stat.empty() || (paren != std::string::npos && paren + 2 < stat.size() && stat[paren + 2] == 'Z');
-}
-
-/* Polls until cond() holds, pumping the terminal meanwhile. */
-template <typename F>
-static bool wait_until(Tty& t, F cond, int timeout_ms = 5000) {
-    for (int waited = 0; waited < timeout_ms; waited += 50) {
-        if (cond()) return true;
-        t.pump(50);
-    }
-    return cond();
 }
 
 /* A 1 s utterance (0x0C0C samples, RMS ~0.09) then silence at the real-time rate until killed. */
@@ -1154,6 +1186,7 @@ int main(void) {
     RUN_TEST(test_slash_command_output_above_prompt);
     RUN_TEST(test_slash_picker_lists_registered_command);
     RUN_TEST(test_mode_choice);
+    RUN_TEST(test_repl_tty_model_picker);
     RUN_TEST(test_mode_choice_keeps_and_closes);
     RUN_TEST(test_cancel_recap);
     RUN_TEST(test_recap_queued_during_turn);
