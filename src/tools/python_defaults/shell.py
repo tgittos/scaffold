@@ -131,7 +131,7 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             for line in iter(stream.readline, ''):
                 chunks.append(line)
                 if _progress is not None:
-                    _progress(line.rstrip('\n'))
+                    _progress(line.rstrip('\n').replace('\0', ''))
         finally:
             stream.close()
 
