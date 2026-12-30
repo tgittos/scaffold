@@ -6,6 +6,94 @@ where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
+## 11. Ctrl-C cancellation is inconsistent across turns, subagents and background tasks
+
+**Priority: high** — pressing Ctrl-C does something different depending on
+what is running, which terminal protocol is in use, and whether text was
+typed.
+
+**Symptom:**
+
+- **Queued text disables turn cancellation.** With a steering or follow-up
+  line queued, Ctrl-C only moves it back into the prompt and the turn keeps
+  running; a second press is needed to cancel (`cb76510`). With nothing
+  queued, Ctrl-C cancels the turn.
+- **Subagent cancellation depends on the terminal.** Subagents are forked
+  into the same process group, so in a legacy terminal (ISIG) Ctrl-C's
+  SIGINT reaches every subagent directly and kills it; in kitty /
+  modifyOtherKeys terminals `Root` raises SIGINT only in the parent, so
+  subagents keep running. The only explicit cancel is when a turn is blocked
+  in `subagent_status(wait=true)` (`lib/tools/subagent_tool.c`), which kills
+  that one subagent.
+- **Background tasks cannot be cancelled from the keyboard.** They run in
+  their own session (`process_spawn_logged`) and are only stopped by the
+  `task_stop` tool or on REPL exit (`background_tasks_cleanup`).
+- **Idle Ctrl-C only clears the input line**, even when the activity row
+  shows running subagents or tasks.
+- **The agent continues on its own after a cancel.** Background task and
+  subagent completions that arrive after a cancelled turn go through
+  `process_pending_notifications()` and start a continue turn without the
+  user asking.
+
+**Expected:** One rule: Ctrl-C is a hard stop of foreground work, and after
+any cancel the agent waits for the user.
+
+- **Turn running:** Ctrl-C always cancels the turn, queued lines included
+  (they go back into the prompt; the turn does not keep running).
+- **Subagents:** spawned in their own process group so a terminal SIGINT
+  never reaches them directly; scaffold cancels them explicitly, the same
+  way in every terminal mode. Cancelling a turn leaves background subagents
+  and tasks running.
+- **Idle prompt:** Ctrl-C clears the input line if there is one; with an
+  empty line and background work running it cancels all running subagents
+  and background tasks and says what it cancelled.
+- **Any cancel is a hard stop:** all foreground processing stops and the
+  agent waits for the user. Background tasks may finish and deliver their
+  messages, but no continue turn starts and nothing is acted on until the
+  user submits input. Cancelled subagents/tasks do not trigger a continue
+  turn either.
+- One press does one action; multiple presses are handled in order.
+
+**Where:** `lib/agent/repl.c` (`repl_on_ctrl_c`, `repl_run_session`,
+`process_pending_notifications`, `repl_handle_executor_event`),
+`lib/tools/subagent_tool.c` / `subagent_process.c`,
+`lib/tools/background_task.c`, `lib/ui/tui/core/root.cpp`,
+`lib/agent/async_executor.c`.
+
+## 10. AGENTS.md discovery: walk up parent directories and check default locations
+
+**Priority: medium** — instructions only apply from the exact directory
+scaffold was started in, and there is no way to give it a user-level
+`AGENTS.md` at all.
+
+**Symptom:** `load_system_prompt()` opens `"AGENTS.md"` relative to the
+current working directory and nothing else (`lib/util/prompt_loader.c:321`).
+Running scaffold from a subdirectory of a repo misses the repo-root file, and
+there is no global/user-level location, so a shared instructions file (e.g.
+the dotfiles repo's `AGENTS.md`) has to be copied into every project.
+
+**Expected:** Discovery mirrors the other harnesses:
+
+- Walk up from the current directory reading `AGENTS.md` wherever one exists
+  (at least to the git root; decide whether to continue to the filesystem
+  root as pi does). Combine parent files broadest-first so the nearest file is
+  most specific.
+- Read user-level instruction files from the default locations the other
+  harnesses use: `~/.local/scaffold/AGENTS.md` (scaffold's own),
+  `~/.agents/AGENTS.md`, `~/.claude/CLAUDE.md` (Claude Code),
+  `~/.codex/AGENTS.md` (Codex) and `~/.pi/agent/AGENTS.md` (pi), in that
+  order (precedence like `skills_default_roots`). A file at a default
+  location is the broadest layer, applied before any directory's
+  `AGENTS.md`; missing files are skipped silently. Skip a location whose
+  resolved path was already read: in the dotfiles setup several of them are
+  symlinks to one `~/src/dotfiles/AGENTS.md`.
+- `@file` references keep expanding per file, `-p`/`--prompt` still drops all
+  of it, and the prompt section stays `# User Instructions (from AGENTS.md)`.
+
+**Where:** `lib/util/prompt_loader.c` (`load_system_prompt`;
+`expand_file_references`), `lib/util/skills.c` (`skills_default_roots`, the
+existing pattern for project + user default lookup paths).
+
 ## 9. Model picker slash command
 
 **Priority: medium** — convenience; switching models today means editing
@@ -57,15 +145,23 @@ boundary). The gaps:
   history. Scaffold has no clear-screen action.
 - **P2 — External editor.** Claude: Ctrl+G / Ctrl+X Ctrl+E opens `$EDITOR`,
   optionally preloaded with the last reply as `#`-comments. Scaffold: none.
+- **P2 — Ctrl+E alias for the scroll-to-latest marker.** The
+  `↓ Jump to latest message · Ctrl+End` pill is reachable only through
+  `ctrl+end` bound to `scroll.bottom` (`lib/ui/tui/app/view.cpp:396`), and
+  many laptop keyboards have no End key. Accept Ctrl+E as an alias for the
+  same action (and show it in the pill). Check it does not clash with the
+  editor's end-of-line binding.
 - **P2 — Ctrl+S stash/restore** of the draft, including pasted content
   and `!` shell mode. Scaffold: none.
-- **P2 — Ctrl+O transcript viewer** (expanded tool usage, timestamps,
-  model) and Meta+T thinking toggle. Scaffold shows the thinking tail
-  live but has no expand/toggle or transcript view (Ctrl+T is transpose).
+- **P2 — Ctrl+O transcript view** (Claude Code's Ctrl+O): a scrollable view
+  of the full transcript with expanded tool calls/results, timestamps and
+  model. Scaffold shows the thinking tail live but has no expandable
+  transcript view or Meta+T thinking toggle (Ctrl+T is transpose).
 - **P2 — Cleared-draft recall.** Claude keeps the last ~10 drafts
-  cleared with Ctrl+C and brings one back with Up. Scaffold has no
-  draft-clearing key at all (Ctrl+C interrupts/cancels a turn; the draft
-  stays in the editor), so there is no cleared-draft recall either.
+  cleared with Ctrl+C and brings one back with Up. Scaffold keeps no
+  history of cleared drafts: Ctrl+C clears the draft at an idle prompt
+  (and cancels a turn while one is running), but a cleared draft cannot
+  be recalled.
 - **P2 — Invisible-Unicode stripping** on submit (tag chars, bidi
   controls, zero-width) with a notice. Scaffold passes them through.
 - **P2 — Prompt suggestions**: grayed starter examples / post-turn
@@ -88,69 +184,6 @@ boundary). The gaps:
 **Expected:** Parity on the P1 items first (`@file` completion can reuse
 the existing `SelectList` popup and git-root scoping), then P2/P3 as
 independent changes.
-
-## 7. Turn ends with "no visible response after 4 attempts" against a local OpenAI-compatible server (splash/omlx)
-
-**Priority: high** — the turn dies with no usable error; the user sees only
-"model returned an empty response" retries.
-
-**Symptom:** `Warning: model returned an empty response; retrying (1/3)` three
-times, then `Warning: the model returned no visible response after 4
-attempts; ending the turn.` No model output, no real error. On a
-splash/omlx server the rejected request actually returns HTTP 200 with an SSE
-stream containing `data: {"error": {"message": "...messages must include a
-user message..."}}` — the in-band error event was dropped by the
-openai/local-ai stream parsers (no `choices` field, so ignored), so the loop
-reported a phantom empty model response and retried the same invalid payload
-three times.
-
-**Where:** Any round whose request the local model runner rejects —
-deterministically after `execute_plan`'s `clear_history` (the re-seeded
-conversation was `assistant(tool_calls)` + `tool` with no user message);
-also observed intermittently on large loaded-history prompts with
-Qwen3-27B via splash + draft model (genuinely empty streams; the
-`clear_history` and parser gaps above amplified it into silent turn deaths).
-
-**Expected:** The server's error message is displayed and the round goes
-through the request-failure path, not the empty-response path.
-
-**Fixed in `silent-empty-turns`:** openai/local-ai stream parsers flag
-in-band `error` events as `STREAM_STATE_ERROR` (a later `[DONE]` no longer
-demotes it to COMPLETE); the `clear_history` seed preserves the most recent
-user message; `streaming_process_message` no longer commits a blank assistant
-for an errored first round. (`execute_plan` and the `clear_history` mechanism
-were removed in a later change; the stream-parser fix above is unaffected.)
-
-## 6. Ctrl-C prints "Request cancelled" three times
-
-**Priority: low** — cosmetic; the turn still cancels.
-
-**Symptom:** A mid-turn Ctrl-C adds three "Request cancelled" messages to
-the chat history output instead of one. Possibly one per retry attempt.
-
-**Where:** Interactive mode, Ctrl-C while a request is in flight.
-
-**Expected:** One cancellation notice per cancelled turn.
-
-**Fixed in `cancel-no-retry`:** `iterative_loop_run()` returned a cancelled
-follow-up round's failure as transient and retried it `STREAM_RETRY_MAX`
-times; each retry aborted at once and printed the notice again. A round that
-fails with an interrupt pending now returns `-2` without retry.
-
-## 5. `/recap` output has no footer
-
-**Priority: low** — cosmetic.
-
-**Symptom:** When `/recap` finishes, the footer that follows a regular
-response is not rendered.
-
-**Where:** Interactive mode, `/recap`.
-
-**Expected:** `/recap` ends with the same footer as a regular message.
-
-**Fixed in `tui-interactive-shell`:** the footer is always mounted in the
-terminal UI, and `/recap` runs as an unsaved turn that ends like any other
-without touching the context-window figures.
 
 ## 4. Shell-tool cancellation edge cases
 
@@ -179,212 +212,6 @@ without touching the context-window figures.
    the terminal, so prompts that open `/dev/tty` (ssh, sudo, git credential
    helpers) now fail immediately with `ENXIO` instead of hanging until the
    timeout. Intended, but undocumented in the `shell` tool description.
-
-## 3. Input handling is weak: no graceful interrupt, no input queue, no usable history
-
-**Priority: high** — the only entry that blocks day-to-day interactive use.
-The four gaps below are four separate bugs; the **Fix plan** section
-decomposes it into five independently shippable steps.
-
-**Symptom:** In interactive mode the line editor is a fire-and-forget slot.
-Once you submit a message the process owns the terminal, and the usual
-readline conveniences are missing or broken. Four concrete gaps:
-
-- **No graceful interrupt.** Ctrl-C while a turn is running does not cleanly
-  stop it.
-  - *During the HTTP stream* a Ctrl-C does abort the request: the
-    `XFERINFOFUNCTION` in `lib/network/http_client.c` returns 1, and the SSE
-    callback in `lib/agent/streaming_handler.c` drops data. History stays
-    clean (the user message is only appended *after* the stream completes, so
-    an aborted request commits nothing). But the abort is barely visible:
-    `streaming_process_message()` just prints "Request cancelled." and
-    returns — indistinguishable in spirit from an error, and the turn simply
-    ends.
-  - *During tool execution* the interrupt is only checked between phases
-    (`tool_batch_execute` phases 1 and 3 in `lib/agent/tool_batch_executor.c`),
-    never inside a tool call. The Python-backed tools (`shell`, `python` from
-    `~/.local/scaffold/tools/`) run in the embedded interpreter: `shell`
-    blocks in `subprocess.run(..., capture_output=True)`, and the C-side
-    interrupt flag is not visible to Python, so a long-running command
-    ignores Ctrl-C — the only escape is the tool's own `timeout` (default
-    30s, capped at 300s).
-  - The interrupt is a single latched flag (`lib/util/interrupt.c`), and the
-    REPL clears it unconditionally at the top of each loop iteration
-    (`repl_run_session`, `lib/agent/repl.c`). There is no "first press aborts,
-    second press does X" distinction, and no "stop the whole turn" path.
-
-- **Ctrl-C to clear the buffer doesn't work.** `rl_initialize()` is *never
-  called* anywhere in the codebase (verified: zero call sites), so readline
-  never installs its own SIGINT handling — the app's bare flag-setting
-  handler (`lib/util/interrupt.c`, installed in `repl_run_session`) is always
-  the live disposition. Ctrl-C therefore never kills the in-progress input
-  line the way it does in a shell.
-
-- **No message queue.** `repl_line_callback` calls `session_process_message()`
-  synchronously (`lib/agent/repl.c`), which blocks the `select()` loop for
-  the entire turn (LLM round-trip + every tool call). While a turn runs there
-  is no prompt to type into and no queue to stage the next message for
-  afterwards. (`lib/agent/async_executor.c` exists with exactly this shape —
-  worker thread plus a pipe notifier the `select()` loop would add — but is
-  never referenced from the interactive path; it is dead code.)
-
-- **Readline history not usable.** `using_history()` / `add_history()` are
-  called in `lib/agent/agent.c`, so history exists in-session, but:
-  - `write_history()` / `read_history()` are *never* called (verified), so
-    history does not survive a restart.
-  - The line editor is torn down and re-installed (`rl_callback_handler_remove`
-    + `rl_callback_handler_install`) after every turn and every notification,
-    and the spinner runs on a dedicated thread that `fputs` frames straight to
-    stdout while a tool is executing (`lib/ui/spinner.c`) — all while the
-    readline handler is installed. (Inference from the code: this teardown/
-    contention is the likely reason up-arrow recall misbehaves; the exact
-    mechanism is not yet confirmed at runtime.)
-  - The custom SIGINT handler (above) also suppresses readline's line-kill,
-    so the buffer half of the interrupt contract is doubly broken.
-
-**Where:** `lib/agent/repl.c` (`repl_run_session`, `repl_line_callback`,
-`repl_install_prompt`), `lib/agent/agent.c` (interactive path:
-`using_history()` → `repl_run_session`), `lib/util/interrupt.c`,
-`lib/agent/streaming_handler.c`, `lib/agent/tool_batch_executor.c`,
-`lib/agent/iterative_loop.c`, `lib/network/http_client.c`,
-`lib/agent/async_executor.c`, `lib/ui/spinner.c`,
-`~/.local/scaffold/tools/shell.py` (embedded Python tool).
-
-**Expected:** Standard editor behaviour:
-1. Ctrl-C while a turn is running = graceful abort of the *entire* turn —
-   stop the stream, cancel pending/running tools (including killing the
-   child process a `shell`/`python` tool is waiting on), do not commit a
-   partial response to history — returning to a clean prompt.
-2. Ctrl-C on an idle/empty prompt = clear the current input buffer (restore
-   readline's line-kill on Ctrl-C).
-3. Messages typed while a turn is running are queued and processed in order
-   once the current turn finishes (or explicitly rejected with feedback).
-4. Up/down arrow navigate prior submissions reliably, and history persists
-   across restarts (`write_history`/`read_history` at exit/start).
-
-**Notes:** Root causes, three in one:
-1. *Synchronous submission inside the callback.* The `select()` loop cannot
-   service the editor while a turn is in flight, so queueing and editor
-   behaviour both degrade. `async_executor` was built to fix exactly this
-   and is unused — wiring it in is the smallest structural fix.
-2. *Readline signal handling never initialised.* `rl_initialize()` is never
-   called. The fix is: set `rl_catch_signals = 0` *before* `rl_initialize()`,
-   then keep the app's handler (`lib/util/interrupt.c`) as the single
-   press-sensitive brain — turn running → abort turn; idle prompt →
-   `rl_kill_line()` + `rl_redraw()`. The `rl_catch_signals = 0` is the
-   load-bearing detail: with the default (`1`), `rl_initialize()` installs
-   readline's *own* SIGINT disposition and the two handlers fight —
-   readline line-kills unconditionally, even mid-turn, which breaks the
-   expected behaviour (mid-turn Ctrl-C must abort the turn, not just clear
-   the line).
-3. *No tool-level interrupt.* The embedded Python tools can't see the C
-   interrupt flag at all — `shell` needs a cancellation channel (an fd or
-   file the Python side polls while waiting, or the C side raising
-   `KeyboardInterrupt` in the interpreter thread), and `subprocess.run`
-   replaced with `Popen` + poll-and-kill. One trap applies to the *existing*
-   `timeout` path too: `shell.py` runs `subprocess.run(command, shell=True,
-   ...)`, and on timeout CPython kills only the direct child (`sh`) — so
-   `grep foo | less` already leaks its grandchild processes today. The
-   cancellation (and timeout) path needs `start_new_session=True` +
-   `os.killpg()` on the process group, or both paths silently fail on any
-   piped command. Until this lands, "graceful abort" stops at the tool
-   boundary rather than inside the tool.
-
-**Fix plan.** Five steps, in order. Each is independently shippable and
-verifiable — land them as separate commits, not one big change:
-
-1. Wire `async_executor` into the interactive path (replaces the
-   synchronous `session_process_message()` in `repl_line_callback`; the
-   `select()` loop adds the notify fd, and `repl_line_callback` pushes onto
-   a queue instead of blocking).
-   *Done when:* a message typed while a turn is running is queued, the
-   prompt stays live to accept it, and it is processed in order after the
-   turn finishes.
-2. `rl_catch_signals = 0` + `rl_initialize()` + press-sensitive app handler
-   (per Notes item 2 above).
-   *Done when:* Ctrl-C on a half-typed line clears the buffer and drops a
-   fresh prompt; mid-turn Ctrl-C aborts the turn without clearing the line.
-3. `read_history()` at start / `write_history()` at exit, with a stable
-   history file (e.g. `~/.local/share/scaffold/history`).
-   *Done when:* up-arrow recalls a message from the previous run.
-4. Cancellation channel in `shell`/`python` + `Popen` + process-group kill
-   (per Notes item 3 above).
-   *Done when:* Ctrl-C while a 60-second `shell` command is running returns
-   to a clean prompt within ~1 second, with the child *process tree* dead
-   (verify with a piped command like `sleep 60 | cat`).
-   *Landed 2026-11-20:* `_scaffold_sys.cancelled()` + `start_new_session`/`killpg`
-   in `shell` (the `python` tool stays timeout-only). All five steps of this
-   entry are complete.
-5. Distinct, visible "cancelled" status for the stream-abort path (replace
-   the bare "Request cancelled." that currently reads like an error).
-   *Done when:* an aborted turn prints a cancellation notice, commits
-   nothing to history, and returns to the prompt.
-
-## 2. Inconsistent vertical spacing in output
-
-**Priority: cosmetic** — fix as part of bug #1's renderer, not before it.
-
-**Symptom:** Blank-line spacing between parts of the rendered output is
-irregular — some gaps show one blank line, others two (or more), with no
-consistent rule. It is most visible between the reasoning/thinking block and
-the answer, around tool executions, and between paragraphs of a streamed
-response.
-
-**Where:** Interactive mode. `display_streaming_text()` in
-`lib/ui/output_formatter.c` writes chunks verbatim (`fwrite`), so the exact
-whitespace the model emits is what appears. On top of that, several paths
-each add their own newlines: the thinking→answer boundary has a special-cased
-blank-line top-up, `display_streaming_complete()` appends a leading newline,
-and tool-result logging / message notifications add their own blank lines.
-There is no normalisation step, so the combined effect is that spacing
-depends on which sequence of events happened.
-
-**Expected:** Consistent spacing: normalise whitespace in the display layer,
- e.g. collapse 3+ newlines to exactly two (one blank line), exactly one blank
- line between logical blocks (thinking / answer / tool output), and no stray
- double newlines mid-paragraph. That gives uniform output regardless of what
- the model emitted or which UI events interleaved.
-
-**Fixed in `tui-transcript`:** no call site writes spacing newlines; the
-transcript decides the gap between items (`gap()`) and between markdown
-blocks (`markdown_gap()`), one blank line at each boundary.
-
-**Notes:** Implement the normalisation *inside* the markdown renderer (bug
-#1), not as a separate post-processing layer. A line-buffered renderer is
-already a state machine that decides what each emitted line looks like, so it
-can canonicalise paragraph and list spacing as a side effect — and this is
-the only safe place to do it: a standalone normaliser cannot wait for a
-"third newline" without holding back every paragraph boundary, and once
-newlines are flushed to a live streaming terminal they cannot be taken back.
-One component, one rule: exactly one blank line between logical blocks
-(thinking / answer / tool output), never 3+ raw newlines mid-paragraph.
-
-## 1. Markdown not rendered in the terminal
-
-**Priority: cosmetic** — land as the same renderer component as #2.
-
-**Symptom:** Assistant output is printed verbatim. Markdown syntax (headings,
-bold, tables, lists, code fences) appears in the terminal as raw text —
-`**bold**`, `| col |` pipes, `###` hashes — rather than being rendered.
-
-**Where:** Interactive mode, streaming text output. The output formatter
-(`lib/ui/output_formatter.c`) only applies terminal color/escape sequences;
-there is no markdown parsing or rendering stage.
-
-**Expected:** Assistant responses that use markdown should be rendered in the
-terminal — e.g. bold for emphasis, tables drawn with box-drawing characters,
-code blocks indented or fenced, headings formatted as stand-out lines.
-
-**Notes:** Cosmetic, but it degrades long responses (status summaries,
-tables) significantly. A minimal `stilo`/`glow`-style renderer would cover
-the common constructs; at minimum, strip or transform the `**`, `##`, and
-table pipe characters so output reads cleanly. This is also the
-implementation home for bug #2's spacing normalisation — one renderer,
-both bugs.
-
-**Fixed in `tui-transcript`:** streamed and buffered responses go through
-the streaming markdown parser and render as styled text, box-drawn tables
-and fenced code; piped output gets the same layout without escapes.
 
 ---
 
