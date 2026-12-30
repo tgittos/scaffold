@@ -7,9 +7,12 @@ typedef struct AgentSession AgentSession;
  * Process a /model command.
  *
  * Handles:
- *   /model           -- show current model
- *   /model list      -- show all tiers
- *   /model <name>    -- switch model (tier name or raw model ID)
+ *   /model           -- pick from the model_configs list, or show the
+ *                       current model and the list when there is no
+ *                       terminal sink
+ *   /model list      -- list model_configs, marking the active entry
+ *   /model <name>    -- apply a model_configs entry by name, or a raw
+ *                       model ID keeping the current API URL
  *
  * @param args  Everything after "/model " (may be empty string)
  * @param session  The current agent session
