@@ -208,15 +208,17 @@ Branch all work from `develop`, never `master`, and target PRs at `develop`. `ma
 
 **Single source of truth**: Git tags (`v*`). The build generates `build/version.h` from `git describe --tags`, providing version string, git hash, and dirty flag. No version numbers in config files.
 
-**Branches**: `develop` is the integration branch; `master` holds released code. Both are protected by rulesets: no deletion, no force-push, changes only through PRs that pass `CI / Build and Test`. CI runs on pushes to `master`, `develop` and `hotfix/**`, and on PRs into `develop`; a PR into `master` gets its check from the push run on its head commit.
+**Branches**: `develop` is the integration branch; `master` holds released code. Both are protected by rulesets: no deletion, no force-push, changes only through PRs that pass `CI / Build and Test`. CI (`.github/workflows/ci.yml` → `build.yml`) runs on pushes to `develop` and `hotfix/**` and on PRs into `develop`, not on `master`: a PR into `master` gets its check from the push run on its head commit.
 
 - Feature work: branch from `develop`, PR into `develop` (rebase or merge commit).
-- Release: PR `develop` into `master` (merge commit only, which keeps `develop`'s commits intact), then run the Release workflow.
-- Hotfix: branch `hotfix/<name>` from `master`, PR into `master` (merge commit), then release.
-- Back-merge: every push to `master` triggers `back-merge.yml`, which opens an auto-merging `master` → `develop` merge-commit PR, so release tags stay reachable from `develop` and `git describe` reports the correct version there. Resolve conflicts on that PR by hand.
+- Release: label the release PR `release:patch`, `release:minor` or `release:major`, then merge `develop` into `master` (merge commit only, which keeps `develop`'s commits intact). The merge triggers `release.yml`: it calculates the next version from the latest tag, tags the develop commit that was merged (the merge's second parent, so the tag is reachable from `develop` without a back-merge), builds once with the tag in place, and publishes the release. The test suite runs there only for a hotfix merge; a release PR's head already passed CI on `develop`.
+- Hotfix: branch `hotfix/<name>` from `master`, PR into `master` (merge commit) and label it `release:<bump>`; its release run tests the tree.
+- Back-merge: a hotfix merge into `master` triggers `back-merge.yml`, which opens an auto-merging `master` → `develop` merge-commit PR. A release merge is skipped: its tree is the develop commit it merged and the tag is on that commit. Resolve conflicts on the back-merge PR by hand.
 - Never rebase or cherry-pick commits between `master` and `develop`; copied commits leave tags unreachable from `develop`.
 
-**Release**: Trigger the Release workflow from the GitHub Actions UI on `master`. Pick a bump type (major/minor/patch) and optionally provide release notes. The workflow calculates the next version from the latest tag, builds, tests, creates the tag, and publishes to GitHub Releases.
+**Release**: Label the release PR (or dispatch the Release workflow on `master` from the GitHub Actions UI, picking a bump type, an optional version override and optional release notes). The workflow calculates the next version from the latest tag, creates the tag, builds, tests when the merge was a hotfix or `run_tests` is set (on by default for manual dispatch, skipped for a `develop` release PR whose head passed CI), and publishes to GitHub Releases. A merge without a `release:*` label does not release.
+
+**CI containers**: `.devcontainer/Dockerfile` has a `ci` stage (the build/test toolchain) and a `dev` stage adding the interactive tools (`scaffold-dev` builds the default final stage). `scripts/devcontainer-image.sh ensure ci` prints the image for the current Dockerfile, pulling `ghcr.io/tgittos/scaffold-dev:<hash>-ci` or building and pushing it on a miss, so CI does not rebuild the image each run. CI caches `deps/` keyed by `scripts/deps-hash.sh` (not `build/`). The release workflow's one job does the only build, and its artifacts come from it.
 
 **Dev builds**: On non-tagged commits, `git describe` produces versions like `0.1.0-14-gabcdef`, giving a natural dev version with distance from the last release.
 

@@ -1,18 +1,26 @@
 # Release workflow for scaffold
-# Manually triggered from the GitHub Actions UI.
-# Runs CI first via the reusable build workflow, then calculates the next
-# version from the latest tag, builds release artifacts, creates a git tag,
-# and publishes a GitHub Release.
+#
+# A merge into master cuts a release when its PR carries the release:patch,
+# release:minor or release:major label; a merge without one (a docs or hotfix
+# merge) does not. workflow_dispatch cuts one by hand from master, with an
+# optional version override and release notes.
+#
+# One job: the tag is created before the build so the binary embeds the
+# release version, the test suite runs only when asked (a release PR's head
+# already passed CI), and the release assets come from that single build.
 
 name: Release
 
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
     inputs:
       bump:
         description: 'Version bump type'
-        required: true
+        required: false
         type: choice
+        default: patch
         options:
           - patch
           - minor
@@ -25,23 +33,28 @@ on:
         description: 'Release notes (leave empty for auto-generated)'
         required: false
         type: string
+      run_tests:
+        description: 'Run the test suite before releasing'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+  packages: write
 
 env:
   UV_VERSION: "0.5.14"
 
-jobs:
-  ci:
-    name: CI
-    uses: ./.github/workflows/build.yml
-    with:
-      build_command: 'make -j$(nproc) && make plugins && ./scripts/run_tests.sh'
+# One release at a time on master; a second merge waits rather than racing on
+# the version calculation and tag creation.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
+jobs:
   release:
     name: Release
-    needs: ci
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/master'
 
@@ -52,18 +65,68 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Decide release
+        id: intent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version_override }}
+          INPUT_RUN_TESTS: ${{ inputs.run_tests }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            {
+              echo "skip=false"
+              echo "bump=${INPUT_BUMP:-patch}"
+              echo "version_override=${INPUT_VERSION}"
+              echo "run_tests=${INPUT_RUN_TESTS}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A push to master releases only when the merged PR carries a
+          # release:<patch|minor|major> label.
+          labels=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
+            --jq '.[0].labels[]?.name' 2>/dev/null || true)
+          head=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
+            --jq '.[0].head.ref' 2>/dev/null || true)
+          bump=""
+          for candidate in patch minor major; do
+            if printf '%s\n' "$labels" | grep -qx "release:$candidate"; then
+              bump="$candidate"
+            fi
+          done
+          if [ -z "$bump" ]; then
+            echo "No release:<patch|minor|major> label on the merged PR; not releasing."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The release PR from develop was tested by CI on develop; a hotfix
+          # merged straight to master is tested here.
+          tests=false
+          if [ "$head" != "develop" ]; then tests=true; fi
+          {
+            echo "skip=false"
+            echo "bump=$bump"
+            echo "version_override="
+            echo "run_tests=$tests"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Calculate version
         id: version
+        if: steps.intent.outputs.skip != 'true'
+        env:
+          BUMP: ${{ steps.intent.outputs.bump }}
+          VERSION_OVERRIDE: ${{ steps.intent.outputs.version_override }}
         run: |
-          if [ -n "${{ inputs.version_override }}" ]; then
-            NEW="${{ inputs.version_override }}"
+          if [ -n "$VERSION_OVERRIDE" ]; then
+            NEW="$VERSION_OVERRIDE"
           else
             LATEST=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo "v0.0.0")
             MAJOR=$(echo "$LATEST" | sed 's/^v//' | cut -d. -f1)
             MINOR=$(echo "$LATEST" | sed 's/^v//' | cut -d. -f2)
             PATCH=$(echo "$LATEST" | sed 's/^v//' | cut -d. -f3)
 
-            case "${{ inputs.bump }}" in
+            case "$BUMP" in
               major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
               minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
               patch) PATCH=$((PATCH + 1)) ;;
@@ -75,68 +138,89 @@ jobs:
           echo "tag=v${NEW}" >> "$GITHUB_OUTPUT"
           echo "Releasing: v${NEW}"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Create tag
+        if: steps.intent.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Tag the develop commit of a release merge (its second parent), not
+          # master's merge commit, so the tag is reachable from develop without
+          # a back-merge. A hotfix merge's second parent is not on develop, so
+          # it stays tagged at HEAD.
+          target=HEAD
+          if git rev-parse --verify -q HEAD^2 >/dev/null &&
+             git merge-base --is-ancestor HEAD^2 refs/remotes/origin/develop 2>/dev/null; then
+            target=$(git rev-parse HEAD^2)
+          fi
+          git tag -a "$TAG" -m "Release $TAG" "$target"
+          echo "Tagged $(git rev-parse --short "$target") as $TAG"
 
-      - name: Build devcontainer image
-        uses: docker/build-push-action@v5
-        with:
-          context: .devcontainer
-          load: true
-          tags: scaffold-dev:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Ensure devcontainer image
+        id: image
+        if: steps.intent.outputs.skip != 'true'
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null 2>&1 || true
+          image=$(SCAFFOLD_IMAGE_PUSH=1 scripts/devcontainer-image.sh ensure ci)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
       - name: Compute dependency hash
         id: deps-hash
+        if: steps.intent.outputs.skip != 'true'
         run: echo "hash=$(scripts/deps-hash.sh)" >> "$GITHUB_OUTPUT"
 
       - name: Cache dependencies
+        if: steps.intent.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
-          path: |
-            deps/
-            build/
+          path: deps/
           key: deps-${{ steps.deps-hash.outputs.hash }}
           restore-keys: |
             deps-
 
       - name: Cache uv
+        if: steps.intent.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.local/bin/uv
           key: uv-${{ env.UV_VERSION }}-linux
 
       - name: Install uv
+        if: steps.intent.outputs.skip != 'true'
         run: |
           if [ ! -f "$HOME/.local/bin/uv" ]; then
             curl -LsSf https://astral.sh/uv/${{ env.UV_VERSION }}/install.sh | sh
           fi
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
-      - name: Create tag
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "${{ steps.version.outputs.tag }}" -m "Release ${{ steps.version.outputs.tag }}"
-
       - name: Build release artifacts
+        if: steps.intent.outputs.skip != 'true'
+        env:
+          RUN_TESTS: ${{ steps.intent.outputs.run_tests }}
         run: |
+          command="./scripts/build.sh"
+          if [ "$RUN_TESTS" = "true" ]; then
+            command="$command && ./scripts/run_tests.sh -q"
+          fi
           docker run --rm --privileged \
             -v ${{ github.workspace }}:/workspaces/scaffold \
             -v $HOME/.local/bin:/uv-bin:ro \
             -w /workspaces/scaffold \
             -e PATH="/uv-bin:/opt/cosmos/bin:$PATH" \
-            scaffold-dev:latest \
-            bash -c "make -j$(nproc)"
+            ${{ steps.image.outputs.image }} \
+            bash -c "$command"
 
       - name: Fix permissions
-        if: always()
+        if: always() && steps.intent.outputs.skip != 'true'
         run: sudo chown -R $(id -u):$(id -g) deps/ build/ out/ 2>/dev/null || true
 
       - name: Prepare release artifacts
+        if: steps.intent.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          PREFIX="libagent-${{ steps.version.outputs.tag }}"
+          PREFIX="libagent-${TAG}"
           mkdir -p "${PREFIX}/include" "${PREFIX}/lib/.aarch64"
           cp out/libagent.h       "${PREFIX}/include/"
           cp out/libagent.a       "${PREFIX}/lib/"
@@ -144,10 +228,13 @@ jobs:
           tar czf "${PREFIX}.tar.gz" "${PREFIX}"
 
       - name: Push tag
-        run: git push origin "${{ steps.version.outputs.tag }}"
+        if: steps.intent.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: git push origin "$TAG"
 
       - name: Prepare release notes
-        if: inputs.release_notes != ''
+        if: inputs.release_notes != '' && steps.intent.outputs.skip != 'true'
         id: notes
         env:
           RAW_NOTES: ${{ inputs.release_notes }}
@@ -159,7 +246,7 @@ jobs:
           echo "${EOF_MARKER}" >> "$GITHUB_OUTPUT"
 
       - name: Create Release (with custom notes)
-        if: inputs.release_notes != ''
+        if: inputs.release_notes != '' && steps.intent.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
@@ -170,7 +257,7 @@ jobs:
             libagent-${{ steps.version.outputs.tag }}.tar.gz
 
       - name: Create Release (auto-generated notes)
-        if: inputs.release_notes == ''
+        if: inputs.release_notes == '' && steps.intent.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
@@ -179,3 +266,9 @@ jobs:
           files: |
             out/scaffold
             libagent-${{ steps.version.outputs.tag }}.tar.gz
+
+      - name: Cleanup tag on failure
+        if: failure() && steps.intent.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: git push origin --delete "$TAG" 2>/dev/null || true

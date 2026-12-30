@@ -1,4 +1,7 @@
-FROM debian:bookworm-slim
+# Two flavors: ci (the build and test toolchain only, what CI pulls or
+# builds) and dev (ci plus the interactive tools, the default target that
+# `docker build -t scaffold-dev .devcontainer/` produces).
+FROM debian:bookworm-slim AS ci
 
 RUN apt-get update && apt-get install -y \
     curl \
@@ -9,16 +12,12 @@ RUN apt-get update && apt-get install -y \
     autoconf \
     automake \
     m4 \
-    valgrind \
-    ripgrep \
     procps \
     libatomic1 \
-    vim \
     zip \
     jq \
     file \
     binutils \
-    gdb \
     && rm -rf /var/lib/apt/lists/*
 
 # CI mounts a checkout owned by the runner's uid; without this, git refuses it
@@ -26,8 +25,6 @@ RUN apt-get update && apt-get install -y \
 RUN git config --system --add safe.directory '*'
 
 RUN touch ~/.bashrc && chmod +x ~/.bashrc
-RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
-RUN . ~/.nvm/nvm.sh && . ~/.bashrc && nvm install node && npm i -g @anthropic-ai/claude-code
 
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 
@@ -43,7 +40,6 @@ ENV CXX="cosmoc++ -I/opt/cosmos/include -L/opt/cosmos/lib"
 ENV PKG_CONFIG="pkg-config --with-path=/opt/cosmos/lib/pkgconfig"
 ENV INSTALL="cosmoinstall"
 ENV AR="cosmoar"
-ENV CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1
 
 # Copy and set up entrypoint for APE binfmt_misc registration
 COPY entrypoint.sh /entrypoint.sh
@@ -51,3 +47,16 @@ RUN chmod +x /entrypoint.sh
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["bash"]
+
+FROM ci AS dev
+
+RUN apt-get update && apt-get install -y \
+    valgrind \
+    ripgrep \
+    vim \
+    gdb \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+RUN . ~/.nvm/nvm.sh && . ~/.bashrc && nvm install node && npm i -g @anthropic-ai/claude-code
+ENV CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1
