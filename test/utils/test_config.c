@@ -353,21 +353,16 @@ void test_config_get_bool_nonexistent_key(void) {
     TEST_ASSERT_FALSE(config_get_bool("nonexistent_key", false));
 }
 
-void test_config_model_tier_defaults(void) {
+void test_config_tier_keys_absent(void) {
     TEST_ASSERT_EQUAL(0, config_init());
 
-    agent_config_t *config = config_get();
-    TEST_ASSERT_NOT_NULL(config);
-    TEST_ASSERT_EQUAL_STRING("o4-mini", config->model_simple);
-    TEST_ASSERT_EQUAL_STRING("gpt-5-mini-2025-08-07", config->model_standard);
-    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", config->model_high);
-
-    TEST_ASSERT_EQUAL_STRING("o4-mini", config_get_string("model_simple"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5-mini-2025-08-07", config_get_string("model_standard"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", config_get_string("model_high"));
+    TEST_ASSERT_NULL(config_get_string("model_simple"));
+    TEST_ASSERT_NULL(config_get_string("model_standard"));
+    TEST_ASSERT_NULL(config_get_string("model_high"));
+    TEST_ASSERT_EQUAL(-1, config_set("model_simple", "x"));
 }
 
-void test_config_model_tiers_load_from_file(void) {
+void test_config_models_section_ignored_and_dropped_on_save(void) {
     FILE *test_file = fopen("test_config.json", "w");
     TEST_ASSERT_NOT_NULL(test_file);
 
@@ -387,38 +382,18 @@ void test_config_model_tiers_load_from_file(void) {
     TEST_ASSERT_EQUAL(0, config_init());
     TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
 
-    agent_config_t *config = config_get();
-    TEST_ASSERT_NOT_NULL(config);
-    TEST_ASSERT_EQUAL_STRING("custom-small", config->model_simple);
-    TEST_ASSERT_EQUAL_STRING("custom-medium", config->model_standard);
-    TEST_ASSERT_EQUAL_STRING("custom-large", config->model_high);
-}
-
-void test_config_model_tiers_save_to_file(void) {
-    TEST_ASSERT_EQUAL(0, config_init());
-
-    TEST_ASSERT_EQUAL(0, config_set("model_simple", "my-simple"));
-    TEST_ASSERT_EQUAL(0, config_set("model_standard", "my-standard"));
-    TEST_ASSERT_EQUAL(0, config_set("model_high", "my-high"));
+    TEST_ASSERT_EQUAL_STRING("simple", config_resolve_model("simple"));
+    TEST_ASSERT_EQUAL((size_t)0, config_model_config_count());
 
     TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
 
-    config_cleanup();
-    TEST_ASSERT_EQUAL(0, config_init());
-    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
-
-    agent_config_t *config = config_get();
-    TEST_ASSERT_EQUAL_STRING("my-simple", config->model_simple);
-    TEST_ASSERT_EQUAL_STRING("my-standard", config->model_standard);
-    TEST_ASSERT_EQUAL_STRING("my-high", config->model_high);
-}
-
-void test_config_resolve_model_tier_names(void) {
-    TEST_ASSERT_EQUAL(0, config_init());
-
-    TEST_ASSERT_EQUAL_STRING("o4-mini", config_resolve_model("simple"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5-mini-2025-08-07", config_resolve_model("standard"));
-    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", config_resolve_model("high"));
+    FILE *saved = fopen("test_config.json", "r");
+    TEST_ASSERT_NOT_NULL(saved);
+    char text[8192];
+    size_t read = fread(text, 1, sizeof(text) - 1, saved);
+    fclose(saved);
+    text[read] = '\0';
+    TEST_ASSERT_NULL(strstr(text, "\"models\""));
 }
 
 void test_config_resolve_model_raw_id(void) {
@@ -525,6 +500,215 @@ void test_config_theme_color_keybindings(void) {
     TEST_ASSERT_EQUAL_STRING("{\"input\":{\"ctrl+j\":\"input.newline\"}}", config_get_json("keybindings"));
 }
 
+static const char *const kThreeModelConfigs =
+    "{\n"
+    "  \"model_configs\": {\n"
+    "    \"local-qwen\": {\"model\": \"qwen3-27b\", \"api_url\": \"http://localhost:11434/v1/chat/completions\", \"context_window\": 131072},\n"
+    "    \"openai-frontier\": {\"model\": \"gpt-5.2-2025-12-11\", \"api_url\": \"https://api.openai.com/v1/chat/completions\"},\n"
+    "    \"claude-sonnet\": {\"model\": \"claude-sonnet-4-20250514\"}\n"
+    "  }\n"
+    "}\n";
+
+static void write_test_config_file(const char *content) {
+    FILE *f = fopen("test_config.json", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL((int)strlen(content), (int)fwrite(content, 1, strlen(content), f));
+    fclose(f);
+}
+
+static void read_test_config_file(char *buf, size_t size) {
+    FILE *f = fopen("test_config.json", "r");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t n = fread(buf, 1, size - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+}
+
+static size_t count_occurrences(const char *haystack, const char *needle) {
+    size_t count = 0;
+    size_t needle_len = strlen(needle);
+    const char *p = haystack;
+    while ((p = strstr(p, needle)) != NULL) {
+        count++;
+        p += needle_len;
+    }
+    return count;
+}
+
+static void assert_three_model_configs(void) {
+    TEST_ASSERT_EQUAL((size_t)3, config_model_config_count());
+
+    const model_config_t *first = config_model_config_at(0);
+    TEST_ASSERT_NOT_NULL(first);
+    TEST_ASSERT_EQUAL_STRING("local-qwen", first->name);
+    TEST_ASSERT_EQUAL_STRING("qwen3-27b", first->model);
+    TEST_ASSERT_EQUAL_STRING("http://localhost:11434/v1/chat/completions", first->api_url);
+    TEST_ASSERT_EQUAL(131072, first->context_window);
+
+    const model_config_t *second = config_model_config_at(1);
+    TEST_ASSERT_NOT_NULL(second);
+    TEST_ASSERT_EQUAL_STRING("openai-frontier", second->name);
+    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", second->model);
+    TEST_ASSERT_EQUAL_STRING("https://api.openai.com/v1/chat/completions", second->api_url);
+    TEST_ASSERT_EQUAL(0, second->context_window);
+
+    const model_config_t *third = config_model_config_at(2);
+    TEST_ASSERT_NOT_NULL(third);
+    TEST_ASSERT_EQUAL_STRING("claude-sonnet", third->name);
+    TEST_ASSERT_EQUAL_STRING("claude-sonnet-4-20250514", third->model);
+    TEST_ASSERT_NULL(third->api_url);
+    TEST_ASSERT_EQUAL(0, third->context_window);
+
+    TEST_ASSERT_NULL(config_model_config_at(3));
+}
+
+void test_config_model_configs_load_order_and_optional_fields(void) {
+    /* Accessors are safe before init. */
+    TEST_ASSERT_EQUAL((size_t)0, config_model_config_count());
+    TEST_ASSERT_NULL(config_model_config_at(0));
+    TEST_ASSERT_NULL(config_find_model_config("local-qwen"));
+    TEST_ASSERT_NULL(config_find_model_config(NULL));
+
+    write_test_config_file(kThreeModelConfigs);
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+
+    assert_three_model_configs();
+
+    const model_config_t *found = config_find_model_config("openai-frontier");
+    TEST_ASSERT_NOT_NULL(found);
+    TEST_ASSERT_EQUAL_STRING("gpt-5.2-2025-12-11", found->model);
+    TEST_ASSERT_NULL(config_find_model_config("Openai-Frontier"));
+    TEST_ASSERT_NULL(config_find_model_config("missing"));
+}
+
+void test_config_model_configs_invalid_entries_skipped(void) {
+    const char *json =
+        "{"
+        "\"model_configs\": {"
+        "\"bad\": \"x\","
+        "\"nomodel\": {\"api_url\": \"https://example.com\"},"
+        "\"badmodel\": {\"model\": 123},"
+        "\"badurl\": {\"model\": \"m\", \"api_url\": 42},"
+        "\"zero_window\": {\"model\": \"m\", \"context_window\": 0},"
+        "\"neg_window\": {\"model\": \"m\", \"context_window\": -5},"
+        "\"string_window\": {\"model\": \"m\", \"context_window\": \"big\"},"
+        "\"valid\": {\"model\": \"good-model\", \"context_window\": 4096}"
+        "}}";
+    write_test_config_file(json);
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+
+    TEST_ASSERT_EQUAL((size_t)1, config_model_config_count());
+    const model_config_t *valid = config_find_model_config("valid");
+    TEST_ASSERT_NOT_NULL(valid);
+    TEST_ASSERT_EQUAL_STRING("good-model", valid->model);
+    TEST_ASSERT_EQUAL(4096, valid->context_window);
+    TEST_ASSERT_NULL(valid->api_url);
+
+    const char *invalid[] = {
+        "bad", "nomodel", "badmodel", "badurl",
+        "zero_window", "neg_window", "string_window",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        TEST_ASSERT_NULL(config_find_model_config(invalid[i]));
+    }
+}
+
+void test_config_model_configs_codex_url_skipped(void) {
+    const char *json =
+        "{"
+        "\"model_configs\": {"
+        "\"codex\": {\"model\": \"gpt-5.2-codex\", \"api_url\": \"https://chatgpt.com/backend-api/codex/responses\"},"
+        "\"normal\": {\"model\": \"gpt-5-mini-2025-08-07\"}"
+        "}}";
+    write_test_config_file(json);
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+
+    TEST_ASSERT_EQUAL((size_t)1, config_model_config_count());
+    TEST_ASSERT_NULL(config_find_model_config("codex"));
+    const model_config_t *normal = config_find_model_config("normal");
+    TEST_ASSERT_NOT_NULL(normal);
+    TEST_ASSERT_EQUAL_STRING("gpt-5-mini-2025-08-07", normal->model);
+}
+
+void test_config_model_configs_replaces_previous_list(void) {
+    write_test_config_file(
+        "{\"model_configs\": {"
+        "\"one\": {\"model\": \"first\"},"
+        "\"two\": {\"model\": \"second\"}"
+        "}}");
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL((size_t)2, config_model_config_count());
+
+    write_test_config_file(
+        "{\"model_configs\": {"
+        "\"three\": {\"model\": \"third\"}"
+        "}}");
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+
+    TEST_ASSERT_EQUAL((size_t)1, config_model_config_count());
+    TEST_ASSERT_NULL(config_find_model_config("one"));
+    TEST_ASSERT_NULL(config_find_model_config("two"));
+    const model_config_t *third = config_find_model_config("three");
+    TEST_ASSERT_NOT_NULL(third);
+    TEST_ASSERT_EQUAL_STRING("third", third->model);
+}
+
+void test_config_model_configs_save_round_trip(void) {
+    /* A save with no entries writes no model_configs key. */
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL((size_t)0, config_model_config_count());
+    TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
+    char saved[8192];
+    read_test_config_file(saved, sizeof(saved));
+    TEST_ASSERT_NULL(strstr(saved, "model_configs"));
+
+    write_test_config_file(kThreeModelConfigs);
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
+    read_test_config_file(saved, sizeof(saved));
+    TEST_ASSERT_NOT_NULL(strstr(saved, "\"model_configs\""));
+    /* Unset fields are not synthesised: one entry window, two entry api_urls
+     * (plus the top-level api_url). */
+    TEST_ASSERT_EQUAL((size_t)1, count_occurrences(saved, "\"context_window\":\t131072"));
+    TEST_ASSERT_EQUAL((size_t)3, count_occurrences(saved, "\"api_url\""));
+
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    assert_three_model_configs();
+}
+
+void test_config_model_configs_resolve_named_before_raw(void) {
+    write_test_config_file(
+        "{\"model_configs\": {"
+        "\"local-qwen\": {\"model\": \"qwen3-27b\"}"
+        "}}");
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+
+    TEST_ASSERT_EQUAL_STRING("qwen3-27b", config_resolve_model("local-qwen"));
+    TEST_ASSERT_EQUAL_STRING("qwen3-27b", config_resolve_model("qwen3-27b"));
+    TEST_ASSERT_EQUAL_STRING("Local-Qwen", config_resolve_model("Local-Qwen"));
+    TEST_ASSERT_NULL(config_resolve_model(NULL));
+}
+
+void test_config_cleanup_frees_model_configs(void) {
+    write_test_config_file(kThreeModelConfigs);
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL((size_t)3, config_model_config_count());
+
+    config_cleanup();
+    TEST_ASSERT_NULL(config_get());
+    TEST_ASSERT_EQUAL((size_t)0, config_model_config_count());
+    TEST_ASSERT_NULL(config_model_config_at(0));
+    TEST_ASSERT_NULL(config_find_model_config("local-qwen"));
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -546,16 +730,21 @@ int main(void) {
     RUN_TEST(test_config_enable_streaming_load_from_file);
     RUN_TEST(test_config_enable_streaming_save_to_file);
     RUN_TEST(test_config_get_bool_nonexistent_key);
-    RUN_TEST(test_config_model_tier_defaults);
-    RUN_TEST(test_config_model_tiers_load_from_file);
-    RUN_TEST(test_config_model_tiers_save_to_file);
-    RUN_TEST(test_config_resolve_model_tier_names);
+    RUN_TEST(test_config_tier_keys_absent);
+    RUN_TEST(test_config_models_section_ignored_and_dropped_on_save);
     RUN_TEST(test_config_resolve_model_raw_id);
     RUN_TEST(test_config_resolve_model_null);
     RUN_TEST(test_config_shell_max_timeout);
     RUN_TEST(test_config_check_timeout_defaults_to_shell_max_timeout);
     RUN_TEST(test_config_check_output_tail_bytes);
     RUN_TEST(test_config_theme_color_keybindings);
+    RUN_TEST(test_config_model_configs_load_order_and_optional_fields);
+    RUN_TEST(test_config_model_configs_invalid_entries_skipped);
+    RUN_TEST(test_config_model_configs_codex_url_skipped);
+    RUN_TEST(test_config_model_configs_replaces_previous_list);
+    RUN_TEST(test_config_model_configs_save_round_trip);
+    RUN_TEST(test_config_model_configs_resolve_named_before_raw);
+    RUN_TEST(test_config_cleanup_frees_model_configs);
 
     return UNITY_END();
 }

@@ -27,7 +27,6 @@ graph TB
     Core --> LLMProvider[LLM Provider Abstraction<br/>llm_provider.c/h]
     LLMProvider --> ProviderRegistry[Provider Registry]
 
-    ProviderRegistry --> Codex[Codex Provider<br/>codex_provider.c]
     ProviderRegistry --> Anthropic[Anthropic Provider<br/>anthropic_provider.c]
     ProviderRegistry --> OpenAI[OpenAI Provider<br/>openai_provider.c]
     ProviderRegistry --> LocalAI[Local AI Provider<br/>local_ai_provider.c]
@@ -102,17 +101,13 @@ graph TB
     Session --> ConversationCompactor[Conversation Compactor<br/>conversation_compactor.c/h]
     ConversationTracker --> DocumentStore
 
-    %% Auth Module
-    CLI --> AuthLogin[OpenAI Login<br/>lib/auth/openai_login.c/h]
-    Core --> AuthLogin
-    AuthLogin --> OAuthProvider[OpenAI OAuth Provider<br/>openai_oauth_provider.c/h]
-    AuthLogin --> CallbackServer[OAuth Callback Server<br/>oauth_callback_server.c/h]
-    AuthLogin --> JWTDecode[JWT Decode<br/>jwt_decode.c/h]
-    AuthLogin --> OAuth2Store[OAuth2 Store<br/>oauth2_store.c/h]
+    %% Auth Module (MCP OAuth only)
+    OAuthProvider[OpenAI OAuth Provider<br/>openai_oauth_provider.c/h] --> CallbackServer[OAuth Callback Server<br/>oauth_callback_server.c/h]
+    OAuthProvider --> JWTDecode[JWT Decode<br/>jwt_decode.c/h]
+    OAuthProvider --> OAuth2Store[OAuth2 Store<br/>oauth2_store.c/h]
     OAuthProvider --> FormPost[HTTP Form POST<br/>http_form_post.c/h]
 
     %% Network Layer
-    Codex --> HTTPClient[HTTP Client<br/>http_client.c/h]
     Anthropic --> HTTPClient
     OpenAI --> HTTPClient
     LocalAI --> HTTPClient
@@ -158,8 +153,8 @@ graph TB
     classDef authLayer fill:#e8eaf6
 
     class CLI,Core,Session,ConfigSystem,MemoryCommands,ContextEnhancement,RecapModule,StreamingHandler,ToolExecutor coreLayer
-    class LLMProvider,ProviderRegistry,Codex,Anthropic,OpenAI,LocalAI,ModelCaps,ClaudeModel,GPTModel,ModelRegistry llmLayer
-    class AuthLogin,OAuthProvider,CallbackServer,JWTDecode,OAuth2Store,FormPost authLayer
+    class LLMProvider,ProviderRegistry,Anthropic,OpenAI,LocalAI,ModelCaps,ClaudeModel,GPTModel,ModelRegistry llmLayer
+    class OAuthProvider,CallbackServer,JWTDecode,OAuth2Store,FormPost authLayer
     class ToolsSystem,ToolRegistry,PythonTool,PythonFileTools,PythonDefaults,TodoTool,MemoryTool,PDFTool,VectorDBTool,SubagentTool,MessagingTool,GOAPTools,OrchestratorTool,TodoManager,TodoDisplay toolsLayer
     class ConversationTracker,TokenManager,ConversationCompactor sessionLayer
     class HTTPClient,APICommon networkLayer
@@ -411,17 +406,14 @@ graph TB
     APICall[API Request] --> LLMProvider[LLM Provider Interface]
     
     LLMProvider --> Detection{Provider Detection<br/>URL-based}
-    Detection -->|chatgpt.com/backend-api/codex| Codex[Codex Provider]
     Detection -->|api.anthropic.com| Anthropic[Anthropic Provider]
     Detection -->|api.openai.com| OpenAI[OpenAI Provider]
     Detection -->|localhost:1234| LocalAI[Local AI Provider]
 
-    Codex --> CodexAPI[Codex API<br/>Responses format]
     Anthropic --> AnthropicAPI[Anthropic API<br/>Messages format]
     OpenAI --> OpenAIAPI[OpenAI API<br/>Chat completions]
     LocalAI --> LocalAPI[LM Studio API<br/>Compatible format]
     
-    CodexAPI --> ModelCaps[Model Capabilities]
     AnthropicAPI --> ModelCaps
     OpenAIAPI --> ModelCaps
     LocalAPI --> ModelCaps
@@ -434,8 +426,8 @@ graph TB
     classDef capabilities fill:#e8f5e8
 
     class APICall,LLMProvider,Detection interface
-    class Codex,Anthropic,OpenAI,LocalAI provider
-    class CodexAPI,AnthropicAPI,OpenAIAPI,LocalAPI api
+    class Anthropic,OpenAI,LocalAI provider
+    class AnthropicAPI,OpenAIAPI,LocalAPI api
     class ModelCaps,Features capabilities
 ```
 
@@ -611,63 +603,32 @@ Source in `plugins/`, built to `out/plugins/`. Not embedded in the scaffold bina
 
 ## OAuth2 Authentication Architecture
 
-The auth module (`lib/auth/`) enables OAuth2 login against OpenAI/ChatGPT subscription accounts, allowing CLI tools to use subscription-based models without a separate API key.
+The auth module (`lib/auth/`) backs OAuth2 sign-in for HTTP MCP servers only
+(`lib/mcp/mcp_oauth.c`, `mcp_signin.c`): the encrypted token store
+(`oauth2_store.c/h`), the localhost callback server, the OpenAI OAuth
+provider ops and JWT decoding. LLM providers use API keys; there is no
+subscription login.
 
 ```mermaid
 graph TB
-    CLI[scaffold --login] --> LoginOrch[OpenAI Login<br/>openai_login.c]
-
-    LoginOrch --> OAuthStore[OAuth2 Store<br/>oauth2_store.c]
-    LoginOrch --> OAuthProv[OpenAI OAuth Provider<br/>openai_oauth_provider.c]
-    LoginOrch --> CallbackSrv[Callback Server<br/>oauth_callback_server.c]
-    LoginOrch --> JWT[JWT Decode<br/>jwt_decode.c]
-
+    SignIn[MCP Sign-in<br/>mcp_signin.c] --> OAuthProv[OpenAI OAuth Provider<br/>openai_oauth_provider.c]
+    SignIn --> CallbackSrv[Callback Server<br/>oauth_callback_server.c]
+    OAuthProv --> OAuthStore[OAuth2 Store<br/>oauth2_store.c]
     OAuthStore --> SQLite[SQLite<br/>oauth2.db]
     OAuthStore --> AES[AES-256-GCM<br/>Token Encryption]
-
     OAuthProv --> FormPost[HTTP Form POST<br/>http_form_post.c]
     FormPost --> TokenEndpoint[OpenAI Token Endpoint<br/>auth.openai.com]
-
-    CallbackSrv --> Browser[Browser OAuth Flow<br/>localhost:1455]
-
-    JWT --> AccountID[Account ID Extraction<br/>chatgpt_account_id]
-
-    %% Session integration
-    SessionConfig[Session Configurator<br/>session_configurator.c] --> LoginOrch
-    SessionConfig --> CodexProv[Codex Provider<br/>codex_provider.c]
-    CodexProv --> CodexAPI[Codex Responses API<br/>chatgpt.com/backend-api/codex]
+    CallbackSrv --> Browser[Browser OAuth Flow<br/>localhost loopback]
+    OAuthProv --> JWT[JWT Decode<br/>jwt_decode.c]
 
     classDef authCore fill:#e8eaf6
     classDef security fill:#fce4ec
     classDef external fill:#efebe9
 
-    class CLI,LoginOrch,OAuthProv,CallbackSrv,JWT,SessionConfig authCore
+    class SignIn,OAuthProv,CallbackSrv,JWT authCore
     class OAuthStore,AES,SQLite security
-    class FormPost,TokenEndpoint,Browser,AccountID,CodexProv,CodexAPI external
+    class FormPost,TokenEndpoint,Browser external
 ```
-
-### Auth Flow
-1. `scaffold --login` initiates OAuth2 Authorization Code + PKCE flow
-2. Browser opens to OpenAI auth endpoint (or URL printed for headless environments)
-3. Localhost callback server receives authorization code on port 1455
-4. Code exchanged for access/refresh tokens via form-urlencoded POST
-5. Tokens encrypted with AES-256-GCM and stored in `oauth2.db`
-6. On API requests to Codex URL, session configurator retrieves credentials and registers a credential provider with `llm_client` for automatic token refresh
-7. JWT decoded to extract `chatgpt_account_id` for request header
-8. Refresh token rotation handled automatically via unified `refresh_token` vtable callback (provider sets `new_refresh_token` or leaves empty for non-rotating)
-
-### Persistent Store & Session Refresh
-- Module-level `g_store` in `openai_login.c` reuses the same `oauth2_store_t` across calls for the same db_path, avoiding repeated store creation/destruction
-- `openai_refresh_credential()` is registered as a `llm_credential_provider_fn` callback with `llm_client_set_credential_provider()`, ensuring tokens are auto-refreshed before each LLM API request
-- `openai_auth_cleanup()` destroys the persistent store at shutdown
-
-### Codex Responses API
-The Codex provider uses OpenAI's Responses API format (different from Chat Completions):
-- Request: `instructions` (system prompt) + `input` (message array) + `tools` (flat format: `{type, name, description, parameters}`)
-- Response: `output` array with `output_text` and `function_call` items
-- Streaming: `response.output_text.delta`, `response.function_call_arguments.delta`, `response.failed`, `response.incomplete`, and `error` events
-- Auth: `chatgpt-account-id` header alongside Bearer token
-- Assistant messages with embedded `tool_calls` are expanded into structured `function_call` items (with `call_id`, `name`, `arguments`) so the API can correlate them with subsequent `function_call_output` items
 
 ### MCP server sign-in
 
@@ -800,7 +761,7 @@ Each pass of the REPL loop hands the running subagents (task, start time), then 
 
 ## Background Shell Tasks
 
-The `shell` tool's `run_in_background` flag calls `_scaffold_sys.background_start()`, which runs `background_task_start()` (`lib/tools/background_task.c`); it fails until the REPL calls `register_background_task_tools()`, which registers `task_stop`. `background_task_start()` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic and Codex request builders. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so `run_in_background` returns an error there and `task_stop` is absent.
+The `shell` tool's `run_in_background` flag calls `_scaffold_sys.background_start()`, which runs `background_task_start()` (`lib/tools/background_task.c`); it fails until the REPL calls `register_background_task_tools()`, which registers `task_stop`. `background_task_start()` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic request builder. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so `run_in_background` returns an error there and `task_stop` is absent.
 
 ## Inter-Agent Messaging System
 
@@ -976,8 +937,8 @@ Context detection prevents supervisors from running out of context window space:
 ### Near-Limit Notice and Reasoning Effort
 
 - **Notice**: `iterative_loop_run()` builds `[harness notice] iteration N/200 · context used/window tokens` with `iterative_loop_format_status()` (iteration against `ITERATIVE_LOOP_MAX_ITERATIONS`, `token_usage.total_prompt_tokens` against `config.context_window`) only when the iteration is in the last tenth of the cap or the prompt is at 80%+ of the window; otherwise it returns NULL and the request goes out unchanged. The context segment is omitted when `context_window <= 0`. It is passed as an optional `status_line` argument into `api_round_trip_execute()` (buffered path) and `streaming_round_trip_execute()` (streaming path) — every other caller of those two functions passes `NULL`.
-- **Attachment**: `api_common_append_status()` (`lib/network/api_common.c`) parses the already-built request JSON, finds the last entry of its `messages` (Anthropic/OpenAI/local) or `input` (Codex) array, and adds the notice: as an extra `{"type":"text","text":...}` block when `content` is an array (Anthropic tool-result messages), appended to the `content` of a user message, and otherwise (OpenAI `role:tool` messages, Codex `function_call_output`) as a separate `{"role":"user","content":...}` entry, so the model never reads it as tool output. It mutates the outgoing JSON only, after the request has been built from `session->session_data.conversation`; the stored conversation, memory and system prompt never see the status text.
-- **Reasoning effort**: the `effort` config key (`low`/`medium`/`high`/`xhigh`/`max`, validated in `lib/util/config.c` with a warning on anything else) maps to Anthropic `output_config.effort` and OpenAI chat `reasoning_effort` in `build_json_payload_common()`, and to Codex/Responses `reasoning.effort` in `codex_build_request_json()` (Codex builds its own request JSON and never calls `build_json_payload_common()`). Unset (`NULL`) adds nothing to the request. There is no per-model override: the `models` config section only maps tier names to model IDs, so it has no per-model slot to extend.
+- **Attachment**: `api_common_append_status()` (`lib/network/api_common.c`) parses the already-built request JSON, finds the last entry of its `messages` (Anthropic/OpenAI/local) or `input` array, and adds the notice: as an extra `{"type":"text","text":...}` block when `content` is an array (Anthropic tool-result messages), appended to the `content` of a user message, and otherwise (OpenAI `role:tool` messages) as a separate `{"role":"user","content":...}` entry, so the model never reads it as tool output. It mutates the outgoing JSON only, after the request has been built from `session->session_data.conversation`; the stored conversation, memory and system prompt never see the status text.
+- **Reasoning effort**: the `effort` config key (`low`/`medium`/`high`/`xhigh`/`max`, validated in `lib/util/config.c` with a warning on anything else) maps to Anthropic `output_config.effort` and OpenAI chat `reasoning_effort` in `build_json_payload_common()`,  Unset (`NULL`) adds nothing to the request. There is no per-model override: `model_configs` entries carry only `model`, `api_url` and `context_window`.
 
 ### Plan Document
 
@@ -1316,7 +1277,6 @@ lib/
 │   ├── sqlite_dal.c/h      # SQLite data access layer (ref-counted, recursive mutex for nested locking)
 │   └── hnswlib_wrapper.cpp/h # C++ bridge
 ├── auth/                   # OAuth2 authentication
-│   ├── openai_login.c/h    # Login orchestrator (PKCE flow, logout, credential retrieval)
 │   ├── openai_oauth_provider.c/h # OpenAI OAuth2 provider vtable
 │   ├── oauth_callback_server.c/h # Localhost HTTP callback server
 │   └── jwt_decode.c/h      # JWT payload decoding
@@ -1333,7 +1293,6 @@ lib/
 │   │   ├── gpt_model.c          # GPT format function
 │   │   └── response_processing.c/h  # Thinking tag processing
 │   └── providers/          # API provider implementations
-│       ├── codex_provider.c/h    # OpenAI Codex Responses API (subscription-based via OAuth)
 │       ├── anthropic_provider.c  # Anthropic API client
 │       ├── openai_provider.c     # OpenAI API client
 │       ├── local_ai_provider.c   # Local AI server integration

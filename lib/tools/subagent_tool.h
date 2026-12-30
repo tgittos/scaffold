@@ -86,6 +86,13 @@ const char* subagent_status_to_string(SubagentStatus status);
 int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager);
 int register_subagent_status_tool(ToolRegistry *registry, SubagentManager *manager);
 
+/* Model to pass to subagent_spawn() for a `model` argument: the argument
+ * verbatim when non-empty, so the child resolves a model_configs entry
+ * (model, api_url, context_window) itself; otherwise the current config
+ * model. Returns a borrowed pointer into model_raw or the config; do not
+ * free. */
+const char *subagent_tool_model_for_spawn(const char *model_raw);
+
 int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result);
 int execute_subagent_status_tool_call(const ToolCall *tool_call, ToolResult *result);
 

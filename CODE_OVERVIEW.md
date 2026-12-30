@@ -9,7 +9,7 @@ This document provides a comprehensive overview of Scaffold's codebase structure
 Application-specific code that uses the library layer. This is a thin wrapper around lib/.
 
 #### `src/scaffold/` - Scaffold CLI
-- **`main.c`** - Application entry point with CLI argument parsing, GOAP orchestration, Python tools, update management, OAuth login (`--login`/`--logout`, auto-sets Codex API URL on login), memory, sub-agents, and orchestrator-specific modes (--supervisor --goal, --worker --queue). `--phase plan|execute` is accepted and ignored (logged at debug level) for compatibility with older orchestrators/scripts; the supervisor no longer has a separate plan phase. Uses system prompt from `data/prompts/scaffold_system.txt`.
+- **`main.c`** - Application entry point with CLI argument parsing, GOAP orchestration, Python tools, update management, memory, sub-agents, and orchestrator-specific modes (--supervisor --goal, --worker --queue). `--phase plan|execute` is accepted and ignored (logged at debug level) for compatibility with older orchestrators/scripts; the supervisor no longer has a separate plan phase. Uses system prompt from `data/prompts/scaffold_system.txt`.
 
 #### `src/tools/` - Python Tool Integration
 - **`python_tool.c/h`** - Embedded Python interpreter execution; the interpreter includes `sqlite3`, linked against the vendored SQLite; the GIL is released after init and taken per call; `python_tool_run_begin()`/`python_tool_run_end()` register threads running Python tool code so a watcher thread raises `KeyboardInterrupt` in them when the interrupt is raised
@@ -40,7 +40,7 @@ Generic, CLI-independent components that can be reused. The scaffold CLI is a th
 #### `lib/agent/` - Agent Abstraction and Session Management
 - **`agent.c/h`** - Agent lifecycle management, mode selection (interactive/background/worker), configuration; `agent_oneshot_turn()` runs the one-shot turn with Ctrl+C cancelling it (returns 130).
 - **`session.c/h`** - Thin coordinator delegating to extracted modules below, `SESSION_CONTEXT_FULL` (-3) return code for context pressure propagation
-- **`session_configurator.c/h`** - Configuration loading: API settings, type detection (including Codex URL), OAuth credential injection for Codex with credential provider registration for session-level token refresh, system prompt (with `session_configurator_self_section()`: built-in slash commands in interactive mode and one line per loaded plugin), context window
+- **`session_configurator.c/h`** - Configuration loading: API settings, type detection, `model_configs`/`--model` application before the `api_key` copy, system prompt (with `session_configurator_self_section()`: built-in slash commands in interactive mode and one line per loaded plugin), context window
 - **`message_dispatcher.c/h`** - Dispatch path selection (streaming vs buffered) based on provider capabilities
 - **`message_processor.c/h`** - Buffered (non-streaming) response handling and tool call extraction
 - **`api_round_trip.c/h`** - Single LLM request-response cycle (payload build, HTTP, parse); a context overflow (`api_is_context_overflow()`) compacts via `session_compact_for_overflow()` and resends once; an optional `status_line` argument is appended to the outgoing request's newest message only (`api_common_append_status()`), never stored
@@ -83,7 +83,7 @@ Generic, CLI-independent components that can be reused. The scaffold CLI is a th
 - **`embeddings.c/h`** - Low-level text embedding functionality
 - **`embedding_provider.c/h`** - Embedding provider interface and registry
 - **`embeddings_service.c/h`** - Thread-safe embedding service singleton; probes the model on first use to resolve the vector dimension (feature is disabled if the probe fails)
-- **`llm_client.c/h`** - LLM HTTP client wrapping http_client for API calls; accepts pre-built `const char** headers` from providers. Supports pluggable credential provider (`llm_credential_provider_fn`) for token refresh
+- **`llm_client.c/h`** - LLM HTTP client wrapping http_client for API calls; accepts pre-built `const char** headers` from providers
 
 ##### `lib/llm/models/` - Model Capability Implementations
 - **`model_registry.c`** - Data-driven model registration (all models in one static table)
@@ -92,7 +92,6 @@ Generic, CLI-independent components that can be reused. The scaffold CLI is a th
 - **`response_processing.c/h`** - Thinking tag processing for reasoning models
 
 ##### `lib/llm/providers/` - API Provider Implementations
-- **`codex_provider.c/h`** - OpenAI Codex Responses API client (subscription-based via OAuth, `chatgpt-account-id` header, thread-local account ID, flat tool format, structured function_call emission for tool call round-trips, error/incomplete/failed stream event handling); adds `reasoning.effort` from the `effort` config key when set
 - **`anthropic_provider.c`** - Anthropic API client (Messages format)
 - **`openai_provider.c`** - OpenAI API client (Chat completions); streams `delta.reasoning_content` as thinking
 - **`local_ai_provider.c`** - Local AI server integration (LM Studio, Ollama); streams `delta.reasoning_content` as thinking
@@ -109,7 +108,7 @@ Generic, CLI-independent components that can be reused. The scaffold CLI is a th
 - **`image_attachment.c/h`** - Image attachment parsing (`@path` references to base64-encoded images) and loading the image a tool result names (`image.path`)
 
 #### `lib/tools/` - Tool System
-- **`tools_system.c/h`** - Core tool registry and execution framework, `generate_tools_json_flat()` for Responses API flat tool format
+- **`tools_system.c/h`** - Core tool registry and execution framework
 - **`tools.h`** - Public tools API header
 - **`tool_result_builder.c/h`** - Standardized tool result construction (builder pattern) with shared error helper
 - **`tool_param_dsl.c/h`** - Declarative table-driven tool parameter registration
@@ -207,7 +206,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`mcp_commands.c/h`** - `/mcp` command: a `ui_choose_ex()` panel (server list, then per-server Sign in / Sign out / Reconnect, then a pending-sign-in panel showing the URL with Cancel) over `mcp_client_snapshot()`, `mcp_signin_start()`, `mcp_client_reconnect_server()` and `mcp_client_sign_out()`; plain per-server blocks (status, reason, source, log path) without the terminal UI
 - **`agent_commands.c/h`** - `/agents` command for subagent and supervisor status; supervisors (ID, PID, Elapsed, Goal) and subagents (ID, Status, Elapsed, Task, under a running/done/failed summary) are tables through `ui_table`
 - **`goal_commands.c/h`** - `/goals` command for GOAP goal listing (current project only: action/state counts, `stalled` status, supervisor log path) and action tree display
-- **`model_commands.c/h`** - `/model` command: no args opens the configured tiers as a list to pick from (`ui_choose`; usage without the terminal sink), `list` shows tiers, `<name>` switches model
+- **`model_commands.c/h`** - `/model` command: no args opens the configured `model_configs` as a picker (`ui_choose`; current model/URL plus the list without the terminal sink or with no configs), `list` shows the entries marking the active one, `<name>` applies an entry or a raw model ID
 - **`recap_command.c/h`** - `/recap` command; calls `session_generate_recap` to stream a conversation summary; passes `-2` through so a cancelled recap ends its turn as cancelled
 - **`mode_commands.c/h`** - `/mode` command for switching behavioral prompt modes; no args opens every mode as a list to pick from (`ui_choose`; the current mode without the terminal sink)
 - **`status_line.c/h`** - Status state (busy label, agents, tokens, context %/window, model, mode); each setter also forwards to the matching `ui_status_*` call (`status_line_update_agents()` only when the set or elapsed second changes, since the REPL calls it every loop pass), which the terminal UI's footer and the plain sink's post-turn summary render. `status_line_format_context()` formats the context segment for other callers
@@ -224,7 +223,7 @@ Built with `CXXFLAGS_TUI` (`-std=c++20`); headers are `.hpp` so the flat `libage
 - **`document_chunker.c/h`** - Intelligent text chunking for embeddings
 - **`env_expand.c/h`** - `${VAR}` / `${VAR:-default}` expansion, used by MCP server config and the config API keys
 - **`config.c/h`** - Configuration management with cascading priority (local -> user -> env -> defaults); `theme`/`color` via `config_get_string`, and the `keybindings` object as unformatted JSON via `config_get_json`; `effort` (`low`/`medium`/`high`/`xhigh`/`max`) is validated on load/set, an invalid value is rejected with a warning and left unset
-- **`prompt_loader.c/h`** - System prompt loading (core + caller's live section + platform + model tiers + skills + discovered AGENTS.md files: user defaults plus ancestor walk to the git root; at most 32 files, keeping the nearest when the cap binds)
+- **`prompt_loader.c/h`** - System prompt loading (core + caller's live section + platform + model configs table + skills + discovered AGENTS.md files: user defaults plus ancestor walk to the git root; at most 32 files, keeping the nearest when the cap binds)
 - **`skills.c/h`** - Agent Skills discovery and SKILL.md frontmatter parsing for the system prompt skill list; the last root, `/zip/skills`, holds the built-in skills embedded in the binary
 - **`context_retriever.c/h`** - Vector database context retrieval for prompts
 - **`ansi_codes.h`** - Terminal color codes, box-drawing characters, and status symbols
@@ -269,10 +268,9 @@ Built to `out/plugins/`. Not embedded in the scaffold binary — users install b
 - **`updater.c/h`** - Self-update via GitHub releases (check for updates, download, apply). `updater_check_plugins()` performs batched plugin update checking against GitHub Releases for all installed plugins, passing over a release whose `Plugin protocol: <n>` line names a protocol newer than `PLUGIN_PROTOCOL_VERSION`
 
 #### `lib/auth/` - OAuth2 Authentication
-- **`openai_login.c/h`** - Login orchestrator: `openai_login()` (PKCE flow with auto-detected headless), `openai_logout()`, `openai_get_codex_credentials()` (token + account ID retrieval), `openai_refresh_credential()` (credential provider callback for session-level refresh), `openai_auth_cleanup()` (persistent store teardown). Persistent module-level store reused across calls for the same db_path
 - **`openai_oauth_provider.c/h`** - OpenAI OAuth2 provider ops vtable: auth URL construction (PKCE + `codex_cli_simplified_flow`), code exchange, unified refresh token callback with rotation
 - **`oauth_callback_server.c/h`** - Single-request localhost HTTP server for receiving OAuth redirect on port 1455 with `select()` timeout; also a listener API (`oauth_callback_listen()` on any port, `oauth_callback_next()` skipping non-`/callback` requests and honouring a cancel flag, `oauth_callback_respond()`) for flows that answer after acting on the redirect
-- **`oauth_local.c/h`** - Shared by OpenAI login and MCP sign-in: the per-user encrypted store (`oauth_local_store_open()`), headless detection and browser launch
+- **`oauth_local.c/h`** - Shared by MCP sign-in: the per-user encrypted store (`oauth_local_store_open()`), headless detection and browser launch
 - **`jwt_decode.c/h`** - JWT payload decoding: base64url decode via mbedTLS, nested claim extraction (`https://api.openai.com/auth` -> `chatgpt_account_id`)
 
 #### `lib/orchestrator/` - Scaffold Orchestration
@@ -330,7 +328,7 @@ The test directory mirrors the source structure:
 - **`test_async_executor.c`** - Async executor background thread tests
 - **`test_message_queue.c`** - Message queue FIFO push/pop/ordering, `take_all`, observer and concurrent push/pop tests
 - **`test_iterative_loop_steering.c`** - Steering lines enter as one user message before the next request, after the tool batch's results, and stay queued when the final round has no tool calls
-- **`test_iterative_loop_status.c`** - `iterative_loop_format_status()` thresholds (NULL far from limits, last tenth of iterations, 80% context, unknown window) and `api_common_append_status()` attachment (user string content, Anthropic content array, separate user message after an OpenAI tool message or Codex `function_call_output`); mock-server test confirms ordinary rounds carry no notice
+- **`test_iterative_loop_status.c`** - `iterative_loop_format_status()` thresholds (NULL far from limits, last tenth of iterations, 80% context, unknown window) and `api_common_append_status()` attachment (user string content, Anthropic content array, separate user message after an OpenAI tool message); mock-server test confirms ordinary rounds carry no notice
 - **`test_iterative_loop_hooks.c`** - `post_llm_response` fires on every tool-loop round with that round's tool calls, a hook rewrite is stored, reasoning never reaches the hook, and a hook notice never reaches the next request or history (shell-script plugin, mock server)
 - **`test_interrupt.c`** - Cooperative Ctrl+C cancellation tests
 - **`test_process_spawn_check.c`** - `process_spawn_check()` tests (exit codes, failed start, output tail, timeout and interrupt killing the process group, stripped Python environment, stdin from /dev/null)
@@ -343,14 +341,13 @@ The test directory mirrors the source structure:
 - **`test_model_tools.c`** - Model and tool integration tests
 - **`test_anthropic_streaming.c`** - Anthropic provider streaming tests
 - **`test_openai_streaming.c`** - OpenAI provider streaming tests
-- **`test_codex_provider.c`** - Codex Responses API provider tests (detect, headers, parse response/errors/multi-output, streaming text/tool/done/error events, request building with tools/structured function_call emission/tool round-trips)
 
 #### `test/network/` - Network Layer Tests
 - **`test_http_client.c`** - HTTP client functionality tests
 - **`test_http_form_post.c`** - Form-urlencoded POST tests
 - **`test_messages_array_bug.c`** - Message handling regression tests
 - **`test_openai_message_format.c`** - Canonical OpenAI tool message shape (`role:tool`, assistant `tool_calls`)
-- **`test_effort_config.c`** - `effort` config key mapped to Anthropic `output_config.effort`, OpenAI `reasoning_effort` and Codex `reasoning.effort`; unset leaves the payload unchanged; an invalid value (direct `config_set` or from a config file) is rejected and stays unset
+- **`test_effort_config.c`** - `effort` config key mapped to Anthropic `output_config.effort` and OpenAI `reasoning_effort`; unset leaves the payload unchanged; an invalid value (direct `config_set` or from a config file) is rejected and stays unset
 - **`test_streaming.c`** - SSE streaming infrastructure tests, including tool-call markup split across chunks
 - **`test_http_retry.c`** - HTTP retry logic tests
 - **`test_http_streaming_error.c`** - Streaming error propagation tests: 404 body extraction and 302-as-failure via mock API server
@@ -510,7 +507,7 @@ The agent module provides a clean lifecycle API:
 
 ### 3. Multi-Provider LLM System (lib/llm/)
 Flexible provider system using the registry pattern:
-- **Provider Registry**: URL-based detection for Codex, Anthropic, OpenAI, and local servers
+- **Provider Registry**: URL-based detection for Anthropic, OpenAI, and local servers
 - **Model Registry**: Pattern-based model capability detection
 - **Embedding Provider Registry**: Parallel system for embedding APIs
 

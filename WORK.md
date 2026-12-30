@@ -131,6 +131,13 @@ selection applies immediately and is persisted for future runs.
 `lib/util/config.c` (config schema), `lib/ui/tui/app/view.cpp`
 (choice/popup rendering).
 
+**Fixed:** Bare `/model` opens a picker over `model_configs` presets
+(`model` + optional `api_url` + optional `context_window`) in the user
+config; picking one, `/model <name>`, and `--model <name>` apply the
+entry and persist the top-level `model`/`api_url`/`context_window`
+keys. Named model tiers and the Codex subscription provider and its
+OAuth login flow are removed.
+
 ## 8. Input UX gaps against Claude Code
 
 **Priority: medium** — none blocks day-to-day use; the P1 items below are

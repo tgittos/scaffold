@@ -261,13 +261,6 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         .stall_timeout_seconds = DEFAULT_STREAMING_HTTP_CONFIG.stall_timeout_seconds
     };
 
-    /* Refresh credential before building headers, matching the streaming handler. */
-    char refreshed_key[4096];
-    if (llm_client_refresh_credential(refreshed_key, sizeof(refreshed_key)) == 0) {
-        free(session->session_data.config.api_key);
-        session->session_data.config.api_key = strdup(refreshed_key);
-    }
-
     const char* hdrs[8] = {0};
     if (provider->build_headers) {
         provider->build_headers(provider, session->session_data.config.api_key, hdrs, 8);

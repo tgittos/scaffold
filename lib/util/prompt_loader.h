@@ -61,10 +61,11 @@ size_t prompt_loader_agents_files(const char *cwd, const char *app_home,
 void cleanup_system_prompt(char **prompt_content);
 
 /**
- * Generate a markdown table of model tiers from config.
+ * Generate a markdown table of model configs from config.
  *
- * @return Allocated string (caller must free), or NULL on failure
+ * @return Allocated string (caller must free), or NULL on allocation
+ *         failure or when no configs are defined
  */
-char* generate_model_tier_table(void);
+char *generate_model_configs_table(void);
 
 #endif // PROMPT_LOADER_H

@@ -72,25 +72,59 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 
 A theme file is `{"extends": "<theme>", "tokens": {"<token>": <style>}}`, where a style is a colour (`"#rrggbb"`, a name such as `"bright_cyan"`, or a 0-255 palette index) or an object with `fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `inverse` and `strikethrough`. Tokens include `accent`, `thinking`, `error`, `warning`, `success`, `prompt`, `user_message_bg`, `heading`, `link`, `code.border` and `syntax.*`. `user_message_bg` is the full-width band behind your own messages in the transcript; the default `#373737` suits a dark terminal, so on a light one set it to a light grey such as `{"bg": "#f0f0f0"}`. At 16 colours a background given as `#rrggbb` or a palette index of 16 or above is not drawn. An unusable theme file, or a binding to an action no context binds, prints a warning and keeps the default.
 
-#### Model tiers
+#### Model configs
 
-Scaffold supports model tiers that map logical names to specific models. Configure them in the `models` section:
+Named presets for models, in the `model_configs` object of the user config
+(`$SCAFFOLD_HOME/config.json` only; project `scaffold.config.json` does not
+contribute them). The picker lists them in config-file order:
 
 ```json
 {
-  "models": {
-    "simple": "o4-mini",
-    "standard": "gpt-5-mini-2025-08-07",
-    "high": "gpt-5.2-2025-12-11"
+  "model_configs": {
+    "local-qwen": {
+      "model": "qwen3-27b",
+      "api_url": "http://localhost:11434/v1/chat/completions",
+      "context_window": 131072
+    },
+    "openai-frontier": {
+      "model": "gpt-5.2-2025-12-11",
+      "api_url": "https://api.openai.com/v1/chat/completions"
+    },
+    "claude-sonnet": {
+      "model": "claude-sonnet-4-20250514"
+    }
   }
 }
 ```
 
-| Tier | Default | Use case |
-|------|---------|----------|
-| `simple` | `o4-mini` | Fast, lightweight tasks |
-| `standard` | `gpt-5-mini-2025-08-07` | Balanced capability/speed |
-| `high` | `gpt-5.2-2025-12-11` | Most capable, complex reasoning |
+Each entry is keyed by name, matched exactly and case-sensitively, and has:
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `model` | yes | Model ID sent to the provider |
+| `api_url` | no | API URL for this preset; omit to keep the current URL |
+| `context_window` | no | Positive-integer context window for this preset |
+
+Unknown fields in an entry are ignored. An entry that is not an object,
+lacks a string `model`, has a non-string `api_url`, or has a
+non-number/non-positive `context_window` is skipped with a warning and
+never appears in the picker. So is an entry whose `api_url` contains
+`chatgpt.com/backend-api/codex`: that provider is not supported.
+
+`/model <name>` resolves a name to its entry first; anything else is
+treated as a raw model ID. A live pick applies the entry's `model`,
+`api_url` (when set) and `context_window` (when set, otherwise the
+model registry's window for the session), validates the model ID
+against the resulting URL's provider, and writes the top-level `model`,
+`api_url` and `context_window` keys to the config file when it was
+loaded. Registry-derived windows are not written back. `--model` at
+startup applies only the entry's `model`, `api_url` (when set) and
+`context_window` (when set, otherwise the configured `context_window`;
+8192, the not-configured sentinel, is replaced by the registry window
+for the resulting model). Startup does no provider validation and does
+not write the entry back to the config file, and `--context-window`
+wins over the entry's window at startup. A `models` key left in an
+older config file is silently ignored.
 
 ## Environment variables
 
@@ -111,7 +145,6 @@ Scaffold auto-detects your LLM provider from the API URL:
 |-------------|----------|
 | `api.anthropic.com` | Anthropic |
 | `api.openai.com` | OpenAI |
-| `chatgpt.com/backend-api/codex` | Codex (via `--login` OAuth) |
 | `localhost:*` | Local AI (LM Studio, Ollama, etc.) |
 
 ### Using local models
@@ -145,9 +178,8 @@ Set `effort` to pass a reasoning-effort hint to the provider: `low`, `medium`, `
 |----------|-------|
 | Anthropic | `output_config.effort` |
 | OpenAI (chat) | `reasoning_effort` |
-| Codex (Responses API) | `reasoning.effort` |
 
-Leaving it unset sends nothing; the request body is unchanged either way. An unrecognized value is ignored with a warning instead of being sent. There is no per-model override — the `models` section only maps tier names to model IDs.
+Leaving it unset sends nothing; the request body is unchanged either way. An unrecognized value is ignored with a warning instead of being sent. There is no per-model override: `model_configs` entries carry only `model`, `api_url` and `context_window`.
 
 ## Near-limit notice
 

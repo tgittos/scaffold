@@ -8,7 +8,7 @@ description: Scaffold's own user documentation, shipped inside the binary and ma
 These files are embedded in the scaffold binary. Open them with `read_file`, `list_dir` and `search_files`: only scaffold's own tools can see `/zip`, so `shell` commands such as `ls` or `cat` report it missing.
 
 - `/zip/docs/getting-started.md`: installation, first run, basic usage
-- `/zip/docs/configuration.md`: config.json keys and precedence, provider detection from `api_url`, local servers, model tiers, `effort`, embeddings
+- `/zip/docs/configuration.md`: config.json keys and precedence, provider detection from `api_url`, local servers, model configs, `effort`, embeddings
 - `/zip/docs/cli-reference.md`: every command-line flag
 - `/zip/docs/interactive-mode.md`: the REPL: slash commands, image attachments, session controls, status line
 - `/zip/docs/autonomous-mode.md`: goals, supervisors, worker roles, GOAP planning, monitoring and failure handling

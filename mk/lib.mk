@@ -89,7 +89,6 @@ LIB_LLM_SOURCES := \
     $(LIBDIR)/llm/embeddings.c \
     $(LIBDIR)/llm/embedding_provider.c \
     $(LIBDIR)/llm/embeddings_service.c \
-    $(LIBDIR)/llm/providers/codex_provider.c \
     $(LIBDIR)/llm/providers/openai_provider.c \
     $(LIBDIR)/llm/providers/anthropic_provider.c \
     $(LIBDIR)/llm/providers/local_ai_provider.c \
@@ -191,13 +190,12 @@ LIB_ORCHESTRATOR_SOURCES := \
     $(LIBDIR)/orchestrator/check_runner.c \
     $(LIBDIR)/orchestrator/goal_progress.c
 
-# Auth module (OAuth2 providers, JWT, login orchestration)
+# Auth module (OAuth2 providers, JWT, callback server)
 LIB_AUTH_SOURCES := \
     $(LIBDIR)/auth/jwt_decode.c \
     $(LIBDIR)/auth/openai_oauth_provider.c \
     $(LIBDIR)/auth/oauth_callback_server.c \
-    $(LIBDIR)/auth/oauth_local.c \
-    $(LIBDIR)/auth/openai_login.c
+    $(LIBDIR)/auth/oauth_local.c
 
 # Combined library sources
 LIB_C_SOURCES := $(LIB_IPC_SOURCES) $(LIB_UI_SOURCES) $(LIB_TOOLS_SOURCES) \

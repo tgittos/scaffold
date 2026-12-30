@@ -21,7 +21,6 @@
 #include "../../lib/util/executable_path.h"
 #include "../../lib/util/app_home.h"
 #include "../../lib/util/config.h"
-#include "../../lib/auth/openai_login.h"
 #define LOG_MODULE     LOG_MOD_AGENT
 #define LOG_MODULE_STR "agent"
 #include "../../lib/util/log.h"
@@ -67,14 +66,12 @@ static void print_help(const char *program_name) {
     ui_printf(UI_OUT, "  --log-http-body              Enable raw HTTP body logging (CURLOPT_VERBOSE)\n");
     ui_printf(UI_OUT, "  --no-stream                  Disable response streaming\n");
     ui_printf(UI_OUT, "  --json                       Enable JSON output mode\n");
-    ui_printf(UI_OUT, "  --model <name>               Select model (e.g. gpt-4o)\n");
+    ui_printf(UI_OUT, "  --model <name>               Select model (e.g. gpt-4o, or a model_configs name)\n");
     ui_printf(UI_OUT, "  --context-window <n>         Override context window size (tokens)\n");
     ui_printf(UI_OUT, "  --mode <name>                Start in a mode: default, plan, explore, debug, review\n");
     ui_printf(UI_OUT, "  --home <path>                Override home directory (default: ~/.local/scaffold)\n");
     ui_printf(UI_OUT, "  -p, --prompt <text>          Use custom system prompt (skips default, skills, AGENTS.md)\n");
     ui_printf(UI_OUT, "  --system-prompt-file <path>  Load system prompt from file (read then deleted)\n");
-    ui_printf(UI_OUT, "  --login                      Log in to OpenAI via OAuth (ChatGPT subscription)\n");
-    ui_printf(UI_OUT, "  --logout                     Log out of OpenAI OAuth session\n");
     ui_printf(UI_OUT, "  --check-update               Check for updates and exit\n");
     ui_printf(UI_OUT, "  --update                     Download and apply the latest update, then exit\n");
     ui_printf(UI_OUT, "  --check-plugin-updates       Check for plugin updates and exit\n");
@@ -173,8 +170,6 @@ int main(int argc, char *argv[]) {
     int update_flag = 0;
     int check_plugin_updates_flag = 0;
     int update_plugins_flag = 0;
-    int login_flag = 0;
-    int logout_flag = 0;
     const char *home_dir_override = NULL;
 
     for (int i = 1; i < argc; i++) {
@@ -198,42 +193,9 @@ int main(int argc, char *argv[]) {
         if (strcmp(argv[i], "--update-plugins") == 0) {
             update_plugins_flag = 1;
         }
-        if (strcmp(argv[i], "--login") == 0) {
-            login_flag = 1;
-        }
-        if (strcmp(argv[i], "--logout") == 0) {
-            logout_flag = 1;
-        }
         if (strcmp(argv[i], "--home") == 0 && i + 1 < argc) {
             home_dir_override = argv[i + 1];
         }
-    }
-
-    if (login_flag || logout_flag) {
-        app_home_set_app_name("scaffold");
-        app_home_init(home_dir_override);
-        app_home_ensure_exists();
-        char *db = app_home_path("oauth2.db");
-        int rc;
-        if (logout_flag) {
-            rc = openai_logout(db);
-        } else {
-            rc = openai_login(db);
-            if (rc == 0) {
-                config_init();
-                config_set("api_url", "https://chatgpt.com/backend-api/codex/responses");
-                char *cfg_path = app_home_path("config.json");
-                if (cfg_path) {
-                    config_save_to_file(cfg_path);
-                    free(cfg_path);
-                }
-                config_cleanup();
-                ui_printf(UI_OUT, "API URL set to Codex endpoint.\n");
-            }
-        }
-        free(db);
-        app_home_cleanup();
-        return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     if (check_update_flag || update_flag) {
@@ -727,7 +689,6 @@ int main(int argc, char *argv[]) {
     }
 
     agent_cleanup(&agent);
-    openai_auth_cleanup();
     free(loaded_system_prompt);
     free(stdin_message);
 

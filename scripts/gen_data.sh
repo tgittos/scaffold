@@ -85,9 +85,6 @@ check_output_tail_bytes=$(jq -r '.check_output_tail_bytes' "$DEFAULTS")
 enable_streaming=$(jq -r '.enable_streaming' "$DEFAULTS")
 json_output_mode=$(jq -r '.json_output_mode' "$DEFAULTS")
 check_updates=$(jq -r '.check_updates' "$DEFAULTS")
-model_simple=$(jq -r '.tiers.simple' "$DEFAULTS" | c_escape_value)
-model_standard=$(jq -r '.tiers.standard' "$DEFAULTS" | c_escape_value)
-model_high=$(jq -r '.tiers.high' "$DEFAULTS" | c_escape_value)
 
 bool_to_c() { [ "$1" = "true" ] && echo "1" || echo "0"; }
 
@@ -110,9 +107,6 @@ cat > "$TMP" << HEOF
 #define DEFAULT_ENABLE_STREAMING $(bool_to_c "$enable_streaming")
 #define DEFAULT_JSON_OUTPUT_MODE $(bool_to_c "$json_output_mode")
 #define DEFAULT_CHECK_UPDATES $(bool_to_c "$check_updates")
-#define DEFAULT_MODEL_SIMPLE "${model_simple}"
-#define DEFAULT_MODEL_STANDARD "${model_standard}"
-#define DEFAULT_MODEL_HIGH "${model_high}"
 
 #endif
 HEOF

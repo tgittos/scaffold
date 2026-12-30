@@ -963,6 +963,38 @@ void test_execute_subagent_tool_call_prevents_nesting(void) {
     subagent_manager_cleanup(&manager);
 }
 
+/* The child resolves a model_configs entry itself, so a `model` argument
+ * must reach subagent_spawn() verbatim; resolving it in the parent would
+ * hand the child a bare model ID and lose the entry's api_url and
+ * context_window. Only an omitted argument falls back to the config model. */
+void test_subagent_tool_model_for_spawn_passes_argument_verbatim(void) {
+    const char *path = "test_subagent_model.json";
+    const char *json =
+        "{ \"model\": \"parent-model\", \"model_configs\": "
+        "{ \"local-qwen\": { \"model\": \"qwen3-27b\", "
+        "\"api_url\": \"http://localhost:11434/v1/chat/completions\", "
+        "\"context_window\": 131072 } } }";
+    FILE *out = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(out);
+    TEST_ASSERT_EQUAL_INT((int)strlen(json), (int)fwrite(json, 1, strlen(json), out));
+    fclose(out);
+    TEST_ASSERT_EQUAL_INT(0, config_load_from_file(path));
+
+    /* Sanity: resolving here would change the value, so verbatim is observable. */
+    TEST_ASSERT_EQUAL_STRING("qwen3-27b", config_resolve_model("local-qwen"));
+
+    char *raw = strdup("local-qwen");
+    TEST_ASSERT_NOT_NULL(raw);
+    TEST_ASSERT_TRUE(subagent_tool_model_for_spawn(raw) == raw);
+    free(raw);
+    TEST_ASSERT_EQUAL_STRING("raw-model-id", subagent_tool_model_for_spawn("raw-model-id"));
+    TEST_ASSERT_EQUAL_STRING("parent-model", subagent_tool_model_for_spawn(NULL));
+    TEST_ASSERT_EQUAL_STRING("parent-model", subagent_tool_model_for_spawn(""));
+    TEST_ASSERT_TRUE(subagent_tool_model_for_spawn(NULL) == config_get_string("model"));
+
+    remove(path);
+}
+
 // =========================================================================
 // execute_subagent_status_tool_call() tests
 // =========================================================================
@@ -1407,6 +1439,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_execute_subagent_tool_call_empty_task);
     RUN_TEST(test_execute_subagent_tool_call_success);
     RUN_TEST(test_execute_subagent_tool_call_prevents_nesting);
+    RUN_TEST(test_subagent_tool_model_for_spawn_passes_argument_verbatim);
 
     // execute_subagent_status_tool_call tests
     RUN_TEST(test_execute_subagent_status_tool_call_null_params);

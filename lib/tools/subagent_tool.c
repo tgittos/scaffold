@@ -36,6 +36,12 @@ DARRAY_DEFINE(SubagentArray, Subagent)
  */
 static SubagentManager *g_subagent_manager = NULL;
 
+const char *subagent_tool_model_for_spawn(const char *model_raw) {
+    if (model_raw && strlen(model_raw) > 0)
+        return model_raw;
+    return config_get_string("model");
+}
+
 int subagent_timeout_from_config(void) {
     int timeout = config_get_int("subagent_timeout", SUBAGENT_TIMEOUT_DEFAULT);
     if (timeout < 1 || timeout > SUBAGENT_MAX_TIMEOUT_SEC) {
@@ -585,7 +591,7 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
 
     parameters[2].name = strdup("model");
     parameters[2].type = strdup("string");
-    parameters[2].description = strdup("Model to use for this subagent (e.g. 'simple', 'standard', 'high', or a model ID). Omit to inherit the current model.");
+    parameters[2].description = strdup("Model to use for this subagent (a model config name from model_configs, or a raw model ID). Omit to inherit the current model.");
     parameters[2].enum_values = NULL;
     parameters[2].enum_count = 0;
     parameters[2].required = 0;
@@ -739,12 +745,7 @@ int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result) {
         return 0;
     }
 
-    const char *resolved_model = NULL;
-    if (model_raw && strlen(model_raw) > 0) {
-        resolved_model = config_resolve_model(model_raw);
-    } else {
-        resolved_model = config_get_string("model");
-    }
+    const char *resolved_model = subagent_tool_model_for_spawn(model_raw);
 
     char subagent_id[SUBAGENT_ID_LENGTH + 1];
     int spawn_result = subagent_spawn(g_subagent_manager, task, context, resolved_model, mode, subagent_id);

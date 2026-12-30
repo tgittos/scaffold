@@ -179,7 +179,7 @@ The page the browser shows is `data/oauth/callback.html`, embedded at build time
 
 ### Token storage
 
-Tokens, the registered client and its secret live in `$SCAFFOLD_HOME/oauth2.db` (mode 0600, AES-256-GCM, the store OpenAI login uses). Two rows per server:
+Tokens, the registered client and its secret live in `$SCAFFOLD_HOME/oauth2.db` (mode 0600, AES-256-GCM). Two rows per server:
 
 - provider `mcp-binding`, account `sha256(<canonical server URL>)`: the issuer, token endpoint and client used for that server. A client from dynamic registration is reused while the issuer is unchanged.
 - provider `mcp`, account `sha256(<canonical server URL> "\n" <issuer>)`: the access and refresh tokens.

@@ -110,7 +110,7 @@ typedef struct AgentConfig {
     /** Goal ID for SUPERVISOR mode */
     const char* supervisor_goal_id;
 
-    /** Model override (tier name or raw model ID) from --model flag */
+    /** Model override (model_configs name or raw model ID) from --model flag */
     const char* model_override;
 
     /** Mode the session starts in, from --mode flag */

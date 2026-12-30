@@ -207,7 +207,7 @@ int api_is_context_overflow(const char *error_text, const char *stop_reason,
                             int produced_output)
 {
     static const char *const overflow_markers[] = {
-        "context_length_exceeded",    /* OpenAI, Codex, oMLX */
+        "context_length_exceeded",    /* OpenAI, oMLX */
         "maximum context length",     /* OpenAI, oMLX */
         "prompt is too long",         /* Anthropic, oMLX */
         "exceed_context_size_error",  /* llama.cpp server */

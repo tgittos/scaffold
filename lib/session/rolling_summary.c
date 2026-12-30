@@ -321,10 +321,7 @@ int generate_rolling_summary(const SessionConfig* config,
         .stall_timeout_seconds = DEFAULT_STREAMING_HTTP_CONFIG.stall_timeout_seconds
     };
 
-    char refreshed_key[4096];
-    const char* api_key = llm_client_refresh_credential(refreshed_key, sizeof(refreshed_key)) == 0
-                              ? refreshed_key
-                              : config->api_key;
+    const char* api_key = config->api_key;
     const char* headers[8] = {0};
     if (provider->build_headers != NULL) {
         provider->build_headers(provider, api_key, headers, 8);
