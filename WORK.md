@@ -6,6 +6,7 @@ where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
+<<<<<<< HEAD
 ## 12. Show running subagents and background tasks while a turn runs
 
 **Priority: low** — visibility only; nothing is lost, but during a long turn
@@ -22,6 +23,31 @@ and running tool rows, with elapsed times ticking live.
 
 **Where:** `lib/ui/tui/app/view.cpp` (`agents_row`, `footer_agents`, the
 activity/agents layout in the transcript view).
+=======
+## 12. Subagent spawn cap stays exhausted after all subagents finish
+
+**Priority: high** — blocks subagent-driven execution entirely until the
+counter is cleared, which only a restart seems to do.
+
+**Symptom:** `subagent` spawns are rejected with "Maximum number of
+concurrent subagents (5) reached" even when `/agents` shows no subagents
+running. Every agent dispatched in the session had reached a terminal
+state (completed, failed/interrupted, or timed out), yet repeated spawn
+attempts — including a trivial smoke test — kept hitting the cap.
+
+**Suspected cause:** completed/timed-out agents are not being deregistered
+from the concurrency count, so the counter leaks across the session.
+
+**Expected:** the cap should count only live agents; once all dispatched
+agents finish, a new spawn should succeed.
+
+**Fixed:** the cap counted `SubagentManager.subagents.count` — every entry
+ever spawned — while finished entries stay in the array for
+`subagent_status` lookups. Both cap sites (`prefork_setup()` and the
+limit-error classification in `execute_subagent_tool_call()`) now count
+only `PENDING`/`RUNNING` entries via `subagent_active_count()`. Regression
+test: `test_subagent_spawn_ignores_completed`.
+>>>>>>> 114d4ffe (Fix subagent cap counting finished agents)
 
 ## 11. Ctrl-C cancellation is inconsistent across turns, subagents and background tasks
 

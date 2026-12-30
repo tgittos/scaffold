@@ -428,6 +428,28 @@ void test_subagent_spawn_respects_max_limit(void) {
     SubagentArray_destroy(&manager.subagents);
 }
 
+void test_subagent_spawn_ignores_completed(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 2, 300);  // Max 2 concurrent
+    char id[SUBAGENT_ID_LENGTH + 1];
+
+    // Two finished subagents retained for status lookups must not
+    // consume the concurrent-spawn budget.
+    Subagent done1 = {0};
+    Subagent done2 = {0};
+    done1.status = SUBAGENT_STATUS_COMPLETED;
+    done2.status = SUBAGENT_STATUS_FAILED;
+    SubagentArray_push(&manager.subagents, done1);
+    SubagentArray_push(&manager.subagents, done2);
+
+    int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
+    TEST_ASSERT_EQUAL_INT(0, result);
+    TEST_ASSERT_EQUAL_INT(3, (int)manager.subagents.count);
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_RUNNING, manager.subagents.data[2].status);
+
+    subagent_manager_cleanup(&manager);
+}
+
 void test_subagent_spawn_basic(void) {
     SubagentManager manager;
     subagent_manager_init_with_config(&manager, SUBAGENT_MAX_DEFAULT, SUBAGENT_TIMEOUT_DEFAULT);
@@ -1379,6 +1401,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_subagent_spawn_null_params);
     RUN_TEST(test_subagent_spawn_prevents_nesting);
     RUN_TEST(test_subagent_spawn_respects_max_limit);
+    RUN_TEST(test_subagent_spawn_ignores_completed);
     RUN_TEST(test_subagent_spawn_basic);
     RUN_TEST(test_subagent_spawn_with_context);
     RUN_TEST(test_subagent_spawn_empty_context_treated_as_null);

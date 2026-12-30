@@ -242,12 +242,25 @@ static int register_subagent(SubagentManager *manager, const char id[SUBAGENT_ID
     return 0;
 }
 
+/* Number of subagents still occupying a concurrency slot. Finished
+ * entries stay in the array for status lookups, so the total count
+ * must never be used as the concurrency measure. */
+static size_t subagent_active_count(SubagentManager *manager) {
+    size_t active = 0;
+    for (size_t i = 0; i < manager->subagents.count; i++) {
+        SubagentStatus status = manager->subagents.data[i].status;
+        if (status == SUBAGENT_STATUS_PENDING || status == SUBAGENT_STATUS_RUNNING)
+            active++;
+    }
+    return active;
+}
+
 /* Common pre-fork validation and pipe creation. Returns 0 on success. */
 static int prefork_setup(SubagentManager *manager, char id_out[SUBAGENT_ID_LENGTH + 1],
                           int stdout_pipefd[2]) {
     if (manager->is_subagent_process) return -1;
     if (manager->max_subagents <= 0 ||
-        manager->subagents.count >= (size_t)manager->max_subagents) return -1;
+        subagent_active_count(manager) >= (size_t)manager->max_subagents) return -1;
 
     generate_subagent_id(id_out);
 
@@ -755,7 +768,7 @@ int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result) {
     free(mode);
 
     if (spawn_result != 0) {
-        if ((int)g_subagent_manager->subagents.count >= g_subagent_manager->max_subagents) {
+        if (subagent_active_count(g_subagent_manager) >= (size_t)g_subagent_manager->max_subagents) {
             char error_msg[256];
             snprintf(error_msg, sizeof(error_msg),
                      "{\"error\": \"Maximum number of concurrent subagents (%d) reached\"}",
