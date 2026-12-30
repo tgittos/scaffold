@@ -178,7 +178,19 @@ The built-in `scaffold-docs` skill points scaffold at these docs, which are embe
 
 ## Project-specific prompts (AGENTS.md)
 
-Scaffold reads an `AGENTS.md` file from the current directory and appends it to the system prompt. Use this to give scaffold project-specific context:
+Scaffold reads every `AGENTS.md` that applies to the working directory and appends them to the system prompt. Files are combined broadest first, each introduced by a `## <path>` line naming its source, so the nearest file is the most specific:
+
+1. User-level files, in this order (missing files are skipped):
+   1. `<scaffold home>/AGENTS.md` (default `~/.local/scaffold/AGENTS.md`)
+   2. `~/.agents/AGENTS.md`
+   3. `~/.claude/CLAUDE.md`
+   4. `~/.codex/AGENTS.md`
+   5. `~/.pi/agent/AGENTS.md`
+2. `<dir>/AGENTS.md` for the current directory and its ancestors, outermost first. The walk stops at the nearest git root (inclusive), or at the filesystem root when the current directory is not inside a repository.
+
+A file whose resolved path was already read is skipped, so user-level locations that are symlinks to one dotfiles `AGENTS.md` are read once. At most 32 files are loaded; when that cap binds, user-level files come first and the ancestors nearest the current directory are kept, dropping the outermost ones. `-p`/`--prompt` drops all of them along with the default prompt and skills.
+
+Use it to give scaffold project-specific context:
 
 ```markdown
 # Project: My App
@@ -196,11 +208,11 @@ Scaffold reads an `AGENTS.md` file from the current directory and appends it to 
 
 ### File references
 
-Reference other files in your `AGENTS.md` with `@filename` syntax:
+Reference other files in an `AGENTS.md` with `@filename` syntax:
 
 ```markdown
 See @ARCHITECTURE.md for system design.
 Review @API_SPEC.md for endpoint definitions.
 ```
 
-Referenced files are expanded inline and wrapped in XML tags. Each file is included only once (deduplicated).
+Relative paths are resolved against the directory containing that `AGENTS.md` first, then the current directory. Referenced files are expanded inline and wrapped in XML tags. Within a single file, each referenced path is expanded only once, matched by its literal token spelling.

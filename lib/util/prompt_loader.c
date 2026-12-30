@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <ctype.h>
 #include <sys/utsname.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
 
@@ -158,9 +159,11 @@ static void strbuf_free(StringBuffer *buf) {
 #define MAX_EXPANDED_FILES 32
 
 // Expands @FILENAME references by inlining file contents wrapped in XML tags.
-// Non-recursive: files included this way are not scanned for further @references.
-// De-duplicates: each file is expanded only on first occurrence.
-static char *expand_file_references(const char *content) {
+// Relative names are resolved against base_dir first, then the current
+// directory. Non-recursive: files included this way are not scanned for
+// further @references. De-duplicates within this content by literal token
+// spelling: each file is expanded only on first occurrence.
+static char *expand_file_references(const char *content, const char *base_dir) {
     if (content == NULL) return NULL;
 
     StringBuffer buf;
@@ -207,7 +210,23 @@ static char *expand_file_references(const char *content) {
                     continue;
                 }
 
-                char *file_content = read_file_content(filename);
+                char *file_content = NULL;
+                if (filename[0] == '/') {
+                    file_content = read_file_content(filename);
+                } else if (base_dir != NULL && base_dir[0] != '\0') {
+                    char joined[PATH_MAX];
+                    const char *sep = base_dir[strlen(base_dir) - 1] == '/' ? "" : "/";
+                    int written = snprintf(joined, sizeof(joined), "%s%s%s",
+                                           base_dir, sep, filename);
+                    if (written > 0 && (size_t)written < sizeof(joined)) {
+                        file_content = read_file_content(joined);
+                    }
+                    if (file_content == NULL) {
+                        file_content = read_file_content(filename);
+                    }
+                } else {
+                    file_content = read_file_content(filename);
+                }
 
                 if (file_content != NULL) {
                     if (!strbuf_append_str(&buf, "<file name=\"") ||
@@ -267,6 +286,213 @@ static char *expand_file_references(const char *content) {
     return result;
 }
 
+static bool is_regular_file(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void copy_path(char *dst, const char *src) {
+    size_t len = strlen(src);
+    if (len >= PATH_MAX) len = PATH_MAX - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+// Adds candidate when it is an existing file whose resolved path has not been
+// seen yet; seen/seen_count track the resolved paths already returned.
+static void add_agents_candidate(char paths[][PATH_MAX], size_t max, size_t *count,
+                                 char seen[][PATH_MAX], size_t *seen_count,
+                                 const char *candidate) {
+    if (*count >= max || *seen_count >= max) return;
+    if (!is_regular_file(candidate)) return;
+
+    char resolved[PATH_MAX];
+    if (realpath(candidate, resolved) == NULL) return;
+
+    for (size_t i = 0; i < *seen_count; i++) {
+        if (strcmp(seen[i], resolved) == 0) return;
+    }
+
+    size_t candidate_len = strlen(candidate);
+    if (candidate_len >= PATH_MAX) return;
+    memcpy(paths[*count], candidate, candidate_len + 1);
+    memcpy(seen[*seen_count], resolved, strlen(resolved) + 1);
+    (*count)++;
+    (*seen_count)++;
+}
+
+size_t prompt_loader_agents_files(const char *cwd, const char *app_home,
+                                  const char *user_home,
+                                  char paths[][PATH_MAX], size_t max) {
+    if (paths == NULL || max == 0) return 0;
+    if (max > PROMPT_LOADER_MAX_AGENTS_FILES) max = PROMPT_LOADER_MAX_AGENTS_FILES;
+
+    char (*seen)[PATH_MAX] = calloc(max, sizeof(*seen));
+    if (seen == NULL) return 0;
+
+    size_t count = 0;
+    size_t seen_count = 0;
+
+    char resolved_app_home[PATH_MAX];
+    const char *app_base = app_home;
+    if (app_home != NULL && app_home[0] != '\0' &&
+        realpath(app_home, resolved_app_home) != NULL) {
+        app_base = resolved_app_home;
+    }
+
+    char resolved_user_home[PATH_MAX];
+    const char *user_base = user_home;
+    if (user_home != NULL && user_home[0] != '\0' &&
+        realpath(user_home, resolved_user_home) != NULL) {
+        user_base = resolved_user_home;
+    }
+
+    const struct { const char *base; const char *suffix; } defaults[] = {
+        {app_base, "/AGENTS.md"},
+        {user_base, "/.agents/AGENTS.md"},
+        {user_base, "/.claude/CLAUDE.md"},
+        {user_base, "/.codex/AGENTS.md"},
+        {user_base, "/.pi/agent/AGENTS.md"},
+    };
+    for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+        if (defaults[i].base == NULL || defaults[i].base[0] == '\0') continue;
+        char candidate[PATH_MAX];
+        int written = snprintf(candidate, sizeof(candidate), "%s%s",
+                               defaults[i].base, defaults[i].suffix);
+        if (written > 0 && (size_t)written < sizeof(candidate)) {
+            add_agents_candidate(paths, max, &count, seen, &seen_count, candidate);
+        }
+    }
+
+    if (cwd != NULL && cwd[0] != '\0' && count < max) {
+        char resolved_cwd[PATH_MAX];
+        const char *start = realpath(cwd, resolved_cwd) ? resolved_cwd : cwd;
+        if (start[0] == '/') {
+            char git_root[PATH_MAX];
+            const char *stop_dir = "/";
+            if (project_scope_git_root(start, git_root, sizeof(git_root)) == 0) {
+                stop_dir = git_root;
+            }
+
+            // Only max - count ancestor files can fit. Collect ancestors
+            // innermost-first so that when the cap binds the nearest files are
+            // kept and the outermost (broadest) ones are dropped, then emit the
+            // collected set outermost-first.
+            size_t capacity = max - count;
+            char (*ancestors)[PATH_MAX] = calloc(capacity, sizeof(*ancestors));
+            if (ancestors != NULL) {
+                size_t depth = 0;
+                copy_path(ancestors[depth++], start);
+                while (depth < capacity) {
+                    const char *cur = ancestors[depth - 1];
+                    if (strcmp(cur, "/") == 0 || strcmp(cur, stop_dir) == 0) break;
+
+                    char parent[PATH_MAX];
+                    copy_path(parent, cur);
+                    char *slash = strrchr(parent, '/');
+                    if (slash == NULL) break;
+                    if (slash == parent) parent[1] = '\0';
+                    else *slash = '\0';
+                    copy_path(ancestors[depth++], parent);
+                }
+
+                for (size_t i = depth; i > 0 && count < max; i--) {
+                    const char *dir = ancestors[i - 1];
+                    char candidate[PATH_MAX];
+                    int written;
+                    if (strcmp(dir, "/") == 0) {
+                        written = snprintf(candidate, sizeof(candidate), "/AGENTS.md");
+                    } else {
+                        written = snprintf(candidate, sizeof(candidate), "%s/AGENTS.md", dir);
+                    }
+                    if (written > 0 && (size_t)written < sizeof(candidate)) {
+                        add_agents_candidate(paths, max, &count, seen, &seen_count, candidate);
+                    }
+                }
+                free(ancestors);
+            }
+        }
+    }
+
+    free(seen);
+    return count;
+}
+
+static void trim_trailing_whitespace(char *buffer, size_t *len) {
+    while (*len > 0 && (buffer[*len - 1] == '\n' || buffer[*len - 1] == '\r' ||
+                        buffer[*len - 1] == ' ' || buffer[*len - 1] == '\t')) {
+        buffer[*len - 1] = '\0';
+        (*len)--;
+    }
+}
+
+static char *load_user_instructions(void) {
+    char cwd[PATH_MAX];
+    const char *cwd_ptr = getcwd(cwd, sizeof(cwd)) != NULL ? cwd : NULL;
+
+    char (*files)[PATH_MAX] = calloc(PROMPT_LOADER_MAX_AGENTS_FILES, sizeof(*files));
+    if (files == NULL) return NULL;
+
+    size_t count = prompt_loader_agents_files(cwd_ptr, app_home_get(), getenv("HOME"),
+                                              files, PROMPT_LOADER_MAX_AGENTS_FILES);
+
+    StringBuffer out;
+    if (!strbuf_init(&out, 1024)) {
+        free(files);
+        return NULL;
+    }
+
+    bool any = false;
+    for (size_t i = 0; i < count; i++) {
+        char *content = read_file_content(files[i]);
+        if (content == NULL) continue;
+
+        size_t content_len = strlen(content);
+        trim_trailing_whitespace(content, &content_len);
+        if (content_len == 0) {
+            free(content);
+            continue;
+        }
+
+        char dir[PATH_MAX];
+        copy_path(dir, files[i]);
+        char *slash = strrchr(dir, '/');
+        if (slash != NULL) {
+            if (slash == dir) dir[1] = '\0';
+            else *slash = '\0';
+        } else {
+            dir[0] = '\0';
+        }
+
+        char *expanded = expand_file_references(content, dir);
+        const char *body = expanded != NULL ? expanded : content;
+
+        bool ok = true;
+        if (any) ok = strbuf_append_str(&out, "\n\n");
+        if (ok) {
+            ok = strbuf_append_str(&out, "## ") &&
+                 strbuf_append_str(&out, files[i]) &&
+                 strbuf_append_str(&out, "\n") &&
+                 strbuf_append_str(&out, body);
+        }
+        free(expanded);
+        free(content);
+        if (!ok) {
+            strbuf_free(&out);
+            free(files);
+            return NULL;
+        }
+        any = true;
+    }
+
+    free(files);
+    if (!any) {
+        strbuf_free(&out);
+        return NULL;
+    }
+    return out.data;
+}
+
 char* generate_model_tier_table(void) {
     const char *simple = config_get_string("model_simple");
     const char *standard = config_get_string("model_standard");
@@ -317,41 +543,7 @@ int load_system_prompt(char **prompt_content, const char *live_section) {
 
     *prompt_content = NULL;
 
-    char *user_prompt = NULL;
-    FILE *file = fopen("AGENTS.md", "r");
-
-    if (file != NULL) {
-        if (fseek(file, 0, SEEK_END) == 0) {
-            long file_size = ftell(file);
-            if (file_size != -1 && fseek(file, 0, SEEK_SET) == 0) {
-                char *buffer = malloc((size_t)file_size + 1);
-                if (buffer != NULL) {
-                    size_t bytes_read = fread(buffer, 1, (size_t)file_size, file);
-                    if (bytes_read == (size_t)file_size) {
-                        buffer[file_size] = '\0';
-                        while (file_size > 0 && (buffer[file_size - 1] == '\n' ||
-                                                buffer[file_size - 1] == '\r' ||
-                                                buffer[file_size - 1] == ' ' ||
-                                                buffer[file_size - 1] == '\t')) {
-                            buffer[file_size - 1] = '\0';
-                            file_size--;
-                        }
-
-                        char *expanded = expand_file_references(buffer);
-                        if (expanded != NULL) {
-                            free(buffer);
-                            user_prompt = expanded;
-                        } else {
-                            user_prompt = buffer;
-                        }
-                    } else {
-                        free(buffer);
-                    }
-                }
-            }
-        }
-        fclose(file);
-    }
+    char *user_prompt = load_user_instructions();
 
     char *platform_info = get_platform_info();
     size_t platform_len = platform_info ? strlen(platform_info) : 0;
