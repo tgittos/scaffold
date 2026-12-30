@@ -444,6 +444,7 @@ $(eval $(call def_test_lib,check_runner,orchestrator/test_check_runner,))
 $(eval $(call def_test_lib,goal_progress,agent/test_goal_progress,))
 $(eval $(call def_test_lib,oneshot_wait,agent/test_oneshot_wait,))
 $(eval $(call def_test_lib,self_section,agent/test_self_section,))
+$(eval $(call def_test_lib,session_configurator,agent/test_session_configurator,))
 $(eval $(call def_test_lib,plugin_protocol,plugin/test_plugin_protocol,))
 $(eval $(call def_test_lib,plugin_manager,plugin/test_plugin_manager,))
 $(eval $(call def_test_lib,hook_dispatcher,plugin/test_hook_dispatcher,))
@@ -491,7 +492,8 @@ LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status iterative_loop_hooks \
     slash_commands plugin_command speak_cancel task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context oauth_local image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
-    goap_state check_runner plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap
+    goap_state check_runner plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap \
+    session_configurator
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \

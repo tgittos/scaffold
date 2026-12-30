@@ -111,16 +111,20 @@ non-number/non-positive `context_window` is skipped with a warning and
 never appears in the picker. So is an entry whose `api_url` contains
 `chatgpt.com/backend-api/codex`: that provider is not supported.
 
-`/model <name>` and `--model <name>` resolve a name to its entry first;
-anything else is treated as a raw model ID. Picking an entry applies its
-`model`, `api_url` (when set) and `context_window` (when set, otherwise
-the model registry's window for the session), validates the model ID
-against the resulting URL's provider, and persists only the top-level
-`model`, `api_url` and `context_window` keys when the config file is
+`/model <name>` resolves a name to its entry first; anything else is
+treated as a raw model ID. A live pick applies the entry's `model`,
+`api_url` (when set) and `context_window` (when set, otherwise the
+model registry's window for the session), validates the model ID
+against the resulting URL's provider, and writes the top-level `model`,
+`api_url` and `context_window` keys to the config file when it was
 loaded. Registry-derived windows are not written back. `--model` at
-startup applies the same entry without writing it back, and
-`--context-window` wins over the entry's window at startup. A `models`
-key left in an older config file is silently ignored.
+startup applies only the entry's `model`, `api_url` (when set) and
+`context_window` (when set, otherwise the configured `context_window`;
+8192, the not-configured sentinel, is replaced by the registry window
+for the resulting model). Startup does no provider validation and does
+not write the entry back to the config file, and `--context-window`
+wins over the entry's window at startup. A `models` key left in an
+older config file is silently ignored.
 
 ## Environment variables
 

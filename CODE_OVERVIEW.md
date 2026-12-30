@@ -108,7 +108,7 @@ Generic, CLI-independent components that can be reused. The scaffold CLI is a th
 - **`image_attachment.c/h`** - Image attachment parsing (`@path` references to base64-encoded images) and loading the image a tool result names (`image.path`)
 
 #### `lib/tools/` - Tool System
-- **`tools_system.c/h`** - Core tool registry and execution framework, `generate_tools_json_flat()` for Responses API flat tool format
+- **`tools_system.c/h`** - Core tool registry and execution framework
 - **`tools.h`** - Public tools API header
 - **`tool_result_builder.c/h`** - Standardized tool result construction (builder pattern) with shared error helper
 - **`tool_param_dsl.c/h`** - Declarative table-driven tool parameter registration

@@ -157,7 +157,8 @@ raw model ID keeping the current URL. A pick is rejected, changing
 nothing, when the model ID does not fit the resulting URL's provider
 (a `claude` ID needs an Anthropic URL, and an Anthropic URL needs a
 `claude` ID). A successful pick persists the top-level `model`,
-`api_url` and `context_window` keys to the config file.
+`api_url` and `context_window` keys to the config file when the config
+file was loaded; registry-derived windows are not written back.
 
 ### `/mode` -- Behavioral modes
 
