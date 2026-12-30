@@ -1,5 +1,6 @@
 #include "unity.h"
 #include "util/prompt_loader.h"
+#include "util/config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -934,9 +935,59 @@ void test_agents_md_symlinked_defaults_read_once(void) {
     cleanup_system_prompt(&prompt_content);
 }
 
+void test_generate_model_configs_table_lists_configs(void) {
+    write_text("test_prompt_config.json",
+        "{\"model_configs\": {"
+        "\"local-qwen\": {\"model\": \"qwen3-27b\"},"
+        "\"claude-sonnet\": {\"model\": \"claude-sonnet-4-20250514\"}"
+        "}}");
+
+    // Capture results and clean up before asserting: Unity asserts bail
+    // via longjmp, so asserts before cleanup would leave the global
+    // config initialized and the fixture file behind on failure.
+    int init_rc = config_init();
+    int load_rc = init_rc == 0 ? config_load_from_file("test_prompt_config.json") : -1;
+
+    char *table = generate_model_configs_table();
+    int has_table = table != NULL;
+    int has_header = has_table && strstr(table, "## Model Configs") != NULL;
+    int has_local_qwen = has_table && strstr(table, "local-qwen") != NULL;
+    int has_qwen_model = has_table && strstr(table, "qwen3-27b") != NULL;
+    int has_claude_sonnet = has_table && strstr(table, "claude-sonnet") != NULL;
+    int has_claude_model = has_table && strstr(table, "claude-sonnet-4-20250514") != NULL;
+    int has_model_tiers = has_table && strstr(table, "Model Tiers") != NULL;
+
+    free(table);
+    config_cleanup();
+    unlink("test_prompt_config.json");
+
+    TEST_ASSERT_EQUAL(0, init_rc);
+    TEST_ASSERT_EQUAL(0, load_rc);
+    TEST_ASSERT_TRUE(has_table);
+    TEST_ASSERT_TRUE(has_header);
+    TEST_ASSERT_TRUE(has_local_qwen);
+    TEST_ASSERT_TRUE(has_qwen_model);
+    TEST_ASSERT_TRUE(has_claude_sonnet);
+    TEST_ASSERT_TRUE(has_claude_model);
+    TEST_ASSERT_FALSE(has_model_tiers);
+}
+
+void test_generate_model_configs_table_null_on_empty(void) {
+    // config_init() alone defines no model_configs.
+    int init_rc = config_init();
+    char *table = generate_model_configs_table();
+
+    config_cleanup();
+
+    TEST_ASSERT_EQUAL(0, init_rc);
+    TEST_ASSERT_NULL(table);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
+    RUN_TEST(test_generate_model_configs_table_lists_configs);
+    RUN_TEST(test_generate_model_configs_table_null_on_empty);
     RUN_TEST(test_load_system_prompt_with_null_parameter);
     RUN_TEST(test_load_system_prompt_file_not_exists);
     RUN_TEST(test_load_system_prompt_simple_content);

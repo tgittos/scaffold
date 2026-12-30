@@ -585,7 +585,7 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
 
     parameters[2].name = strdup("model");
     parameters[2].type = strdup("string");
-    parameters[2].description = strdup("Model to use for this subagent (e.g. 'simple', 'standard', 'high', or a model ID). Omit to inherit the current model.");
+    parameters[2].description = strdup("Model to use for this subagent (a model config name from model_configs, or a raw model ID). Omit to inherit the current model.");
     parameters[2].enum_values = NULL;
     parameters[2].enum_count = 0;
     parameters[2].required = 0;

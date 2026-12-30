@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdarg.h>
 #include <ctype.h>
 #include <sys/utsname.h>
 #include <sys/stat.h>
@@ -493,31 +494,45 @@ static char *load_user_instructions(void) {
     return out.data;
 }
 
-char* generate_model_tier_table(void) {
-    const char *simple = config_get_string("model_simple");
-    const char *standard = config_get_string("model_standard");
-    const char *high = config_get_string("model_high");
+static bool append_fmt(char **buf, size_t *len, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int needed = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (needed < 0) return false;
 
-    if (!simple) simple = "o4-mini";
-    if (!standard) standard = "gpt-5-mini-2025-08-07";
-    if (!high) high = "gpt-5.2-2025-12-11";
+    char *grown = realloc(*buf, *len + (size_t)needed + 1);
+    if (!grown) return false;
 
-    const char *format =
-        "\n## Model Tiers\n"
-        "Select a model tier when spawning subagents via the \"model\" parameter.\n"
-        "| Tier | Model |\n"
-        "|------|-------|\n"
-        "| simple | %s |\n"
-        "| standard | %s |\n"
-        "| high | %s |\n";
+    va_start(ap, fmt);
+    vsnprintf(grown + *len, (size_t)needed + 1, fmt, ap);
+    va_end(ap);
+    *buf = grown;
+    *len += (size_t)needed;
+    return true;
+}
 
-    int size = snprintf(NULL, 0, format, simple, standard, high);
-    if (size < 0) return NULL;
+char *generate_model_configs_table(void) {
+    if (config_model_config_count() == 0) return NULL;
 
-    char *result = malloc((size_t)size + 1);
-    if (!result) return NULL;
-
-    snprintf(result, (size_t)size + 1, format, simple, standard, high);
+    char *result = NULL;
+    size_t len = 0;
+    if (!append_fmt(&result, &len,
+                    "\n## Model Configs\n"
+                    "Select a model config when spawning subagents via the \"model\" parameter (a config name or a raw model ID).\n"
+                    "| Name | Model |\n"
+                    "|------|-------|\n")) {
+        free(result);
+        return NULL;
+    }
+    for (size_t i = 0; i < config_model_config_count(); i++) {
+        const model_config_t *entry = config_model_config_at(i);
+        if (!entry || !entry->name || !entry->model) continue;
+        if (!append_fmt(&result, &len, "| %s | %s |\n", entry->name, entry->model)) {
+            free(result);
+            return NULL;
+        }
+    }
     return result;
 }
 
@@ -548,7 +563,7 @@ int load_system_prompt(char **prompt_content, const char *live_section) {
     char *platform_info = get_platform_info();
     size_t platform_len = platform_info ? strlen(platform_info) : 0;
 
-    char *model_table = generate_model_tier_table();
+    char *model_table = generate_model_configs_table();
     size_t model_table_len = model_table ? strlen(model_table) : 0;
 
     char *skills = load_skills_section();
