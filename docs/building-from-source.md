@@ -141,4 +141,4 @@ Version numbers come from git tags. The build generates `build/version.h` from `
 
 ### Releasing
 
-Releases are triggered from the GitHub Actions UI on the `master` branch. Pick a bump type (major/minor/patch) and optionally provide release notes. The workflow handles version calculation, building, testing, tagging, and publishing.
+Releases are cut on `master`: label the release PR `release:patch` (or `release:minor`/`release:major`) and merge it, or trigger the Release workflow from the GitHub Actions UI on `master` with a bump type and optional release notes. A label-triggered release from `develop` skips the test suite (its head already passed CI on `develop`); a hotfix merge and a manual dispatch (with `run_tests` on by default) run it. The workflow handles version calculation, tagging, building, testing when asked, and publishing.

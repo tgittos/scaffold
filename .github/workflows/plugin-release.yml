@@ -89,13 +89,15 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Compute dependency hash
+        id: deps-hash
+        run: echo "hash=$(scripts/deps-hash.sh)" >> "$GITHUB_OUTPUT"
+
       - name: Cache dependencies
         uses: actions/cache@v4
         with:
-          path: |
-            deps/
-            build/
-          key: deps-${{ hashFiles('mk/config.mk', 'mk/deps.mk') }}
+          path: deps/
+          key: deps-${{ steps.deps-hash.outputs.hash }}
           restore-keys: |
             deps-
 
@@ -110,7 +112,7 @@ jobs:
           docker run --rm --privileged \
             -v ${{ github.workspace }}:/workspaces/scaffold \
             -w /workspaces/scaffold \
-            -e PATH="/opt/cosmos/bin:$PATH" \
+            -e PATH="/opt/cosmos/bin:/root/.local/bin:$PATH" \
             scaffold-dev:latest \
             bash -c "make plugins && strings out/plugins/${{ inputs.plugin }} | grep -qxF '${{ steps.version.outputs.version }}'"
 
