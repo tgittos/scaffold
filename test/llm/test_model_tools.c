@@ -69,7 +69,7 @@ void test_registry_max_context_length(void) {
     TEST_ASSERT_EQUAL(128000, detect_model_capabilities(test_registry, "gpt-4")->max_context_length);
     TEST_ASSERT_EQUAL(200000, detect_model_capabilities(test_registry, "claude-3-opus")->max_context_length);
     TEST_ASSERT_EQUAL(32768, detect_model_capabilities(test_registry, "qwen2.5")->max_context_length);
-    TEST_ASSERT_EQUAL(400000, detect_model_capabilities(test_registry, "gpt-5-codex")->max_context_length);
+    TEST_ASSERT_EQUAL(128000, detect_model_capabilities(test_registry, "gpt-5-codex")->max_context_length);
 }
 
 void test_registry_thinking_tags(void) {

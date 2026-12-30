@@ -12,7 +12,6 @@ typedef struct {
 } ModelDataEntry;
 
 static const ModelDataEntry MODEL_DATA[] = {
-    { "codex",    400000, 0, NULL,      NULL },
     { "gpt",      128000, 0, NULL,      NULL },
     { "o1",       200000, 0, NULL,      NULL },
     { "o4",       200000, 0, NULL,      NULL },

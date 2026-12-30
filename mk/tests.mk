@@ -387,7 +387,6 @@ $(eval $(call def_test_lib,embeddings_service_reinit,llm/test_embeddings_service
 $(eval $(call def_test_lib,model_tools,llm/test_model_tools,))
 $(eval $(call def_test_lib,openai_streaming,llm/test_openai_streaming,))
 $(eval $(call def_test_lib,anthropic_streaming,llm/test_anthropic_streaming,))
-$(eval $(call def_test_lib,codex_provider,llm/test_codex_provider,))
 $(eval $(call def_test_lib,messages_array_bug,network/test_messages_array_bug,))
 $(eval $(call def_test_lib,openai_message_format,network/test_openai_message_format,))
 $(eval $(call def_test_lib,effort_config,network/test_effort_config,))
@@ -486,7 +485,7 @@ $(TEST_speaker_TARGET): $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(Z
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
-    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool background_task \
+    openai_streaming anthropic_streaming messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool background_task \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status iterative_loop_hooks \

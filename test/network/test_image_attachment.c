@@ -308,36 +308,6 @@ void test_openai_images_follow_tool_batch(void) {
     cleanup_conversation_history(&history);
 }
 
-void test_codex_images_follow_tool_batch(void) {
-    TEST_ASSERT_EQUAL(0, config_init());
-    LLMProvider *provider = detect_provider_for_url(get_provider_registry(),
-        "https://chatgpt.com/backend-api/codex/responses");
-    TEST_ASSERT_NOT_NULL(provider);
-
-    ConversationHistory history;
-    init_conversation_history(&history);
-    append_tool_message(&history, image_tool_result(test_png_path), "call_1", "read_file");
-    char *payload = provider->build_request_json(provider, "test-model", NULL, &history, "", 100, NULL);
-    cleanup_conversation_history(&history);
-    TEST_ASSERT_NOT_NULL(payload);
-
-    cJSON *root = cJSON_Parse(payload);
-    cJSON *input = cJSON_GetObjectItem(root, "input");
-    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(input));
-    cJSON *output = cJSON_GetArrayItem(input, 0);
-    TEST_ASSERT_EQUAL_STRING("function_call_output", cJSON_GetObjectItem(output, "type")->valuestring);
-    TEST_ASSERT_TRUE(cJSON_IsString(cJSON_GetObjectItem(output, "output")));
-    cJSON *user = cJSON_GetArrayItem(input, 1);
-    TEST_ASSERT_EQUAL_STRING("user", cJSON_GetObjectItem(user, "role")->valuestring);
-    cJSON *image = cJSON_GetArrayItem(cJSON_GetObjectItem(user, "content"), 1);
-    TEST_ASSERT_EQUAL_STRING("input_image", cJSON_GetObjectItem(image, "type")->valuestring);
-    TEST_ASSERT_EQUAL(0, strncmp(cJSON_GetObjectItem(image, "image_url")->valuestring, "data:image/png;base64,", 22));
-
-    cJSON_Delete(root);
-    free(payload);
-    config_cleanup();
-}
-
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_no_images);
@@ -357,6 +327,5 @@ int main(void) {
     RUN_TEST(test_tool_result_without_image);
     RUN_TEST(test_anthropic_tool_result_carries_image);
     RUN_TEST(test_openai_images_follow_tool_batch);
-    RUN_TEST(test_codex_images_follow_tool_batch);
     return UNITY_END();
 }

@@ -6,7 +6,6 @@
 #include "../network/api_common.h"
 #include "../util/ptrarray.h"
 
-#define CODEX_URL_PATTERN    "chatgpt.com/backend-api/codex"
 #define MAX_AUTH_HEADER_SIZE 2200
 
 /* Forward declarations to break cross-layer header dependencies */
@@ -72,7 +71,6 @@ int register_provider(ProviderRegistry* registry, LLMProvider* provider);
 LLMProvider* detect_provider_for_url(ProviderRegistry* registry, const char* api_url);
 void cleanup_provider_registry(ProviderRegistry* registry);
 
-int register_codex_provider(ProviderRegistry* registry);
 int register_openai_provider(ProviderRegistry* registry);
 int register_anthropic_provider(ProviderRegistry* registry);
 int register_local_ai_provider(ProviderRegistry* registry);
