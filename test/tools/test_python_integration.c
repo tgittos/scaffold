@@ -325,6 +325,35 @@ void test_shell_reports_progress_lines(void) {
     python_cleanup_tool_files();
 }
 
+// Test that a NUL byte in output neither kills the reader nor drops later lines
+void test_shell_progress_survives_nul_byte(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+
+    g_progress_count = 0;
+    sys_python_set_progress_sink_for_test(capture_progress);
+
+    ToolCall call = {
+        .id = "shell-nul",
+        .name = "shell",
+        .arguments = "{\"command\": \"printf 'a\\\\000b\\\\nc\\\\n'\"}"
+    };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+
+    sys_python_set_progress_sink_for_test(NULL);
+
+    TEST_ASSERT_EQUAL_INT(2, g_progress_count);
+    TEST_ASSERT_EQUAL_STRING("ab", g_progress_lines[0]);
+    TEST_ASSERT_EQUAL_STRING("c", g_progress_lines[1]);
+    TEST_ASSERT_NOT_NULL(result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "c\\n"), result.result);
+
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+}
+
 static ToolResult run_shell(const char* arguments) {
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
@@ -2442,6 +2471,7 @@ int main(void) {
     RUN_TEST(test_shell_background_refused_without_repl);
     RUN_TEST(test_shell_background_returns_task_id);
     RUN_TEST(test_shell_reports_progress_lines);
+    RUN_TEST(test_shell_progress_survives_nul_byte);
     RUN_TEST(test_shell_tool_cancel_kills_process_group);
     RUN_TEST(test_shell_cancel_kills_group_when_kill_is_interrupted);
     RUN_TEST(test_shell_tool_timeout_kills_process_group);
