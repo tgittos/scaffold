@@ -357,25 +357,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
 
         int slot = compact ? count : i;
 
-        if (!tool_orchestration_can_spawn_subagent(ctx->orchestration, calls[i].name)) {
-            LOG_DEBUG("Skipping duplicate subagent call %d (id=%s)", i, calls[i].id);
-            fill_error_result(&results[slot], calls[i].id,
-                              "{\"error\": \"duplicate_subagent\", \"message\": "
-                              "\"Only one subagent can be spawned per turn. "
-                              "A subagent was already spawned in this batch.\"}");
-            if (!json_mode) {
-                display_streaming_tool_result(calls[i].id, calls[i].name,
-                                              calls[i].arguments,
-                                              "Duplicate subagent blocked", 0);
-            } else {
-                json_output_tool_result(calls[i].id, results[slot].result, 1);
-            }
-            count++;
-            continue;
-        } else if (strcmp(calls[i].name, "subagent") == 0) {
-            LOG_DEBUG("First subagent call (id=%s)", calls[i].id);
-        }
-
         PreScreenEntry* e = &approved[approved_count++];
         e->call_index = i;
         e->slot = slot;

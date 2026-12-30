@@ -94,7 +94,6 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
                     ITERATIVE_LOOP_MAX_ITERATIONS);
             return -1;
         }
-        tool_orchestration_reset_batch(ctx);
         LOG_DEBUG("Tool calling loop iteration %d", loop_count);
         inject_steering(session);
 
