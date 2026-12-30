@@ -26,8 +26,10 @@ case "$flavor" in
     *) echo "Usage: $0 {ensure|tag} [ci|dev]" >&2; exit 2 ;;
 esac
 
+# The repository name matches the repo so GITHUB_TOKEN can publish the package
+# in Actions (it cannot create a package under another name).
 hash=$({ cat .devcontainer/Dockerfile .devcontainer/entrypoint.sh; } | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)
-image="${SCAFFOLD_IMAGE_REPO:-ghcr.io/tgittos/scaffold-dev}:${hash}-${flavor}"
+image="${SCAFFOLD_IMAGE_REPO:-ghcr.io/tgittos/scaffold}:dev-${flavor}-${hash}"
 
 if [ "$action" = "tag" ]; then
     printf '%s\n' "$image"

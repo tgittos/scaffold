@@ -84,8 +84,12 @@ format_duration() {
 # Extract errors from make output
 extract_errors() {
     local output="$1"
-    # Match GCC/Clang error patterns
-    echo "$output" | grep -E '(error:|Error:|ERROR:|undefined reference|multiple definition|fatal error:)' | head -20
+    # Match GCC/Clang error patterns. Drop configure probes that print a
+    # compiler error by design ("checking dynamic linker characteristics...
+    # cosmocc: fatal error: precompiled headers..."), which would otherwise
+    # mask the real failure line.
+    echo "$output" | grep -E '(error:|Error:|ERROR:|undefined reference|multiple definition|fatal error:)' |
+        grep -vE '^checking ' | head -20
 }
 
 # Extract warnings from make output
@@ -237,7 +241,7 @@ main() {
         # Show last lines of output for context if no clear errors found
         if [ -z "$errors" ]; then
             echo "${DIM}Last output:${NC}"
-            echo "$output" | tail -15 | sed 's/^/  /'
+            echo "$output" | tail -30 | sed 's/^/  /'
             echo ""
         fi
 

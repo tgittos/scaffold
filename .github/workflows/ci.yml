@@ -24,4 +24,4 @@ jobs:
     name: CI
     uses: ./.github/workflows/build.yml
     with:
-      build_command: './scripts/build.sh && ./scripts/run_tests.sh -v'
+      build_command: './scripts/build.sh -v && ./scripts/run_tests.sh -v'
