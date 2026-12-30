@@ -133,6 +133,7 @@ static void setup_session(AgentSession* session) {
     free(session->session_data.config.model);
     session->session_data.config.model = strdup("test-model");
     config_set("api_max_retries", "0");
+    if (getenv("REPL_TTY_BANG_CAP")) config_set("tool_result_max_bytes", "1024");
 }
 
 /* The Python shell tool is not linked here; this stands in for its

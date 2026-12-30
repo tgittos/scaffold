@@ -1,4 +1,4 @@
-# ralph Project
+# scaffold Project
 
 Portable C codebase compiled with Cosmopolitan. Source in `src/`, tests in `test/` (using vendored `unity`).
 See `@COSMOPOLITAN.md` for the Cosmopolitan tooling; ARCHITECTURE.md and CODE_OVERVIEW.md document the design (read them on demand — they are deliberately not inlined into the prompt).
@@ -7,7 +7,7 @@ Always update docs (AGENTS.md, ARCHITECTURE.md and CODE_OVERVIEW.md) before you 
 
 ## Build & Run
 
-Run every command in this section through the Docker devcontainer. The Cosmopolitan toolchain exists only inside the container — never search for, download, or install `cosmocc` on the host machine. If it isn't on PATH, that is the expected state; go straight to the docker recipe instead of trying to fix the host. The one exception: if you are already running *inside* the devcontainer (checkout mounted at `/workspaces/ralph`), run the commands directly.
+Run every command in this section through the Docker devcontainer. The Cosmopolitan toolchain exists only inside the container — never search for, download, or install `cosmocc` on the host machine. If it isn't on PATH, that is the expected state; go straight to the docker recipe instead of trying to fix the host. The one exception: if you are already running *inside* the devcontainer (checkout mounted at `/workspaces/scaffold`), run the commands directly.
 
 ```bash
 docker build -t scaffold-dev .devcontainer/   # once; skip if the image already exists
@@ -19,8 +19,8 @@ The wrapper names the container `scaffold-build-<checkout dir>` and mounts the `
 
 ```bash
 docker run --rm --privileged \
-    -v <checkout-path>:/workspaces/ralph \
-    -w /workspaces/ralph \
+    -v <checkout-path>:/workspaces/scaffold \
+    -w /workspaces/scaffold \
     scaffold-dev \
     ./scripts/build.sh
 ```
@@ -163,9 +163,10 @@ valgrind --leak-check=full ./test/test_foo.com.dbg      # x86_64
 - Codex provider uses Responses API (not Chat Completions). Input is a flat array, not messages.
 - A tool result that is a JSON object with `image.path` (`read_file` on a .png/.jpg/.jpeg/.gif/.webp file returns one) sends that file to the model on every request that carries the result, read from disk at request time (`image_attachment_from_tool_result()`): Anthropic as an image block inside the `tool_result`; OpenAI chat, local servers and Codex as one user message after the tool batch, because their tool messages are text-only (oMLX accepts image parts in a tool message but the model never sees them). A file that is gone or over 20 MB sends the text alone.
 - Enter during a running REPL turn steers it: `iterative_loop_run()` appends the line from `session->steering_queue` as a user message at the top of the next round, after the tool batch's results (never mid-stream or between a tool call and its result). Ctrl+C with undelivered lines returns them to the prompt and leaves the turn running, a plugin turn command included: during a turn the REPL's SIGINT handler (`repl_on_ctrl_c()`) only records the press, so the interrupt is never raised. With none, it cancels the turn, and `turn_end` still reaches plugins with `status: interrupted`. `steering_queue` is NULL in one-shot, `--json`, piped input, subagents and supervisors.
+- A REPL line starting with `!` (leading whitespace ignored) runs `/bin/sh -c` on the REPL thread via `process_spawn_shell_capture()` in `lib/util/process_spawn.c` (head of merged stdout+stderr, capped by `tool_result_max_bytes`, timed out by `shell_max_timeout`, process group killed on timeout/interrupt, stdin `/dev/null`). `!command` appends a `Ran \`command\`` user message with the output and starts a continue turn when idle; `!!command` displays output only. During a turn, `!` lines wait on `g_shell_queue` and run when the turn ends, before the next queued input. Interrupted, timed-out and failed-to-start runs append nothing and start no turn. Only the REPL handles `!`.
 - One-shot mode renders no prompt or cursor: `agent_oneshot_turn()` (called by `agent_run()`) calls `ui_set_interactive(0)` before `ui_init()`, so the terminal sink draws the transcript, the streaming answer/thinking tail, running-tool rows, the activity row and the status footer (no prompt, no choice list, no cursor), and `ui_choose()`/`ui_choose_ex()` refuse it like the plain sink. The terminal is never read, so raw mode is never entered and the terminal stays cooked; Ctrl+C reaches it as SIGINT, and `agent_oneshot_turn()` installs `interrupt_init()`'s handler over the embedded Python's (which only Python code would act on), so it cancels the turn and the run exits 130.
-- The interactive REPL renders fullscreen on the alternate screen (`Root` `Mode::Fullscreen`, chosen in `open_tty()` when the sink is interactive): the transcript scrolls in an app-owned `ScrollView`, not the terminal's scrollback. It follows the bottom unless PgUp/PgDn or the mouse wheel (SGR button-event reporting `?1002;1006`, on only while fullscreen) moved it, and then shows a `↓ Jump to latest message · Ctrl+End` pill; Ctrl+End or a click on the pill returns. Because reporting stops the terminal selecting text, `Root` does it: a left-button drag inverts the cells and the release copies their text (OSC 52); a key, click or wheel clears it. Selection covers the visible screen only. Exit, SIGTSTP and fatal signals write `kFullscreenOff` so the main screen comes back; resume repaints through `Root::redraw()`. One-shot runs stay inline.
-- In the REPL, `shell` with `run_in_background: true` (`_ralph_sys.background_start()` → `background_task_start()` in `lib/tools/background_task.c`) and `task_stop` run background tasks: the command runs detached with output in the spill directory, and `background_tasks_poll()` in the REPL loop sends a `task_completion` message when it exits, which reaches the model like a subagent completion; one that arrives during a turn is delivered when the turn ends. Other modes don't poll or register `task_stop`, and `run_in_background` there returns an error.
+- The interactive REPL renders fullscreen on the alternate screen (`Root` `Mode::Fullscreen`, chosen in `open_tty()` when the sink is interactive): the transcript scrolls in an app-owned `ScrollView`, not the terminal's scrollback. It follows the bottom unless PgUp/PgDn or the mouse wheel (SGR button-event reporting `?1002;1006`, on only while fullscreen) moved it, and then shows a `↓ Jump to latest message · Ctrl+End` pill; Ctrl+End or a click on the pill returns. Because reporting stops the terminal selecting text, `Root` does it: a left-button drag inverts the cells and the release copies their text (OSC 52); a key, click or wheel clears it. Selection covers the visible screen only. Exit, SIGTSTP, SIGTERM and fatal signals write `kFullscreenOff` and `kInputModesOff` (bracketed paste and xterm modifyOtherKeys off, terminal-global modes the shell must not inherit; SIGTERM then dies by the signal) so the main screen comes back; after a suspend `RawMode::resume()` re-applies the raw termios (the shell re-cooks the tty while the job is stopped) and the repaint goes through `Root::redraw()`, whose `FullscreenRenderer::enter()` re-requests the kitty, modifyOtherKeys and bracketed-paste modes. One-shot runs stay inline.
+- In the REPL, `shell` with `run_in_background: true` (`_scaffold_sys.background_start()` → `background_task_start()` in `lib/tools/background_task.c`) and `task_stop` run background tasks: the command runs detached with output in the spill directory, and `background_tasks_poll()` in the REPL loop sends a `task_completion` message when it exits, which reaches the model like a subagent completion; one that arrives during a turn is delivered when the turn ends. Other modes don't poll or register `task_stop`, and `run_in_background` there returns an error.
 - Running subagents and background tasks show on the idle activity row (`  1 agent, 1 task: <task>, <command> (2m14s)`) until they finish: the REPL loop passes them (subagents first, then `background_tasks_snapshot()`) to `status_line_update_agents()` on every pass, which forwards to the UI only when the set or elapsed second changes.
 - The iterative loop passes `user_message=""` for follow-up rounds — providers must handle empty strings correctly.
 - `--json` mode is output-only; does not affect API payloads or conversation structure.
@@ -199,6 +200,10 @@ valgrind --leak-check=full ./test/test_foo.com.dbg      # x86_64
 
 Branch all work from `develop`, never `master`, and target PRs at `develop`. `master` only receives releases and hotfixes.
 
+**Worktrees**: Do all feature and fix work in a separate git worktree, never in the main checkout. Fetch first, then create the worktree on a new branch from `origin/develop`, e.g. `git worktree add -b <branch> ../scaffold-<slug> origin/develop`, and build and test inside it (the `scaffold-deps` cache is shared across worktrees). Hotfixes are the exception: branch from `origin/master` and target `master`. Remove the worktree once its PR merges.
+
+**Review before pushing**: Before pushing a branch or opening a PR, spawn a subagent in `review` mode on the diff (`git diff origin/develop...HEAD`; `origin/master...HEAD` for a hotfix) and address its real findings. Do not enable auto-merge until the review is done and its findings are addressed.
+
 ## Versioning & Releases
 
 **Single source of truth**: Git tags (`v*`). The build generates `build/version.h` from `git describe --tags`, providing version string, git hash, and dirty flag. No version numbers in config files.
@@ -215,4 +220,4 @@ Branch all work from `develop`, never `master`, and target PRs at `develop`. `ma
 
 **Dev builds**: On non-tagged commits, `git describe` produces versions like `0.1.0-14-gabcdef`, giving a natural dev version with distance from the last release.
 
-**Build-time version header** (`build/version.h`): Provides `RALPH_VERSION`, `RALPH_GIT_HASH`, `RALPH_GIT_DIRTY`, `RALPH_BUILD_VERSION`. Uses compare-and-swap to avoid unnecessary recompilation.
+**Build-time version header** (`build/version.h`): Provides `SCAFFOLD_VERSION`, `SCAFFOLD_GIT_HASH`, `SCAFFOLD_GIT_DIRTY`, `SCAFFOLD_BUILD_VERSION`. Uses compare-and-swap to avoid unnecessary recompilation.

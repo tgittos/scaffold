@@ -5,12 +5,12 @@
  * to discover the executable location and app home directory.
  *
  * Python Usage:
- *   import _ralph_sys
+ *   import _scaffold_sys
  *
- *   exe = _ralph_sys.get_executable_path()
+ *   exe = _scaffold_sys.get_executable_path()
  *   # exe = "/usr/local/bin/scaffold"
  *
- *   home = _ralph_sys.get_app_home()
+ *   home = _scaffold_sys.get_app_home()
  *   # home = "/home/user/.local/scaffold"
  */
 
@@ -18,7 +18,7 @@
 #define SYS_PYTHON_H
 
 /**
- * Initialize the _ralph_sys Python extension module.
+ * Initialize the _scaffold_sys Python extension module.
  *
  * Must be called before Py_Initialize() to register the module.
  * The module provides:
@@ -30,7 +30,7 @@
 int sys_python_init(void);
 
 /**
- * Test hook: override the sink that _ralph_sys.progress() forwards to.
+ * Test hook: override the sink that _scaffold_sys.progress() forwards to.
  *
  * Pass NULL to restore the default (spinner_set_detail). Not for production
  * use.

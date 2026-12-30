@@ -15,15 +15,15 @@ Scaffold is a portable AI-powered development companion built in C using Cosmopo
 
 ## Build Commands
 
-Always run these commands from the repository root, and always through the Docker devcontainer — the Cosmopolitan toolchain exists only inside the container. Never search for, download, or install `cosmocc` on the host machine; if it isn't on PATH, that is the expected state. The one exception: if you are already running inside the devcontainer (checkout mounted at `/workspaces/ralph`), run the commands directly.
+Always run these commands from the repository root, and always through the Docker devcontainer — the Cosmopolitan toolchain exists only inside the container. Never search for, download, or install `cosmocc` on the host machine; if it isn't on PATH, that is the expected state. The one exception: if you are already running inside the devcontainer (checkout mounted at `/workspaces/scaffold`), run the commands directly.
 
 From the host, build the image once and wrap each command:
 
 ```bash
 docker build -t scaffold-dev .devcontainer/   # skip if the image already exists
 docker run --rm --privileged \
-    -v <checkout-path>:/workspaces/ralph \
-    -w /workspaces/ralph \
+    -v <checkout-path>:/workspaces/scaffold \
+    -w /workspaces/scaffold \
     scaffold-dev \
     ./scripts/build.sh
 ```

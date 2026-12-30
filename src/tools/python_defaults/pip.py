@@ -42,13 +42,13 @@ def _do_install(package, version, force):
 
     Only supports pure-Python (py3-none-any) wheels. C extensions are rejected.
     """
-    import _ralph_http
-    import _ralph_sys
+    import _scaffold_http
+    import _scaffold_sys
 
     if not package:
         return {"success": False, "installed": [], "errors": ["Package name is required for install"]}
 
-    app_home = _ralph_sys.get_app_home()
+    app_home = _scaffold_sys.get_app_home()
     if not app_home:
         return {"success": False, "installed": [], "errors": ["App home not initialized"]}
 
@@ -73,7 +73,7 @@ def _do_install(package, version, force):
             return
 
         simple_url = f"https://pypi.org/simple/{name}/"
-        resp = _ralph_http.get(simple_url, headers=["Accept: text/html"], timeout=30)
+        resp = _scaffold_http.get(simple_url, headers=["Accept: text/html"], timeout=30)
         if not resp.get("ok"):
             errors.append(f"Failed to fetch package index for '{name}': HTTP {resp.get('status', 0)}")
             return
@@ -88,7 +88,7 @@ def _do_install(package, version, force):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = os.path.join(tmpdir, wheel_filename)
-            dl = _ralph_http.download(wheel_url, tmp_path, timeout=120)
+            dl = _scaffold_http.download(wheel_url, tmp_path, timeout=120)
             if not dl.get("ok"):
                 errors.append(f"Failed to download {wheel_filename}")
                 return
@@ -119,9 +119,9 @@ def _do_install(package, version, force):
 
 def _do_list():
     """List all installed pure-Python packages."""
-    import _ralph_sys
+    import _scaffold_sys
 
-    app_home = _ralph_sys.get_app_home()
+    app_home = _scaffold_sys.get_app_home()
     if not app_home:
         return {"packages": [], "count": 0}
 

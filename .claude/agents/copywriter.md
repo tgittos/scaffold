@@ -56,7 +56,7 @@ State which framework you're using and why.
 - **Be concise.** Every sentence earns its place. Short paragraphs (1-3 sentences).
 - **Structure for scanning.** Headers, bullets, short paragraphs.
 - **End with substance, not a CTA.** End with something useful or thought-provoking.
-- **Active voice.** "Ralph builds portable binaries" not "Portable binaries are built by Ralph."
+- **Active voice.** "Scaffold builds portable binaries" not "Portable binaries are built by Scaffold."
 
 ## Content Types
 

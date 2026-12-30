@@ -21,8 +21,11 @@
 #include "../orchestrator/goal_progress.h"
 #include "../services/services.h"
 #include "../ipc/pipe_notifier.h"
+#include "../util/process_spawn.h"
+#include "../util/config.h"
 #include <cJSON.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +43,8 @@ static message_queue_t* g_pending_queue = NULL;
 /* Lines the running turn takes in between tool rounds (session->steering_queue);
  * NULL without the terminal sink, where every line waits for the turn. */
 static message_queue_t* g_steer_queue = NULL;
+/* `!` / `!!` lines typed while a turn runs; run when the turn ends. */
+static message_queue_t* g_shell_queue = NULL;
 /* Whether the running executor turn was opened by the REPL with
  * ui_turn_start (a turn command opens and closes its own). */
 static bool g_repl_owns_turn = false;
@@ -183,9 +188,125 @@ static void submit_plugin_inputs(PluginManager* plugins) {
     }
 }
 
+/* Returns a pointer into line at the command text, or NULL when line is not
+ * a `!` / `!!` line. Sets *share to 1 for `!` and 0 for `!!`. The pointer
+ * may land on the terminating NUL for a bare `!` or `!!`. */
+static const char* parse_bang_line(const char* line, int* share) {
+    while (*line == ' ' || *line == '\t') line++;
+    if (line[0] != '!') return NULL;
+    *share = (line[1] != '!');
+    line += *share ? 1 : 2;
+    while (*line == ' ' || *line == '\t') line++;
+    return line;
+}
+
+/* Takes ownership of line. Runs the command through /bin/sh, displays the
+ * merged output, and for `!` appends the result to conversation history
+ * and starts a continue turn (unless defer_turn: the queue drain decides
+ * on one turn for all queued lines). Returns 1 when a shared result was
+ * appended, else 0. */
+static int run_bang_line(char* line, int defer_turn) {
+    int share = 0;
+    const char* command = parse_bang_line(line, &share);
+    if (command == NULL || *command == '\0') {
+        if (command != NULL) {
+            ui_notice(UI_WARN, "Usage: !command (share output with the model) or !!command (local only)");
+        }
+        free(line);
+        return 0;
+    }
+
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        ui_notice(UI_WARN, "Cannot determine working directory; skipping shell command");
+        free(line);
+        return 0;
+    }
+
+    int cap = config_get_int("tool_result_max_bytes", 32768);
+    if (cap < 1024) cap = 1024;
+    int timeout = config_get_int("shell_max_timeout", 300);
+    if (timeout < 1) timeout = 1;
+    char* buf = malloc((size_t)cap + 1);
+    if (buf == NULL) {
+        ui_notice(UI_WARN, "Out of memory running shell command");
+        free(line);
+        return 0;
+    }
+
+    int exit_status = PROCESS_CHECK_FAILED_TO_START;
+    int truncated = 0;
+    process_spawn_shell_capture(command, cwd, timeout, &exit_status, buf, (size_t)cap + 1, &truncated);
+    /* A Ctrl+C that stopped the command must not instantly stop the next one. */
+    interrupt_clear();
+
+    ui_printf(UI_OUT, "$ %s\n", command);
+    ui_printf(UI_OUT, "%s", buf);
+    if (buf[0] != '\0' && buf[strlen(buf) - 1] != '\n') ui_printf(UI_OUT, "\n");
+    if (truncated) {
+        ui_printf(UI_OUT, "\n[... output truncated at %d bytes]\n", cap);
+    }
+    if (exit_status == PROCESS_CHECK_TIMED_OUT) {
+        ui_printf(UI_OUT, "\n[timed out after %ds]\n", timeout);
+    } else if (exit_status == PROCESS_CHECK_INTERRUPTED) {
+        ui_printf(UI_OUT, "\n[interrupted]\n");
+    } else if (exit_status == PROCESS_CHECK_FAILED_TO_START) {
+        ui_printf(UI_OUT, "\n[failed to start]\n");
+    } else if (exit_status != 0) {
+        ui_printf(UI_OUT, "\n[exit %d]\n", exit_status);
+    }
+    ui_print_flush(UI_OUT);
+
+    int shared = 0;
+    if (share && exit_status != PROCESS_CHECK_TIMED_OUT &&
+        exit_status != PROCESS_CHECK_INTERRUPTED &&
+        exit_status != PROCESS_CHECK_FAILED_TO_START) {
+        size_t text_size = strlen(command) + strlen(buf) + 256;
+        char* text = malloc(text_size);
+        if (text != NULL) {
+            if (buf[0] == '\0') {
+                snprintf(text, text_size, "Ran `%s`\n```\n(no output)\n```", command);
+            } else {
+                snprintf(text, text_size, "Ran `%s`\n```\n%s\n```", command, buf);
+            }
+            /* The transcript says the output was cut; the model must know
+             * too, or a partial result reads as complete. */
+            if (truncated) {
+                size_t len = strlen(text);
+                snprintf(text + len, text_size - len, "\n[... output truncated at %d bytes]", cap);
+            }
+            if (exit_status != 0) {
+                size_t len = strlen(text);
+                snprintf(text + len, text_size - len, "\nCommand exited with code %d", exit_status);
+            }
+            if (append_conversation_message(&g_repl_session->session_data.conversation, "user", text) == 0) {
+                shared = 1;
+            }
+            free(text);
+        }
+    }
+    free(buf);
+    free(line);
+    if (shared && !defer_turn && g_executor != NULL && !async_executor_is_running(g_executor)) {
+        start_continue_turn();
+    }
+    return shared;
+}
+
 static void repl_line_callback(char* line) {
     if (line == NULL) {
         repl_quit();
+        return;
+    }
+
+    int bang_share = 0;
+    if (parse_bang_line(line, &bang_share) != NULL) {
+        if (g_executor != NULL && async_executor_is_running(g_executor)) {
+            message_queue_push(g_shell_queue, line);
+            free(line);
+            return;
+        }
+        run_bang_line(line, 0);
         return;
     }
 
@@ -398,6 +519,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     }
     g_pending_queue = message_queue_create();
     message_queue_observe(g_pending_queue, show_follow_ups, NULL);
+    g_shell_queue = message_queue_create();
     if (tty_input) {
         g_steer_queue = message_queue_create();
         message_queue_observe(g_steer_queue, show_steering, NULL);
@@ -543,6 +665,8 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     g_steer_queue = NULL;
     message_queue_destroy(g_pending_queue);
     g_pending_queue = NULL;
+    message_queue_destroy(g_shell_queue);
+    g_shell_queue = NULL;
     free(g_input_buf);
     g_input_buf = NULL;
     g_input_len = 0;
@@ -603,6 +727,15 @@ static void repl_handle_executor_event(int event) {
         g_repl_owns_turn = false;
     }
 
+    /* `!` lines typed during the turn run now, on the REPL thread, with
+     * defer_turn so no turn starts mid-drain. */
+    bool bang_shared = false;
+    char* bang = message_queue_pop(g_shell_queue);
+    while (bang != NULL) {
+        if (run_bang_line(bang, 1)) bang_shared = true;
+        bang = message_queue_pop(g_shell_queue);
+    }
+
     char* submit = slash_command_take_submit(event);
     if (submit != NULL) {
         start_user_turn(submit);
@@ -612,6 +745,7 @@ static void repl_handle_executor_event(int event) {
 
     if (event == ASYNC_EVENT_INTERRUPTED && g_steer_queue != NULL) {
         restore_queued_input();
+        if (bang_shared) start_continue_turn();
         return;
     }
 
@@ -638,6 +772,10 @@ static void repl_handle_executor_event(int event) {
         return;
     }
 
+    if (bang_shared) {
+        start_continue_turn();
+        return;
+    }
     process_pending_notifications(g_repl_session);
 }
 

@@ -59,4 +59,27 @@ pid_t process_spawn_logged(char *const argv[], const char *log_path);
 int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
                         int *exit_status, char *tail, size_t tail_size);
 
+/**
+ * Run `/bin/sh -c command` in cwd and wait for it, keeping the head of
+ * its combined stdout and stderr in buf.
+ *
+ * Like process_spawn_check, the child runs in its own process group with
+ * stdin from /dev/null and without PYTHONHOME or PYTHONDONTWRITEBYTECODE,
+ * and the whole group is killed with SIGKILL on timeout or when
+ * interrupt_pending() becomes true. Unlike process_spawn_check, which
+ * keeps only the last tail_size bytes, this keeps the first buf_size - 1
+ * bytes and discards the rest, setting *truncated (when non-NULL) to 1
+ * if any output was discarded.
+ *
+ * @param exit_status  Output: the shell's exit code (128 + signal number when
+ *                     a signal killed it), or PROCESS_CHECK_TIMED_OUT,
+ *                     PROCESS_CHECK_INTERRUPTED or PROCESS_CHECK_FAILED_TO_START
+ * @param buf          Output: NUL-terminated head of the combined output
+ * @param buf_size     Size of buf (including space for NUL terminator)
+ * @param truncated    Output (optional): 1 when output was discarded, else 0
+ * @return 0 when exit_status was set, -1 on invalid arguments
+ */
+int process_spawn_shell_capture(const char *command, const char *cwd, int timeout_sec,
+                                int *exit_status, char *buf, size_t buf_size, int *truncated);
+
 #endif /* PROCESS_SPAWN_H */

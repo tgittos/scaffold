@@ -12,6 +12,78 @@ constexpr std::string_view kPasteEnd = "\x1b[201~";
 
 KeyEvent key(KeyCode c, Mods m = {}) { return KeyEvent{c, 0, m, {}}; }
 
+/* The character a shifted printable key inserts, on the US layout:
+ * terminals send either the unshifted base code with the shift flag
+ * (xterm modifyOtherKeys) or the shifted result itself (Kitty CSI u),
+ * so only unshifted bases are remapped. */
+char32_t shift_adjusted(char32_t cp, Mods mods) {
+    if (!mods.shift) return cp;
+    if (cp >= 'a' && cp <= 'z') return cp - 'a' + 'A';
+    switch (cp) {
+        case '1': return '!';
+        case '2': return '@';
+        case '3': return '#';
+        case '4': return '$';
+        case '5': return '%';
+        case '6': return '^';
+        case '7': return '&';
+        case '8': return '*';
+        case '9': return '(';
+        case '0': return ')';
+        case '`': return '~';
+        case '-': return '_';
+        case '=': return '+';
+        case '[': return '{';
+        case ']': return '}';
+        case ';': return ':';
+        case '\'': return '"';
+        case ',': return '<';
+        case '.': return '>';
+        case '/': return '?';
+        case '\\': return '|';
+        default: return cp;
+    }
+}
+
+/* The unshifted base of a shifted key, the inverse of shift_adjusted:
+ * a terminal may send either spelling, and ch must be the same for both
+ * so keymap chords (shift+1, shift+a) match on either. */
+char32_t unshifted(char32_t cp) {
+    if (cp >= 'A' && cp <= 'Z') return cp - 'A' + 'a';
+    switch (cp) {
+        case '!': return '1';
+        case '@': return '2';
+        case '#': return '3';
+        case '$': return '4';
+        case '%': return '5';
+        case '^': return '6';
+        case '&': return '7';
+        case '*': return '8';
+        case '(': return '9';
+        case ')': return '0';
+        case '~': return '`';
+        case '_': return '-';
+        case '+': return '=';
+        case '{': return '[';
+        case '}': return ']';
+        case ':': return ';';
+        case '"': return '\'';
+        case '<': return ',';
+        case '>': return '.';
+        case '?': return '/';
+        case '|': return '\\';
+        default: return cp;
+    }
+}
+
+/* A Char from a CSI u / modifyOtherKeys sequence: ch keeps the base
+ * code point (lower-case for a shifted letter), text holds the bytes
+ * the key inserts. Ctrl letters insert nothing. */
+KeyEvent char_event(char32_t cp, Mods mods) {
+    const char32_t ch = mods.shift ? unshifted(cp) : cp;
+    return KeyEvent{KeyCode::Char, ch, mods, mods.ctrl ? std::string() : encode_utf8(shift_adjusted(cp, mods))};
+}
+
 Mods mods_from(int param) {
     const int bits = param > 0 ? param - 1 : 0;
     return {(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0};
@@ -52,6 +124,16 @@ std::optional<KeyEvent> control_key(unsigned char b) {
     return std::nullopt;
 }
 
+std::optional<InputEvent> codepoint_key(int code, Mods mods) {
+    const char32_t cp = static_cast<char32_t>(code);
+    if (cp == 13) return key(KeyCode::Enter, mods);
+    if (cp == 9) return key(KeyCode::Tab, mods);
+    if (cp == 127) return key(KeyCode::Backspace, mods);
+    if (cp == 27) return key(KeyCode::Escape, mods);
+    if (cp < 0x20 || (cp >= 0x80 && cp <= 0x9F) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return std::nullopt;
+    return char_event(cp, mods);
+}
+
 std::optional<InputEvent> csi_event(std::string_view params, char final, bool& paste_start) {
     if (!params.empty() && params[0] == '<' && (final == 'M' || final == 'm')) {
         const std::vector<int> n = numbers(params.substr(1));
@@ -79,17 +161,18 @@ std::optional<InputEvent> csi_event(std::string_view params, char final, bool& p
         case 'Z': return key(KeyCode::Tab, {.shift = true});
         case 'I': return FocusEvent{true};
         case 'O': return FocusEvent{false};
-        case 'u': {
-            const char32_t cp = static_cast<char32_t>(n[0]);
-            if (cp == 13) return key(KeyCode::Enter, mods);
-            if (cp == 9) return key(KeyCode::Tab, mods);
-            if (cp == 127) return key(KeyCode::Backspace, mods);
-            if (cp == 27) return key(KeyCode::Escape, mods);
-            if (cp < 0x20 || cp > 0x10FFFF) return std::nullopt;
-            return KeyEvent{KeyCode::Char, cp, mods, {}};
-        }
+        case 'u': return codepoint_key(n[0], mods);
         case '~':
             switch (n[0]) {
+                /* xterm modifyOtherKeys: CSI 27;<mods>;<code>~ */
+                case 27:
+                    if (n.size() < 3) return std::nullopt;
+                    return codepoint_key(n[2], mods);
+                /* xterm modifyOtherKeys level 2: Enter, Tab and Backspace
+                 * arrive in this form, with the modifier in n[1]. */
+                case 13: return key(KeyCode::Enter, mods);
+                case 9: return key(KeyCode::Tab, mods);
+                case 127: return key(KeyCode::Backspace, mods);
                 case 1:
                 case 7: return key(KeyCode::Home, mods);
                 case 2: return key(KeyCode::Insert, mods);
@@ -107,7 +190,11 @@ std::optional<InputEvent> csi_event(std::string_view params, char final, bool& p
                 case 23: return key(KeyCode::F11, mods);
                 case 24: return key(KeyCode::F12, mods);
                 case 200: paste_start = true; return std::nullopt;
-                default: return std::nullopt;
+                default:
+                    /* modifyOtherKeys level 2 sends modified printable
+                     * keys here too, e.g. CSI 97;2~ for Shift+a. */
+                    if (n[0] >= 0x20 && n[0] <= 0x7E) return char_event(static_cast<char32_t>(n[0]), mods);
+                    return std::nullopt;
             }
         default: return std::nullopt;
     }

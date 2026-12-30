@@ -101,7 +101,7 @@ static PyObject *build_result_dict(int rc, const struct HTTPResponse *resp) {
 }
 
 /**
- * _ralph_http.get(url, headers=None, timeout=30)
+ * _scaffold_http.get(url, headers=None, timeout=30)
  *
  * Perform an HTTP GET request using the C HTTP client.
  *
@@ -152,7 +152,7 @@ static PyObject *py_http_get(PyObject *self, PyObject *args, PyObject *kwargs) {
 }
 
 /**
- * _ralph_http.post(url, data, headers=None, timeout=30)
+ * _scaffold_http.post(url, data, headers=None, timeout=30)
  *
  * Perform an HTTP POST request using the C HTTP client.
  *
@@ -204,7 +204,7 @@ static PyObject *py_http_post(PyObject *self, PyObject *args, PyObject *kwargs) 
 }
 
 /**
- * _ralph_http.download(url, dest_path, headers=None, timeout=300)
+ * _scaffold_http.download(url, dest_path, headers=None, timeout=300)
  *
  * Download a file from url to dest_path using the C HTTP client.
  * Binary-safe (uses http_download_file, not UTF-8 text decoding).
@@ -283,8 +283,8 @@ static PyMethodDef HttpMethods[] = {
 
 static struct PyModuleDef http_module = {
     PyModuleDef_HEAD_INIT,
-    "_ralph_http",
-    "HTTP client for ralph tools (uses libcurl + mbedtls).",
+    "_scaffold_http",
+    "HTTP client for scaffold tools (uses libcurl + mbedtls).",
     -1,
     HttpMethods,
     NULL,
@@ -293,12 +293,12 @@ static struct PyModuleDef http_module = {
     NULL
 };
 
-PyMODINIT_FUNC PyInit__ralph_http(void) {
+PyMODINIT_FUNC PyInit__scaffold_http(void) {
     return PyModule_Create(&http_module);
 }
 
 int http_python_init(void) {
-    if (PyImport_AppendInittab("_ralph_http", PyInit__ralph_http) == -1) {
+    if (PyImport_AppendInittab("_scaffold_http", PyInit__scaffold_http) == -1) {
         return -1;
     }
     return 0;

@@ -362,7 +362,7 @@ static cJSON* mcp_meta_build(const MCPServerState* server) {
                             server->protocol_version[0] ? server->protocol_version
                                                         : MCP_PROTOCOL_VERSION_MODERN);
     cJSON_AddStringToObject(info, "name", "scaffold");
-    cJSON_AddStringToObject(info, "version", RALPH_VERSION);
+    cJSON_AddStringToObject(info, "version", SCAFFOLD_VERSION);
     cJSON_AddItemToObject(meta, "io.modelcontextprotocol/clientInfo", info);
     cJSON_AddItemToObject(meta, "io.modelcontextprotocol/clientCapabilities", cJSON_CreateObject());
     return meta;

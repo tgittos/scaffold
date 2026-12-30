@@ -20,7 +20,7 @@
  * the provided tool calls, saves results to conversation history, and
  * continues making API calls until no more tool calls are returned.
  *
- * @param session The Ralph session containing config, conversation, and tools
+ * @param session The Scaffold session containing config, conversation, and tools
  * @param tool_calls Array of tool calls to execute
  * @param call_count Number of tool calls in the array
  * @param user_message The original user message (for context in follow-ups)

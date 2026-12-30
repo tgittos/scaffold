@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Compact test harness for ralph
+# Compact test harness for scaffold
 # Runs all tests and outputs results in a compact, readable format
 #
 # Usage:
@@ -276,7 +276,7 @@ run_test() {
 # Main execution
 main() {
     echo ""
-    echo "${BOLD}ralph test suite${NC}"
+    echo "${BOLD}scaffold test suite${NC}"
     echo "${DIM}$(date '+%Y-%m-%d %H:%M:%S')${NC}"
     echo ""
 

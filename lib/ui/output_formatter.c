@@ -747,7 +747,7 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
         success = false;
     }
 
-    if (strcmp(tool_name, "TodoWrite") == 0 && !was_interrupted) {
+    if (strcmp(tool_name, "todo_write") == 0 && !was_interrupted) {
         char summary[256];
         memset(summary, 0, sizeof(summary));
         int task_count = 0;
@@ -794,7 +794,7 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
         }
 
         char line[512];
-        snprintf(line, sizeof(line), TERM_GREEN "✓" TERM_RESET " TodoWrite" TERM_DIM " (%s)" TERM_RESET, summary);
+        snprintf(line, sizeof(line), TERM_GREEN "✓" TERM_RESET " todo_write" TERM_DIM " (%s)" TERM_RESET, summary);
         ui_tool_line(line);
         return;
     }

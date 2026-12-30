@@ -11,7 +11,7 @@ You are an expert code comment auditor for C systems programming. You evaluate c
 
 ## Project Context
 
-**ralph** is a portable C codebase compiled with Cosmopolitan libc.
+**scaffold** is a portable C codebase compiled with Cosmopolitan libc.
 
 - **Layout**: `src/` (application), `lib/` (shared library `libagent.a`), `test/` (Unity-based tests), `mk/` (build config)
 - **Code style**: Memory safety first. Functional C (prefer immutability, small functions). SOLID/DRY. No TODOs or placeholders.

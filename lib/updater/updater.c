@@ -46,7 +46,7 @@ updater_status_t updater_check(updater_release_t *release) {
     memset(release, 0, sizeof(*release));
 
     char user_agent[64];
-    snprintf(user_agent, sizeof(user_agent), "User-Agent: scaffold/%s", RALPH_VERSION);
+    snprintf(user_agent, sizeof(user_agent), "User-Agent: scaffold/%s", SCAFFOLD_VERSION);
 
     const char *headers[] = {
         user_agent,
@@ -87,7 +87,7 @@ updater_status_t updater_check(updater_release_t *release) {
     }
 
     int cmp = semver_compare(remote_major, remote_minor, remote_patch,
-                             RALPH_VERSION_MAJOR, RALPH_VERSION_MINOR, RALPH_VERSION_PATCH);
+                             SCAFFOLD_VERSION_MAJOR, SCAFFOLD_VERSION_MINOR, SCAFFOLD_VERSION_PATCH);
     if (cmp <= 0) {
         cJSON_Delete(json);
         return UP_TO_DATE;
@@ -252,7 +252,7 @@ void updater_check_plugins(const plugin_version_info_t *plugins, int count,
     }
 
     char user_agent[64];
-    snprintf(user_agent, sizeof(user_agent), "User-Agent: scaffold/%s", RALPH_VERSION);
+    snprintf(user_agent, sizeof(user_agent), "User-Agent: scaffold/%s", SCAFFOLD_VERSION);
 
     const char *headers[] = {
         user_agent,

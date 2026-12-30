@@ -11,7 +11,7 @@ You review implementations against their specifications to ensure correctness, c
 
 ## Project Context
 
-**ralph** is a portable C codebase compiled with Cosmopolitan libc.
+**scaffold** is a portable C codebase compiled with Cosmopolitan libc.
 
 - **Layout**: `src/` (application), `lib/` (shared library `libagent.a`), `test/` (Unity-based tests), `mk/` (build config)
 - **Code style**: Memory safety first. Functional C. SOLID/DRY. No TODOs or placeholders.

@@ -11,7 +11,7 @@ You verify that project documentation accurately reflects the current state of t
 
 ## Project Context
 
-**ralph** is a portable C codebase compiled with Cosmopolitan libc.
+**scaffold** is a portable C codebase compiled with Cosmopolitan libc.
 
 - **Layout**: `src/` (application), `lib/` (shared library `libagent.a`), `test/` (Unity-based tests), `mk/` (build config)
 - **Key docs**: `ARCHITECTURE.md` and `CODE_OVERVIEW.md` describe the design

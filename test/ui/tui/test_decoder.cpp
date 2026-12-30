@@ -53,6 +53,114 @@ static void test_csi_and_ss3(void) {
     assert_key(KeyCode::Char, U'a', {.ctrl = true}, only_key("\x1b[97;5u"));
 }
 
+/* Modified Enter/Tab/Backspace in the two encodings terminals use when the
+ * app asks for extended keys: Kitty CSI u, and xterm modifyOtherKeys ~. */
+static void test_modified_enter_tab_backspace(void) {
+    assert_key(KeyCode::Enter, 0, {.shift = true}, only_key("\x1b[13;2u"));
+    assert_key(KeyCode::Enter, 0, {.alt = true}, only_key("\x1b[13;3u"));
+    assert_key(KeyCode::Enter, 0, {}, only_key("\x1b[13;1u"));
+    assert_key(KeyCode::Enter, 0, {.shift = true}, only_key("\x1b[13;2~"));
+    assert_key(KeyCode::Enter, 0, {.ctrl = true}, only_key("\x1b[13;5~"));
+    assert_key(KeyCode::Enter, 0, {}, only_key("\x1b[13;1~"));
+    assert_key(KeyCode::Tab, 0, {.shift = true}, only_key("\x1b[9;2~"));
+    assert_key(KeyCode::Backspace, 0, {.alt = true}, only_key("\x1b[127;3~"));
+}
+
+/* modifyOtherKeys level 2 also sends modified printable keys as
+ * CSI <code>;<mods>~ (and Kitty CSI u does the same), so Shift+a must
+ * arrive as a Char whose text inserts "A", not be dropped. Terminals
+ * disagree on whether the code is the unshifted base (97) or the
+ * shifted result (65); both spellings must decode the same. */
+static void test_modified_ascii_keys(void) {
+    KeyEvent k = only_key("\x1b[97;2~");
+    assert_key(KeyCode::Char, U'a', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("A", k.text.c_str());
+
+    k = only_key("\x1b[65;2~");
+    assert_key(KeyCode::Char, U'a', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("A", k.text.c_str());
+
+    /* Shifted codepoint with no shift flag (caps lock): still inserts. */
+    k = only_key("\x1b[65;1~");
+    assert_key(KeyCode::Char, U'A', {}, k);
+    TEST_ASSERT_EQUAL_STRING("A", k.text.c_str());
+
+    k = only_key("\x1b[97;3~");
+    assert_key(KeyCode::Char, U'a', {.alt = true}, k);
+    TEST_ASSERT_EQUAL_STRING("a", k.text.c_str());
+
+    k = only_key("\x1b[49;2~");
+    assert_key(KeyCode::Char, U'1', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("!", k.text.c_str());
+
+    k = only_key("\x1b[33;2~");
+    assert_key(KeyCode::Char, U'1', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("!", k.text.c_str());
+
+    k = only_key("\x1b[45;2~");
+    assert_key(KeyCode::Char, U'-', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("_", k.text.c_str());
+
+    /* Ctrl+Shift: no insertable text, base ch. */
+    k = only_key("\x1b[65;6u");
+    assert_key(KeyCode::Char, U'a', {.shift = true, .ctrl = true}, k);
+    TEST_ASSERT_EQUAL_STRING("", k.text.c_str());
+
+    /* Non-ASCII CSI u encodes to UTF-8 text. */
+    k = only_key("\x1b[233;1u");
+    assert_key(KeyCode::Char, 0xE9, {}, k);
+    TEST_ASSERT_EQUAL_STRING("\xC3\xA9", k.text.c_str());
+
+    /* C1 controls and surrogates are not characters. */
+    TEST_ASSERT_EQUAL_UINT(0, decode("\x1b[128;1u").size());
+    TEST_ASSERT_EQUAL_UINT(0, decode("\x1b[55296;1u").size());
+
+    /* A ~ code above printable range is still dropped. */
+    TEST_ASSERT_EQUAL_UINT(0, decode("\x1b[11~").size());
+
+    k = only_key("\x1b[32;2~");
+    assert_key(KeyCode::Char, U' ', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING(" ", k.text.c_str());
+
+    /* Ctrl letters carry no insertable text, as plain control bytes do. */
+    k = only_key("\x1b[97;5~");
+    assert_key(KeyCode::Char, U'a', {.ctrl = true}, k);
+    TEST_ASSERT_EQUAL_STRING("", k.text.c_str());
+
+    /* The CSI u form fills text too. */
+    k = only_key("\x1b[97;2u");
+    assert_key(KeyCode::Char, U'a', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("A", k.text.c_str());
+
+    k = only_key("\x1b[65;2u");
+    assert_key(KeyCode::Char, U'a', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("A", k.text.c_str());
+}
+
+/* xterm's default modifyOtherKeys encoding is CSI 27;<mods>;<code>~
+ * (Herdr sends this). */
+static void test_modify_other_keys_27_form(void) {
+    KeyEvent k = only_key("\x1b[27;2;72~");
+    assert_key(KeyCode::Char, U'h', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("H", k.text.c_str());
+
+    k = only_key("\x1b[27;2;104~");
+    assert_key(KeyCode::Char, U'h', {.shift = true}, k);
+    TEST_ASSERT_EQUAL_STRING("H", k.text.c_str());
+
+    k = only_key("\x1b[27;5;99~");
+    assert_key(KeyCode::Char, U'c', {.ctrl = true}, k);
+    TEST_ASSERT_EQUAL_STRING("", k.text.c_str());
+
+    assert_key(KeyCode::Char, U'd', {.ctrl = true}, only_key("\x1b[27;5;100~"));
+    assert_key(KeyCode::Enter, 0, {.shift = true}, only_key("\x1b[27;2;13~"));
+    assert_key(KeyCode::Tab, 0, {.shift = true}, only_key("\x1b[27;2;9~"));
+    assert_key(KeyCode::Backspace, 0, {.alt = true}, only_key("\x1b[27;3;127~"));
+    assert_key(KeyCode::Escape, 0, {.shift = true}, only_key("\x1b[27;2;27~"));
+
+    TEST_ASSERT_EQUAL_UINT(0, decode("\x1b[27;2~").size());
+}
+
 static void test_paste_is_one_event(void) {
     std::vector<InputEvent> ev = decode("\x1b[200~a\nb\x1b[A\x1b[201~");
     TEST_ASSERT_EQUAL_UINT(1, ev.size());
@@ -150,6 +258,9 @@ int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_plain_and_control_keys);
     RUN_TEST(test_csi_and_ss3);
+    RUN_TEST(test_modified_enter_tab_backspace);
+    RUN_TEST(test_modified_ascii_keys);
+    RUN_TEST(test_modify_other_keys_27_form);
     RUN_TEST(test_paste_is_one_event);
     RUN_TEST(test_paste_split_across_feeds);
     RUN_TEST(test_mouse_and_focus);

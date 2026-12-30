@@ -842,6 +842,42 @@ static void test_hangup_ends_repl(void) {
     t.pid = -1;
 }
 
+/* Kitty-protocol terminals keep a keyboard mode stack per screen. Anything
+ * left on the main stack makes the shell receive CSI u keys; anything left
+ * on the alternate stack is inherited by the next full-screen program. */
+static void assert_kitty_stacks_empty(const Tty& t) {
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>1u") != std::string::npos, "kitty keyboard protocol not requested");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, t.vt.kitty_depth(false), "kitty mode left on the main screen");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, t.vt.kitty_depth(true), "kitty mode left on the alternate screen");
+}
+
+/* SIGTERM must hand the terminal back before dying: mouse reporting,
+ * bracketed paste, kitty and modifyOtherKeys off, main screen restored.
+ * Without this the shell inherits the modes and prints SGR mouse
+ * sequences as text. */
+static void test_sigterm_restores_terminal(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1002;1006h") != std::string::npos, "mouse reporting not enabled");
+    kill(t.pid, SIGTERM);
+    int status = -1;
+    pid_t done = 0;
+    /* Drain while waiting: the pty drops unread output when the slave
+     * closes on death, so the off-sequences must be read before then. */
+    for (int i = 0; i < 60 && (done = waitpid(t.pid, &status, WNOHANG)) == 0; i++) {
+        t.pump(50);
+        usleep(10000);
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(t.pid, done, "REPL kept running after SIGTERM");
+    TEST_ASSERT_TRUE_MESSAGE(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM, "REPL did not die by SIGTERM");
+    t.pid = -1;
+    t.pump(100);
+    for (const char* off : {"\x1b[?1002;1006l", "\x1b[?1049l", "\x1b[?2004l", "\x1b[<u", "\x1b[>4;0m"}) {
+        TEST_ASSERT_TRUE_MESSAGE(t.raw.find(off) != std::string::npos, off);
+    }
+    assert_kitty_stacks_empty(t);
+}
+
 /* Without bracketed paste mode the terminal sends each pasted line break as
  * Enter, and every line would go out as its own message. */
 static void test_multiline_paste_is_one_message(void) {
@@ -858,8 +894,24 @@ static void test_shift_enter_inserts_newline(void) {
     Tty& t = open_tty();
     TEST_ASSERT_TRUE(t.wait_for(">"));
     TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>1u") != std::string::npos, "kitty keyboard protocol not requested");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[>4;2m") != std::string::npos, "modifyOtherKeys not requested");
     t.type("one\x1b[13;2utwo");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("  two"), t.screen().c_str());
+    /* The modifyOtherKeys form inserts a newline too. */
+    t.type("\x1b[13;2~three");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("  three"), t.screen().c_str());
+    TEST_ASSERT_EQUAL(0, g_script->calls.load());
+}
+
+/* modifyOtherKeys level 2 sends Shift+a as CSI 97;2~ (or CSI 65;2~);
+ * both must insert a capital, not vanish. */
+static void test_shift_letter_inserts_capital(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("\x1b[97;2~");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> A"), t.screen().c_str());
+    t.type("\x1b[65;2~");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> AA"), t.screen().c_str());
     TEST_ASSERT_EQUAL(0, g_script->calls.load());
 }
 
@@ -904,6 +956,7 @@ static void test_alternate_screen_until_exit(void) {
     TEST_ASSERT_FALSE(t.vt.alt_screen());
     TEST_ASSERT_FALSE(t.vt.mouse());
     TEST_ASSERT_TRUE(t.vt.cursor_visible());
+    assert_kitty_stacks_empty(t);
 }
 
 /* Ctrl+Z hands the main screen back before stopping and re-enters on resume.
@@ -915,12 +968,48 @@ static void test_ctrl_z_leaves_and_reenters_screen(void) {
     const size_t before = t.raw.size();
     t.type("\x1b[122;5u");
     t.pump(500);
-    const size_t off = t.raw.find("\x1b[?1002;1006l\x1b[?1049l", before);
+    const size_t off = t.raw.find("\x1b[<u\x1b[?1002;1006l\x1b[?1049l", before);
     TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, "screen not handed back");
-    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1002;1006h", off) != std::string::npos, "screen not re-entered");
+    const size_t back = t.raw.find("\x1b[?1049h\x1b[?1002;1006h\x1b[>1u", off);
+    TEST_ASSERT_TRUE_MESSAGE(back != std::string::npos, "screen not re-entered");
+    /* modifyOtherKeys and bracketed paste are terminal-global: the shell on
+     * the main screen must not inherit them, and resume must re-request them. */
+    for (const char* seq : {"\x1b[>4;0m", "\x1b[?2004l"}) {
+        const size_t at = t.raw.find(seq, off);
+        TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos && at < back, seq);
+    }
+    for (const char* seq : {"\x1b[>4;2m", "\x1b[?2004h"}) {
+        TEST_ASSERT_TRUE_MESSAGE(t.raw.find(seq, back) != std::string::npos, seq);
+    }
     TEST_ASSERT_TRUE(t.vt.alt_screen());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
     t.assert_prompt_and_footer_at_bottom();
+}
+
+/* Resizes and a suspend/resume repaint the alternate screen without pushing
+ * the kitty mode again, so the one pop on exit empties both stacks. */
+static void test_kitty_mode_balanced_across_resize_and_suspend(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    TEST_ASSERT_EQUAL_INT(1, t.vt.kitty_depth(true));
+    for (unsigned short cols : {70, 60}) {
+        winsize ws{24, cols, 0, 0};
+        ioctl(t.master, TIOCSWINSZ, &ws);
+        t.vt.resize(cols, 24);
+        t.pump(500);
+    }
+    t.type("\x1b[122;5u");
+    t.pump(500);
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(1, t.vt.kitty_depth(true));
+    TEST_ASSERT_EQUAL_INT(0, t.vt.kitty_depth(false));
+    t.type("exit\r");
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(t.pid, &status, WNOHANG) == 0; i++) t.pump(30);
+    t.pid = -1;
+    t.pump(100);
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status), "REPL did not exit");
+    assert_kitty_stacks_empty(t);
 }
 
 /* Scrolled up, a pill offers the way back; Ctrl+End takes it. */
@@ -971,6 +1060,84 @@ static void test_resize_mid_stream(void) {
     TEST_ASSERT_EQUAL_MESSAGE(60, cells, footer.c_str());
 }
 
+/* `!!` runs locally: output is shown, no request reaches the model. */
+static void test_bang_bang_runs_locally_only(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!echo bang-local-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-local-42"), t.screen().c_str());
+    t.pump(300);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* `!` shares its output: the model gets a turn whose request carries it. */
+static void test_bang_shares_output_and_starts_turn(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!echo bang-shared-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("bang-shared-42") != std::string::npos,
+                             g_script->body(0).c_str());
+}
+
+static void test_bang_without_command_shows_usage(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Usage: !command"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+static void test_bang_nonzero_exit_shows_code(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!exit 7\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("[exit 7]"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* A `!!` typed while a turn runs waits for the turn to end, then runs. */
+static void test_bang_queued_during_turn_runs_after(void) {
+    Tty& t = open_tty(1500);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("first\r");
+    t.pump(200);
+    t.type("!!echo bang-after-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-after-42"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+}
+
+/* A shared `!` command whose output is cut at tool_result_max_bytes says so
+ * in the conversation too, not only in the transcript. */
+static void test_bang_truncated_output_tells_model(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_BANG_CAP");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!yes abcdef | head -c 2000\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("[... output truncated at 1024 bytes]") != std::string::npos,
+                             g_script->body(0).c_str());
+}
+
+/* A `!` queued during a turn that is then interrupted still gets its turn. */
+static void test_bang_queued_during_interrupted_turn_starts_turn(void) {
+    Tty& t = open_tty(2000, true);
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("vector_db"), t.screen().c_str());
+    t.type("!echo bang-int-42\r");
+    t.pump(200);
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-int-42"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->calls.load() >= 3, t.screen().c_str());
+}
+
 int main(void) {
     /* The mock server writes replies to clients the tests kill. */
     signal(SIGPIPE, SIG_IGN);
@@ -1008,13 +1175,23 @@ int main(void) {
     RUN_TEST(test_one_shot_renders_no_prompt_or_cursor);
     RUN_TEST(test_one_shot_ctrl_c_cancels);
     RUN_TEST(test_hangup_ends_repl);
+    RUN_TEST(test_sigterm_restores_terminal);
     RUN_TEST(test_multiline_paste_is_one_message);
     RUN_TEST(test_shift_enter_inserts_newline);
+    RUN_TEST(test_shift_letter_inserts_capital);
     RUN_TEST(test_csi_u_ctrl_c_clears_input);
     RUN_TEST(test_idle_ctrl_c_clears_input);
     RUN_TEST(test_resize_mid_stream);
     RUN_TEST(test_alternate_screen_until_exit);
     RUN_TEST(test_ctrl_z_leaves_and_reenters_screen);
+    RUN_TEST(test_kitty_mode_balanced_across_resize_and_suspend);
     RUN_TEST(test_page_up_shows_jump_pill);
+    RUN_TEST(test_bang_bang_runs_locally_only);
+    RUN_TEST(test_bang_shares_output_and_starts_turn);
+    RUN_TEST(test_bang_truncated_output_tells_model);
+    RUN_TEST(test_bang_without_command_shows_usage);
+    RUN_TEST(test_bang_nonzero_exit_shows_code);
+    RUN_TEST(test_bang_queued_during_turn_runs_after);
+    RUN_TEST(test_bang_queued_during_interrupted_turn_starts_turn);
     return UNITY_END();
 }

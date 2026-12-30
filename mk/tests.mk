@@ -1,4 +1,4 @@
-# Test definitions and rules for ralph
+# Test definitions and rules for scaffold
 # Uses explicit templates to reduce repetition while maintaining clarity
 
 UNITY := $(TESTDIR)/unity/unity.c
@@ -63,6 +63,7 @@ $(eval $(call def_test_cxx,theme,ui/tui/test_theme,$(LIBDIR)/ui/tui/style/style.
 $(eval $(call def_test_cxx,theme_load,ui/tui/test_theme_load,$(LIBDIR)/ui/tui/app/config_bridge.o $(TUI_STYLE_OBJECTS) $(LIBDIR)/ui/tui/input/keymap.o $(LIBDIR)/ui/tui/input/decoder.o $(TUI_TEXT_OBJECTS) $(CJSON_LIB)))
 $(eval $(call def_test_cxx,ansi,ui/tui/test_ansi,$(TUI_TEXT_OBJECTS)))
 $(eval $(call def_test_cxx,vt_screen,ui/tui/test_vt_screen,$(VT_SCREEN) $(TUI_TEXT_OBJECTS)))
+$(eval $(call def_test_cxx,raw_mode,ui/tui/test_raw_mode,$(LIBDIR)/ui/tui/term/raw_mode.o))
 $(eval $(call def_test_cxx,cell_buffer,ui/tui/test_cell_buffer,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,differ,ui/tui/test_differ,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,renderers,ui/tui/test_renderers,$(VT_SCREEN) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
@@ -95,14 +96,15 @@ $(TEST_text_c_TARGET): $(TEST_text_c_OBJECTS)
 # MINIMAL TESTS (no external libraries)
 # =============================================================================
 
-$(eval $(call def_test,cli_flags,ralph/test_cli_flags,))
-$(eval $(call def_test,interrupt,ralph/test_interrupt,$(LIBDIR)/util/interrupt.c))
+$(eval $(call def_test,cli_flags,scaffold/test_cli_flags,))
+$(eval $(call def_test,interrupt,scaffold/test_interrupt,$(LIBDIR)/util/interrupt.c))
 $(eval $(call def_test,process_spawn_check,utils/test_process_spawn_check,$(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c))
-$(eval $(call def_test,async_executor,ralph/test_async_executor,$(LIBDIR)/agent/async_executor.c $(LIBDIR)/util/interrupt.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(LIBDIR)/ipc/pipe_notifier.c $(TESTDIR)/stubs/ralph_stub.c $(TESTDIR)/stubs/ui_stub.c))
-$(eval $(call def_test,message_queue,ralph/test_message_queue,$(LIBDIR)/agent/message_queue.c))
+$(eval $(call def_test,process_spawn_shell_capture,utils/test_process_spawn_shell_capture,$(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c))
+$(eval $(call def_test,async_executor,scaffold/test_async_executor,$(LIBDIR)/agent/async_executor.c $(LIBDIR)/util/interrupt.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(LIBDIR)/ipc/pipe_notifier.c $(TESTDIR)/stubs/scaffold_stub.c $(TESTDIR)/stubs/ui_stub.c))
+$(eval $(call def_test,message_queue,scaffold/test_message_queue,$(LIBDIR)/agent/message_queue.c))
 $(eval $(call def_test,pipe_notifier,utils/test_pipe_notifier,$(LIBDIR)/ipc/pipe_notifier.c))
 $(eval $(call def_test,stdin_reader,utils/test_stdin_reader,$(LIBDIR)/util/stdin_reader.c))
-$(eval $(call def_test,agent_identity,ralph/test_agent_identity,$(LIBDIR)/ipc/agent_identity.c))
+$(eval $(call def_test,agent_identity,scaffold/test_agent_identity,$(LIBDIR)/ipc/agent_identity.c))
 $(eval $(call def_test,prompt,utils/test_prompt_loader,$(LIBDIR)/util/prompt_loader.c $(LIBDIR)/util/skills.c $(LIBDIR)/util/project_scope.c $(LIBDIR)/util/app_home.c $(LIBDIR)/util/config.c $(LIBDIR)/util/env_expand.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,app_home,utils/test_app_home,$(LIBDIR)/util/app_home.c))
 $(eval $(call def_test,project_scope,utils/test_project_scope,$(LIBDIR)/util/project_scope.c))
@@ -124,6 +126,9 @@ $(TEST_cli_flags_TARGET): $(TEST_cli_flags_OBJECTS) $(BUILDDIR)/.scaffold-linked
 
 $(TEST_process_spawn_check_TARGET): $(TEST_process_spawn_check_OBJECTS)
 	$(CC) -o $@ $(TEST_process_spawn_check_OBJECTS)
+
+$(TEST_process_spawn_shell_capture_TARGET): $(TEST_process_spawn_shell_capture_OBJECTS)
+	$(CC) -o $@ $(TEST_process_spawn_shell_capture_OBJECTS)
 
 $(TEST_interrupt_TARGET): $(TEST_interrupt_OBJECTS)
 	$(CC) -o $@ $(TEST_interrupt_OBJECTS)
@@ -396,22 +401,22 @@ $(eval $(call def_test_lib,mcp_signin,mcp/test_mcp_signin,$(TESTDIR)/mcp/mock_mc
 $(eval $(call def_test_lib,mcp_oauth_connect,mcp/test_mcp_oauth_connect,$(TESTDIR)/mcp/mock_mcp_http_server.c))
 $(eval $(call def_test_lib,subagent_tool,tools/test_subagent_tool,))
 $(eval $(call def_test_lib,background_task,tools/test_background_task,))
-$(eval $(call def_test_lib,incomplete_task_bug,ralph/test_incomplete_task_bug,))
+$(eval $(call def_test_lib,incomplete_task_bug,scaffold/test_incomplete_task_bug,))
 $(eval $(call def_test_lib,conversation,session/test_conversation_tracker,))
 $(eval $(call def_test_lib,conversation_vdb,session/test_conversation_vector_db,$(TESTDIR)/mock_embeddings.c $(TESTDIR)/mock_embeddings_service.c))
 $(eval $(call def_test_lib,tool_calls_not_stored,session/test_tool_calls_not_stored,$(TESTDIR)/mock_api_server.c $(TESTDIR)/mock_embeddings.c $(TESTDIR)/mock_embeddings_server.c))
 $(eval $(call def_test_lib,document_store,db/test_document_store,))
 $(eval $(call def_test_lib,http,network/test_http_client,))
-$(eval $(call def_test_lib,ralph,ralph/test_ralph,$(TESTDIR)/mock_api_server.c))
-$(eval $(call def_test_lib,iterative_loop_empty,ralph/test_iterative_loop_empty,$(TESTDIR)/mock_api_server.c))
-$(eval $(call def_test_lib,iterative_loop_cancel,ralph/test_iterative_loop_cancel,$(TESTDIR)/mock_api_server.c))
-$(eval $(call def_test_lib,context_overflow,ralph/test_context_overflow,$(TESTDIR)/mock_api_server.c))
-$(eval $(call def_test_lib,iterative_loop_steering,ralph/test_iterative_loop_steering,$(TESTDIR)/mock_api_server.c))
-$(eval $(call def_test_lib,iterative_loop_status,ralph/test_iterative_loop_status,$(TESTDIR)/mock_api_server.c))
-$(eval $(call def_test_lib,iterative_loop_hooks,ralph/test_iterative_loop_hooks,$(TESTDIR)/mock_api_server.c))
-$(eval $(call def_test_lib,message_dispatcher,ralph/test_message_dispatcher,))
-$(eval $(call def_test_lib,message_processor,ralph/test_message_processor,))
-$(eval $(call def_test_lib,recap,ralph/test_recap,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,scaffold,scaffold/test_scaffold,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_empty,scaffold/test_iterative_loop_empty,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_cancel,scaffold/test_iterative_loop_cancel,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,context_overflow,scaffold/test_context_overflow,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_steering,scaffold/test_iterative_loop_steering,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_status,scaffold/test_iterative_loop_status,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,iterative_loop_hooks,scaffold/test_iterative_loop_hooks,$(TESTDIR)/mock_api_server.c))
+$(eval $(call def_test_lib,message_dispatcher,scaffold/test_message_dispatcher,))
+$(eval $(call def_test_lib,message_processor,scaffold/test_message_processor,))
+$(eval $(call def_test_lib,recap,scaffold/test_recap,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,parallel_batch,agent/test_parallel_batch,))
 $(eval $(call def_test_lib,tool_wire_format,agent/test_tool_wire_format,$(TESTDIR)/mock_api_server.c))
 $(eval $(call def_test_lib,model_commands,ui/test_model_commands,))
@@ -497,9 +502,9 @@ $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
 $(TEST_http_TARGET): $(TEST_http_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
 	$(CXX) $(LDFLAGS) -o $@ $(TEST_http_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
 
-# ralph test needs LDFLAGS and mock_api_server
-$(TEST_ralph_TARGET): $(TEST_ralph_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
-	$(CXX) $(LDFLAGS) -o $@ $(TEST_ralph_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
+# scaffold test needs LDFLAGS and mock_api_server
+$(TEST_scaffold_TARGET): $(TEST_scaffold_OBJECTS) $(LIBAGENT) $(ALL_LIBS)
+	$(CXX) $(LDFLAGS) -o $@ $(TEST_scaffold_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
 
 # =============================================================================
 # PYTHON TESTS (need stdlib embedding)
@@ -585,12 +590,12 @@ check-goal-checks-owner:
 # =============================================================================
 
 # Excluded: HTTP (network), Python (embedded stdlib/init), subagent and background_task (fork/exec),
-# threads (message_poller, async_executor), tools_system/ralph (python_interpreter_init),
+# threads (message_poller, async_executor), tools_system/scaffold (python_interpreter_init),
 # recap (uses timeout + SIGPIPE), speak_cancel (forks the plugin, runs a listening socket thread)
 VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_python_tool_TARGET) $(TEST_python_integration_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
-    $(TEST_tools_system_TARGET) $(TEST_ralph_TARGET) $(TEST_recap_TARGET) \
+    $(TEST_tools_system_TARGET) $(TEST_scaffold_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
     $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_speak_cancel_TARGET) $(TEST_turn_end_TARGET) \
     $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)

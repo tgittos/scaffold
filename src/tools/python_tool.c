@@ -167,7 +167,7 @@ int python_interpreter_init(void) {
     /* Set app home for sitecustomize.py to find site-packages */
     const char *app_home = app_home_get();
     if (app_home != NULL) {
-        setenv("_RALPH_APP_HOME", app_home, 1);
+        setenv("_SCAFFOLD_APP_HOME", app_home, 1);
     }
 
     /* C extension modules must be registered before Py_Initialize() */

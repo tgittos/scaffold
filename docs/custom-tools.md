@@ -62,9 +62,9 @@ These are extracted to `~/.local/scaffold/tools/` on first run:
 
 Custom tools have access to three C extension modules:
 
-- **`_ralph_http`** -- HTTP client (get, post, download)
-- **`_ralph_sys`** -- System utilities (get_executable_path, get_app_home, get_config_int)
-- **`tools`** -- Call other scaffold tools (`tools.<name>(**kwargs)`, `tools.call(name, ...)`, `tools.list()`); `_ralph_sys` also exposes `cancelled()` to poll for user interruption
+- **`_scaffold_http`** -- HTTP client (get, post, download)
+- **`_scaffold_sys`** -- System utilities (get_executable_path, get_app_home, get_config_int)
+- **`tools`** -- Call other scaffold tools (`tools.<name>(**kwargs)`, `tools.call(name, ...)`, `tools.list()`); `_scaffold_sys` also exposes `cancelled()` to poll for user interruption
 
 When the user cancels the turn, the running tool function gets `KeyboardInterrupt` at its next Python statement, or once a blocking call such as `time.sleep` returns, and the tool's result is `{"error": "interrupted", "message": "Cancelled by user"}`. Each further Ctrl+C raises it again. Catch it only to clean up, as `shell` does to kill its command.
 

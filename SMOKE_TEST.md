@@ -162,7 +162,7 @@ rm -rf "$WORKDIR"
 ### 19. Todo Tool
 
 - [ ] Ask scaffold to create a todo list for a task
-- [ ] Verify TodoWrite and TodoRead tools are called
+- [ ] Verify todo_write and todo_read tools are called
 - [ ] Ask to check off items
 
 ### 20. Python Tool

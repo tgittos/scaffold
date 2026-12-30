@@ -4,7 +4,7 @@ Build portable Python using Cosmopolitan Libc.
 Creates a fat binary that runs on Linux, macOS, Windows, and BSDs.
 Based on superconfigure's approach.
 
-This build shares dependencies with the main ralph project to avoid
+This build shares dependencies with the main scaffold project to avoid
 rebuilding libraries and ensure compatibility when linking.
 """
 
@@ -24,14 +24,14 @@ PYTHON_URL = f"https://github.com/python/cpython/archive/refs/tags/v{PYTHON_VERS
 ZLIB_VERSION = "1.3.1"
 SQLITE_VERSION = "3450000"
 
-# Share deps with main ralph project to avoid rebuilding
-RALPH_ROOT = Path(__file__).parent.parent.absolute()
+# Share deps with main scaffold project to avoid rebuilding
+SCAFFOLD_ROOT = Path(__file__).parent.parent.absolute()
 
 # Relative DEPDIR/PYTHON_DIR resolve against the repo root.
-DEPS_DIR = RALPH_ROOT / os.environ.get("DEPDIR", "deps")
-PYTHON_BUILD_ROOT = RALPH_ROOT / os.environ.get("PYTHON_DIR", "build")
+DEPS_DIR = SCAFFOLD_ROOT / os.environ.get("DEPDIR", "deps")
+PYTHON_BUILD_ROOT = SCAFFOLD_ROOT / os.environ.get("PYTHON_DIR", "build")
 LOCAL_BUILD_DIR = PYTHON_BUILD_ROOT / "cpython-build"
-RALPH_BUILD_DIR = PYTHON_BUILD_ROOT  # Final outputs (libpython*.a, python-include)
+SCAFFOLD_BUILD_DIR = PYTHON_BUILD_ROOT  # Final outputs (libpython*.a, python-include)
 RESULTS_DIR = LOCAL_BUILD_DIR / "results"
 
 # Shared dependency paths - same as main Makefile
@@ -201,7 +201,7 @@ def build_python(src_dir):
     print_status("Installing Python...", COLOR_YELLOW)
     run_command("make install", cwd=build_dir, env=env)
 
-    # Copy static library to main ralph build directory for linking
+    # Copy static library to main scaffold build directory for linking
     copy_static_library(build_dir, install_dir)
 
     # Find the built python binary (fat APE) and its arch-specific variants
@@ -228,7 +228,7 @@ def build_python(src_dir):
 
 
 def copy_static_library(build_dir, install_dir):
-    """Copy libpython static library to main ralph build directory for linking.
+    """Copy libpython static library to main scaffold build directory for linking.
 
     Creates a complete static library for embedding by:
     1. Copying both x86_64 and aarch64 versions of libpython
@@ -236,9 +236,9 @@ def copy_static_library(build_dir, install_dir):
     """
     print_status("Copying static library to main build directory...", COLOR_YELLOW)
 
-    # Ensure ralph build directory exists
-    RALPH_BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    aarch64_dir = RALPH_BUILD_DIR / ".aarch64"
+    # Ensure scaffold build directory exists
+    SCAFFOLD_BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    aarch64_dir = SCAFFOLD_BUILD_DIR / ".aarch64"
     aarch64_dir.mkdir(parents=True, exist_ok=True)
 
     py_version_short = PYTHON_VERSION[:4]  # e.g., "3.12"
@@ -259,9 +259,9 @@ def copy_static_library(build_dir, install_dir):
         return
 
     # Copy x86_64 library
-    lib_dst_x86 = RALPH_BUILD_DIR / lib_name
+    lib_dst_x86 = SCAFFOLD_BUILD_DIR / lib_name
     shutil.copy2(lib_src_x86, lib_dst_x86)
-    print_status(f"Copied {lib_name} to {RALPH_BUILD_DIR}", COLOR_GREEN)
+    print_status(f"Copied {lib_name} to {SCAFFOLD_BUILD_DIR}", COLOR_GREEN)
 
     # Copy aarch64 library
     if lib_src_aarch64.exists():
@@ -275,9 +275,9 @@ def copy_static_library(build_dir, install_dir):
     # These are needed for static linking/embedding
     _add_module_objects_to_library(build_dir, lib_dst_x86, lib_dst_aarch64 if lib_src_aarch64.exists() else None)
 
-    # Copy Python headers for ralph to include
+    # Copy Python headers for scaffold to include
     include_src = install_dir / "include" / f"python{py_version_short}"
-    include_dst = RALPH_BUILD_DIR / "python-include"
+    include_dst = SCAFFOLD_BUILD_DIR / "python-include"
     if include_src.exists():
         if include_dst.exists():
             shutil.rmtree(include_dst)
@@ -383,7 +383,7 @@ def _configure_paths():
         if d not in known and d.startswith("/zip/"):
             L.append(d)
             known.add(d)
-    app_home = os.environ.get('_RALPH_APP_HOME', '')
+    app_home = os.environ.get('_SCAFFOLD_APP_HOME', '')
     if app_home:
         sp = os.path.join(app_home, 'site-packages')
         if os.path.isdir(sp) and sp not in known:
@@ -473,7 +473,7 @@ def create_fat_binary(fat_python_bin, x86_64_bin, aarch64_bin, install_dir):
     return output_bin
 
 def build_zlib():
-    """Build zlib using cosmocc - shared with main ralph project."""
+    """Build zlib using cosmocc - shared with main scaffold project."""
     # Check if already built by main Makefile
     if ZLIB_LIB.exists():
         print_status(f"Using existing zlib from {ZLIB_DIR}", COLOR_GREEN)
@@ -529,7 +529,7 @@ def main():
     # Download Python source
     src_dir = download_python_source()
 
-    # Build zlib (shared with main ralph project)
+    # Build zlib (shared with main scaffold project)
     print_status("\n=== Building Dependencies ===", COLOR_BLUE)
     build_zlib()
 

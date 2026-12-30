@@ -102,7 +102,7 @@ void tearDown(void) {
 /**
  * Test that assistant messages with tool_calls don't have tool_calls stored in memory.
  *
- * When ralph stores conversation history to the vector database (for long-term memory),
+ * When scaffold stores conversation history to the vector database (for long-term memory),
  * only the user messages and assistant's final response content should be stored.
  * Tool calls are ephemeral implementation details that don't need to be remembered.
  */

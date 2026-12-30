@@ -2,7 +2,7 @@
  * libagent.h - Public API for the agent library
  *
  * This library provides agent creation, configuration, and execution.
- * The ralph CLI binary is a thin wrapper around this library.
+ * The scaffold CLI binary is a thin wrapper around this library.
  *
  * This header defines the public API for embedding agent functionality
  * in other programs or creating custom agent binaries.

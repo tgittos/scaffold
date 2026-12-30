@@ -9,9 +9,9 @@ Builds portable Python using Cosmopolitan Libc. Creates a fat binary that runs o
 - [uv](https://docs.astral.sh/uv) - `curl -LsSf https://astral.sh/uv/install.sh | sh`
 - Cosmopolitan toolchain (cosmocc, cosmoc++, etc.)
 
-## Shared Dependencies with Ralph
+## Shared Dependencies with Scaffold
 
-This build shares dependencies with the main ralph project to avoid rebuilding:
+This build shares dependencies with the main scaffold project to avoid rebuilding:
 
 | Dependency | Version | Path |
 |------------|---------|------|
@@ -36,12 +36,12 @@ cd python && make
 | Output | Location | Description |
 |--------|----------|-------------|
 | `python.com` | `python/python.com` | Portable Python fat binary |
-| `libpython3.12.a` | `build/libpython3.12.a` | Static library for linking with ralph |
+| `libpython3.12.a` | `build/libpython3.12.a` | Static library for linking with scaffold |
 | Python headers | `build/python-include/` | Headers for C/C++ embedding |
 
-## Linking with Ralph
+## Linking with Scaffold
 
-After building Python, ralph can link with the static library:
+After building Python, scaffold can link with the static library:
 
 ```makefile
 PYTHON_LIB = $(BUILDDIR)/libpython3.12.a

@@ -1,6 +1,6 @@
-# Ralph Architecture
+# Scaffold Architecture
 
-Ralph is a portable C-based AI assistant that provides a consistent interface across multiple LLM providers with an extensible tools system, persistent memory capabilities, and semantic document processing.
+Scaffold is a portable C-based AI assistant that provides a consistent interface across multiple LLM providers with an extensible tools system, persistent memory capabilities, and semantic document processing.
 
 ## System Architecture
 
@@ -441,7 +441,7 @@ graph TB
 
 ## MCP Client Architecture
 
-The Model Context Protocol (MCP) client enables Ralph to connect to external tool servers for extended capabilities.
+The Model Context Protocol (MCP) client enables Scaffold to connect to external tool servers for extended capabilities.
 
 ```mermaid
 graph TB
@@ -482,7 +482,7 @@ graph TB
 - **Background Connect**: interactive sessions connect servers on one thread per server after the UI is up (`mcp_client_start_connect()`); each server has a status (connecting, connected, needs authorization, failed, skipped) guarded by `MCPClient.lock`. Connected servers' tools are registered into the tool registry by the turn thread (`session_sync_mcp_tools()`, called from `manage_conversation_tokens()` before every request is built), so the registry is only ever mutated between rounds. One summary notice is printed when all servers settle; stdio servers' stderr goes to `$SCAFFOLD_HOME/logs/mcp-<server>.log`
 - **Namespaced Tools**: MCP tools registered as `mcp_{servername}_{toolname}` to avoid conflicts
 - **Environment Variable Expansion**: Supports `${VAR}` and `${VAR:-default}` in configuration
-- **Graceful Degradation**: MCP is optional; Ralph functions without MCP servers configured
+- **Graceful Degradation**: MCP is optional; Scaffold functions without MCP servers configured
 
 ### MCP Configuration
 MCP servers are configured in `scaffold.config.json`:
@@ -500,7 +500,7 @@ MCP servers are configured in `scaffold.config.json`:
 
 ## Plugin System
 
-Ralph supports a subprocess-based plugin system where plugins are standalone executables deployed to `~/.local/scaffold/plugins/`. The host discovers them at startup, spawns them as long-lived child processes, and communicates via JSON-RPC 2.0 over stdin/stdout. Plugins can register hooks into the agent pipeline and provide custom tools.
+Scaffold supports a subprocess-based plugin system where plugins are standalone executables deployed to `~/.local/scaffold/plugins/`. The host discovers them at startup, spawns them as long-lived child processes, and communicates via JSON-RPC 2.0 over stdin/stdout. Plugins can register hooks into the agent pipeline and provide custom tools.
 
 ```mermaid
 graph TB
@@ -711,7 +711,7 @@ graph TB
 
 ## Streaming Response Architecture
 
-Ralph supports Server-Sent Events (SSE) streaming for real-time response display.
+Scaffold supports Server-Sent Events (SSE) streaming for real-time response display.
 
 ```mermaid
 graph TB
@@ -755,7 +755,7 @@ graph TB
 
 ## Subagent System
 
-Ralph can spawn child processes to execute tasks in parallel.
+Scaffold can spawn child processes to execute tasks in parallel.
 
 ```mermaid
 graph TB
@@ -800,11 +800,11 @@ Each pass of the REPL loop hands the running subagents (task, start time), then 
 
 ## Background Shell Tasks
 
-The `shell` tool's `run_in_background` flag calls `_ralph_sys.background_start()`, which runs `background_task_start()` (`lib/tools/background_task.c`); it fails until the REPL calls `register_background_task_tools()`, which registers `task_stop`. `background_task_start()` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic and Codex request builders. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so `run_in_background` returns an error there and `task_stop` is absent.
+The `shell` tool's `run_in_background` flag calls `_scaffold_sys.background_start()`, which runs `background_task_start()` (`lib/tools/background_task.c`); it fails until the REPL calls `register_background_task_tools()`, which registers `task_stop`. `background_task_start()` starts `sh -c` through `process_spawn_logged()`, in its own session with stdout and stderr in `$TMPDIR/scaffold-tool-output/<pid>/task-N.log`, and returns `{task_id, output_path}` at once. Each pass of the REPL loop calls `background_tasks_poll()`, which reaps finished tasks with `waitpid(WNOHANG)` and sends the session's agent a `task_completion` direct message (exit code or signal, elapsed seconds, output path, last 20 lines). That message travels the subagent completion path: `process_pending_notifications()` shows a one-line notice, adds it to the conversation as a user message through `notification_format_for_llm()` (headed `[harness notice]`, with the task line reading `Background task <id> finished: ...`), and starts a turn. A mid-conversation system message would be dropped by the Anthropic and Codex request builders. While a turn runs the message stays unread in the store; `repl_handle_executor_event()` delivers it when the turn ends and nothing queued starts first. `task_stop` kills the task's process group and returns its last lines without a message. `background_tasks_cleanup()` kills the remaining tasks when the REPL exits. One-shot, subagent, worker and supervisor runs do not poll, so `run_in_background` returns an error there and `task_stop` is absent.
 
 ## Inter-Agent Messaging System
 
-Ralph supports inter-agent communication through a messaging system that enables parent-child and peer-to-peer agent communication.
+Scaffold supports inter-agent communication through a messaging system that enables parent-child and peer-to-peer agent communication.
 
 ```mermaid
 graph TB
@@ -929,13 +929,14 @@ A `goal_state` value of `{"check": "<command>"}` makes that key checked; `true` 
 `repl_run_session()` owns one `async_executor_t` (`lib/agent/async_executor.c/h`) for the session's lifetime, created at the start of the function and destroyed (cancelling any in-flight turn first) when the loop exits. This replaces a synchronous `session_process_message()` call that used to block the entire `select()` loop for a turn's full LLM round-trip plus every tool call.
 
 - **Non-blocking submission**: `repl_line_callback()` (registered with `ui_set_line_handler()`) opens the turn with `ui_turn_start()` and calls `async_executor_start()`/`async_executor_continue()` instead of `session_process_message()`/`session_continue()` directly. Turn commands (`slash_command_is_turn()`, e.g. `/recap`) run through `async_executor_run(slash_command_run_turn)`, which opens and closes its own unsaved turn. If the executor is already running a turn, Enter steers it. A steering line goes on `g_steer_queue`, which the REPL hands the worker as `session->steering_queue`; a follow-up goes on `g_pending_queue`. Both are `lib/agent/message_queue.c/h`, a mutex-protected FIFO whose observer shows its contents (`ui_queued_steering()`, `ui_queued()`) after every change. Turn commands and plugin commands (`slash_command_is_plugin()`) typed during a turn are always follow-ups, so a non-turn plugin command never waits on the REPL thread for a plugin a turn is using; when the turn ends, queued non-turn plugin commands at the head of the queue run before the next follow-up starts. Without the terminal sink there is no steering queue and every line is a follow-up.
+- **Shell escape hatch**: a line starting with `!` (leading whitespace ignored) runs `/bin/sh -c` on the REPL thread through `process_spawn_shell_capture()` (`lib/util/process_spawn.c`), which shares its fork/poll/process-group-kill loop with `process_spawn_check()` but keeps the head of the merged stdout+stderr, capped by `tool_result_max_bytes` (default 32768) and timed out by `shell_max_timeout`; stdin is `/dev/null` and the process group is killed on timeout or interrupt. `!command` appends a `Ran \`command\`` user message with the output to conversation history — with the same `[... output truncated at N bytes]` note the transcript shows when the output was cut, so a partial result never reads as complete — and starts a continue turn when idle; `!!command` displays the output only and never touches history. A `!` line typed during a turn waits on `g_shell_queue` and runs when the turn ends, on the REPL thread, before the next queued input is started; if no queued input starts a turn, a shared result starts one. Interrupted, timed-out and failed-to-start runs are shown in the transcript but append nothing and start no turn. Only the REPL handles `!`; one-shot, subagent, worker and supervisor runs do not.
 - **Steering**: at the top of each round, before the token check and the request, `iterative_loop_run()` takes every steering line (joined with blank lines) and appends it as one user message, shown in the transcript with `ui_steered()`. The conversation then ends with the previous batch's tool results, so a tool call is never separated from its result; nothing is injected mid-stream or after Ctrl+C. A turn whose rounds have no tool calls never reaches the loop, so its steering lines wait for the turn to end. Command handlers print through `ui_printf`, so their output joins the transcript like any other. Raw mode, which also turns on bracketed paste so a multi-line paste submits as one message, is entered only while a line handler is installed, so one-shot runs leave the terminal cooked.
 - **Draining the queue**: the `select()` loop adds `async_executor_get_notify_fd()` to its `fd_set`. When readable, `async_executor_process_events()` returns one of `ASYNC_EVENT_COMPLETE`/`ASYNC_EVENT_ERROR`/`ASYNC_EVENT_INTERRUPTED`; `repl_handle_executor_event()` ends the turn it opened with `ui_turn_end()` (with the error text on failure), then starts the next queued input: all leftover steering lines as one user turn, else the next follow-up, else a turn for agent messages that arrived during the turn (`process_pending_notifications()`). `async_executor_process_events()` takes the executor mutex once after reading the event, so the worker has cleared `running` before a new turn starts. On cancellation nothing starts: undelivered steering lines and follow-ups go back into the prompt, ahead of any text being typed (`ui_input_restore()`).
-- **Terminal UI pump**: the loop also selects on `ui_input_fd()` (stdin, when the terminal sink is active) and `ui_wake_fd()` (signalled whenever any thread posts a UI event), waits at most `ui_timeout_ms()`, and calls `ui_pump()` every iteration. The prompt is the UI's `TextInput`, so typing during a turn keeps its text; without the terminal sink (stdin not a tty, `--json`) the loop reads stdin lines itself. `SIGWINCH` wakes the pump, which re-reads the terminal size. While the terminal sink runs, fd 1 and fd 2 are pipes (`ui_capture_start`): a stray write from a tool, a child process or a library shows up as a transcript line instead of corrupting the screen. The REPL draws fullscreen on the alternate screen: the transcript scrolls inside the app (PgUp/PgDn, mouse wheel, Ctrl+End or the jump pill back to the newest line) instead of the terminal's scrollback, and exit, Ctrl+Z and fatal signals hand the main screen back. One-shot runs render inline, leaving their output in scrollback.
+- **Terminal UI pump**: the loop also selects on `ui_input_fd()` (stdin, when the terminal sink is active) and `ui_wake_fd()` (signalled whenever any thread posts a UI event), waits at most `ui_timeout_ms()`, and calls `ui_pump()` every iteration. The prompt is the UI's `TextInput`, so typing during a turn keeps its text; without the terminal sink (stdin not a tty, `--json`) the loop reads stdin lines itself. `SIGWINCH` wakes the pump, which re-reads the terminal size. While the terminal sink runs, fd 1 and fd 2 are pipes (`ui_capture_start`): a stray write from a tool, a child process or a library shows up as a transcript line instead of corrupting the screen. The REPL draws fullscreen on the alternate screen: the transcript scrolls inside the app (PgUp/PgDn, mouse wheel, Ctrl+End or the jump pill back to the newest line) instead of the terminal's scrollback, and exit, Ctrl+Z and fatal signals hand the main screen back and turn off the terminal-global bracketed-paste and modifyOtherKeys modes the shell must not inherit; after a suspend, `RawMode::resume()` re-applies the raw termios and the repaint re-requests those modes. One-shot runs render inline, leaving their output in scrollback.
 - **One-shot mode**: a one-shot run (`agent_oneshot_turn()`) installs `interrupt_init()`'s SIGINT handler, replacing the one `Py_Initialize()` installed, so Ctrl+C in the cooked terminal cancels the turn (exit 130); it calls `ui_set_interactive(0)` before `ui_init()` and starts a pump thread (`ui_start_thread()`) instead of the REPL loop. The terminal is never read, so the sink renders no prompt, no choice list and no cursor — the transcript, the streaming answer/thinking tail, running-tool rows, the activity row and the status footer are all rendered — and `ui_choose()`/`ui_choose_ex()` refuse it the same way they refuse the plain sink. `ui_set_interactive()` is consumed and reset by `ui_init()` (before anything can throw), so a later init starts interactive again. `ui_input_clear()`/`ui_input_restore()` and `ui_set_line_handler()` are never called, so raw mode is never entered and the terminal stays cooked.
 - **Theme, colour and keys**: when the terminal sink opens it reads the `color` config into the colour-depth detection, loads the `theme` config (built-in, or `themes/<name>.json` under the scaffold home) into the `Root`, and applies the `keybindings` object over the default bindings (`lib/ui/tui/app/config_bridge.cpp`). It opens before the UI lock is taken, so their warnings print to stderr ahead of the UI.
 - **Slash command completion**: `ui.cpp` builds `AppProps.completions` from `SLASH_COMMAND_TABLE`, and the prompt lists the matching commands while the draft is `/` plus one token. Tab completes the highlighted command while the list is shown and otherwise moves focus; Escape dismisses the list.
-- **Ctrl+C is press-sensitive**: raw mode keeps `ISIG`, so Ctrl+C still raises `SIGINT`; a terminal using the kitty keyboard protocol (which `RawMode` requests) sends it as `CSI 99;5u` instead, and `Root` raises `SIGINT` for it. The REPL takes `SIGINT` through `interrupt_set_press_handler(repl_on_ctrl_c)` (`lib/util/interrupt.c`; async-signal-safe). At an idle prompt the handler raises the interrupt, so work on the REPL thread (a non-turn plugin command) stops, and the `select()` loop clears the input with `ui_input_clear()`. During a turn it only records the press and writes a wake pipe the loop selects on, and the loop decides: while lines are queued for the running turn they go back into the prompt and the interrupt is never raised, so the turn or plugin command keeps running; otherwise `async_executor_cancel()` raises it and the turn is cancelled. A press after the turn has settled, before the loop sees its event, is dropped: `async_executor_cancel()` ignores it, so it never cancels the next turn. Each new press, raised or triggered, makes the interrupt pending again even after `interrupt_acknowledge()`, so it cuts the current blocking wait short.
+- **Ctrl+C is press-sensitive**: raw mode keeps `ISIG`, so Ctrl+C still raises `SIGINT`; a terminal using the kitty keyboard protocol (which `FullscreenRenderer` requests on the alternate screen) sends it as `CSI 99;5u`, and one using modifyOtherKeys (which `RawMode` requests and `FullscreenRenderer::enter()` re-requests on resume) as `CSI 27;5;99~`, and `Root` raises `SIGINT` for it. The REPL takes `SIGINT` through `interrupt_set_press_handler(repl_on_ctrl_c)` (`lib/util/interrupt.c`; async-signal-safe). At an idle prompt the handler raises the interrupt, so work on the REPL thread (a non-turn plugin command) stops, and the `select()` loop clears the input with `ui_input_clear()`. During a turn it only records the press and writes a wake pipe the loop selects on, and the loop decides: while lines are queued for the running turn they go back into the prompt and the interrupt is never raised, so the turn or plugin command keeps running; otherwise `async_executor_cancel()` raises it and the turn is cancelled. A press after the turn has settled, before the loop sees its event, is dropped: `async_executor_cancel()` ignores it, so it never cancels the next turn. Each new press, raised or triggered, makes the interrupt pending again even after `interrupt_acknowledge()`, so it cuts the current blocking wait short.
 - **History persistence**: `ui_history_load()`/`ui_history_save()` (`tui::History` over libhistory's file format) run against `app_home_path("history")` at REPL start/exit, only with the terminal sink.
 
 ### Live Progress (REPL)
@@ -1089,7 +1090,7 @@ graph TB
 
 ## Data Persistence Layer
 
-Ralph uses a layered persistence architecture for semantic storage.
+Scaffold uses a layered persistence architecture for semantic storage.
 
 ```mermaid
 graph TB
@@ -1199,14 +1200,14 @@ Todos are scoped via `todo_session_key()` (`lib/tools/todo_tool.c`), which calls
 
 Scripts call other tools through `tools` in `__main__` (glue installed by `tools_python_install()`, backed by the `_scaffold_tools` C module). `execute_python_tool_call()` captures `tool_batch_current_session()` (a thread-local set by `tool_batch_dispatch()`) for the script's duration, so threads the script starts can call tools too. Each call releases the GIL and runs `tool_batch_dispatch()`; a nested Python file tool retakes the GIL with `PyGILState_Ensure()` on the same thread. Tools not marked `thread_safe` take a recursive lock, so concurrent script threads never run them in parallel. Results are returned uncapped as `(success, text)` and parsed to JSON in Python; `python` is refused, and `interrupt_pending()` or `python_execution_timed_out()` raise `KeyboardInterrupt` before the next call.
 
-Cancelling a turn stops Python tool code that never polls `_ralph_sys.cancelled()`. `execute_python_file_tool_call()` and `run_python_code()` register the calling thread (`python_tool_run_begin()`/`python_tool_run_end()`, with the GIL held) for the length of the call. `interrupt_handler_trigger()` writes a byte to the pipe from `interrupt_wake_fd()`, which is async-signal-safe; a watcher thread started by the first registration reads it, takes the GIL and calls `PyThreadState_SetAsyncExc(thread, KeyboardInterrupt)` for every registered run, on every raise, so code that swallowed one `KeyboardInterrupt` still stops on the next press. A run registered while the interrupt is already raised gets it at once. The exception lands at the thread's next bytecode, so a pure-Python loop or `os.walk` stops within milliseconds, while a blocking C call (`time.sleep`, a single long `re` match) finishes first. A `KeyboardInterrupt` while `interrupt_requested()` makes the tool return `TOOL_BATCH_INTERRUPTED_RESULT`, with the script's `stdout` added for `python`; one without it (a `python` timeout's `PyErr_SetInterrupt()`, or the tool raising it) stays an ordinary failure. `python_tool_run_end()` clears a pending exception the thread did not consume; when a nested file tool ends inside a `python` script on the same thread, the exception is raised again for the script.
+Cancelling a turn stops Python tool code that never polls `_scaffold_sys.cancelled()`. `execute_python_file_tool_call()` and `run_python_code()` register the calling thread (`python_tool_run_begin()`/`python_tool_run_end()`, with the GIL held) for the length of the call. `interrupt_handler_trigger()` writes a byte to the pipe from `interrupt_wake_fd()`, which is async-signal-safe; a watcher thread started by the first registration reads it, takes the GIL and calls `PyThreadState_SetAsyncExc(thread, KeyboardInterrupt)` for every registered run, on every raise, so code that swallowed one `KeyboardInterrupt` still stops on the next press. A run registered while the interrupt is already raised gets it at once. The exception lands at the thread's next bytecode, so a pure-Python loop or `os.walk` stops within milliseconds, while a blocking C call (`time.sleep`, a single long `re` match) finishes first. A `KeyboardInterrupt` while `interrupt_requested()` makes the tool return `TOOL_BATCH_INTERRUPTED_RESULT`, with the script's `stdout` added for `python`; one without it (a `python` timeout's `PyErr_SetInterrupt()`, or the tool raising it) stays an ordinary failure. `python_tool_run_end()` clears a pending exception the thread did not consume; when a nested file tool ends inside a `python` script on the same thread, the exception is raised again for the script.
 
-File tools are invoked through `_ralph_invoke(name, args_json)`, defined in `__main__` once by `python_load_tool_files()`. It decodes the JSON arguments (dropping top-level nulls so defaults apply), calls the tool function, and returns the JSON result envelope as its return value. Each call's state stays in its own Python frame, so concurrent file-tool calls on different threads never see each other's results.
+File tools are invoked through `_scaffold_invoke(name, args_json)`, defined in `__main__` once by `python_load_tool_files()`. It decodes the JSON arguments (dropping top-level nulls so defaults apply), calls the tool function, and returns the JSON result envelope as its return value. Each call's state stays in its own Python frame, so concurrent file-tool calls on different threads never see each other's results.
 
 ### Python File Tools (10 embedded default tools from `src/tools/python_defaults/`)
 The binary's embedded zip (`scripts/embed_python.py`, mounted at `/zip`) holds the Python stdlib (`lib/`), these default tools (`python_defaults/`), the user docs (`docs/`) and the built-in skills from `data/skills/` (`skills/`); the skills scanner reads `/zip/skills` as its lowest-precedence root and `read_file` reads `/zip/...` paths like any other file.
 
-On init, an installed default tool file is replaced with the embedded version when its SHA-256 matches a previously shipped version (`SHIPPED_DEFAULT_TOOLS`); edited files are left alone. Hashes of replaced versions must be appended to the table when a default tool changes.
+On init, default tools are extracted from the embedded zip into `~/.local/scaffold/tools/` as real files, and a `.scaffold-manifest.json` records the SHA-256 of every file as last installed by us. An installed file whose hash still matches its manifest entry, or which has no manifest entry at all (extracted before manifests existed), is unmodified and is refreshed from the embedded version; only a file whose hash differs from its recorded entry is a proven user edit and is left alone. A corrupt manifest, or one that exists but cannot be opened, fails closed (existing files preserved, missing files installed, manifest not rewritten). Manifest entries for tools no longer shipped are retired only when the file still matches the recorded hash.
 
 - **`read_file`**: Read file contents with line numbers, returns dict with content/total_lines/range
 - **`write_file`**: Write or append content to file (mode: "write" or "append")
@@ -1227,8 +1228,8 @@ On init, an installed default tool file is replaced with the embedded version wh
 - **`messaging`**: Inter-agent messaging (operation: send_message, check_messages, subscribe_channel, publish_channel, check_channel_messages, get_agent_info)
 
 ### Todo Tools (2 tools)
-- **`TodoWrite`**: Create, update status/priority, delete, or bulk set todos
-- **`TodoRead`**: List and filter todos by status and priority
+- **`todo_write`**: Create, update status/priority, delete, or bulk set todos
+- **`todo_read`**: List and filter todos by status and priority
 
 ### GOAP Tool (1 dispatch tool)
 - **`goap`**: Goal/action management for supervisors (operation: get_goal, list_actions, create_goal, create_actions, update_action, dispatch_action, update_world_state, check_complete, get_action_results, save_plan_document). `check_complete` runs a goal's checked assertions and completes the goal when they pass
@@ -1262,8 +1263,8 @@ src/
 │   ├── python_tool.c/h     # Embedded Python interpreter
 │   ├── python_tool_files.c/h # Python file-based tools
 │   ├── python_extension.c/h  # Tool extension interface for Python
-│   ├── http_python.c/h     # Python extension for C HTTP client (_ralph_http module)
-│   ├── sys_python.c/h      # Python extension for system info (_ralph_sys module)
+│   ├── http_python.c/h     # Python extension for C HTTP client (_scaffold_http module)
+│   ├── sys_python.c/h      # Python extension for system info (_scaffold_sys module)
 │   ├── tools_python.c/h    # Python extension for calling tools from scripts (_scaffold_tools module, `tools` object)
 │   └── python_defaults/    # Default Python tool files
 │       ├── read_file.py

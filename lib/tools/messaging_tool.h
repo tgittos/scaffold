@@ -4,7 +4,7 @@
 #include "tools_system.h"
 #include "../services/services.h"
 
-#define RALPH_PARENT_AGENT_ID_ENV "RALPH_PARENT_AGENT_ID"
+#define SCAFFOLD_PARENT_AGENT_ID_ENV "SCAFFOLD_PARENT_AGENT_ID"
 
 int register_messaging_tools(ToolRegistry *registry);
 

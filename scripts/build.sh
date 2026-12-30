@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Compact build harness for ralph
+# Compact build harness for scaffold
 # Runs make and outputs results in a compact, AI-readable format
 #
 # Usage:
@@ -141,7 +141,7 @@ main() {
 
     if [ $QUIET -eq 0 ]; then
         echo ""
-        echo "${BOLD}ralph build${NC}"
+        echo "${BOLD}scaffold build${NC}"
         echo "${DIM}$(date '+%Y-%m-%d %H:%M:%S')${NC}"
         echo ""
         echo "${DIM}Target: ${target_display}${NC}"
@@ -161,10 +161,10 @@ main() {
 
     if [ $VERBOSE -eq 1 ]; then
         # Verbose: show output in real-time
-        make $jobs $TARGET 2>&1 | tee /tmp/ralph_build_$$.log
+        make $jobs $TARGET 2>&1 | tee /tmp/scaffold_build_$$.log
         exit_code=${PIPESTATUS[0]}
-        output=$(cat /tmp/ralph_build_$$.log)
-        rm -f /tmp/ralph_build_$$.log
+        output=$(cat /tmp/scaffold_build_$$.log)
+        rm -f /tmp/scaffold_build_$$.log
     else
         # Capture output
         output=$(make $jobs $TARGET 2>&1)
