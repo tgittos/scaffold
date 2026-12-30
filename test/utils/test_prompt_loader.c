@@ -15,7 +15,7 @@ static char original_dir[4096];
 static char original_home[4096];
 static int had_home;
 static const char *test_dir = "/tmp/test_prompt_loader_XXXXXX";
-static char test_dir_path[256];
+static char test_dir_path[PATH_MAX];
 
 static int remove_entry(const char *path, const struct stat *st, int type, struct FTW *ftw) {
     (void)st;
@@ -72,10 +72,17 @@ void setUp(void) {
     if (had_home) snprintf(original_home, sizeof(original_home), "%s", home);
 
     // Create a unique temp directory for this test
-    strcpy(test_dir_path, test_dir);
+    snprintf(test_dir_path, sizeof(test_dir_path), "%s", test_dir);
     if (mkdtemp(test_dir_path) == NULL) {
         TEST_FAIL_MESSAGE("Failed to create temp directory");
     }
+    // Canonicalize so markers match realpath-resolved paths (e.g. /private/tmp
+    // on macOS).
+    char resolved_dir[PATH_MAX];
+    if (realpath(test_dir_path, resolved_dir) == NULL) {
+        TEST_FAIL_MESSAGE("Failed to resolve temp directory");
+    }
+    snprintf(test_dir_path, sizeof(test_dir_path), "%s", resolved_dir);
 
     // Change to temp directory
     if (chdir(test_dir_path) != 0) {
@@ -782,6 +789,41 @@ void test_agents_files_missing_and_null_inputs(void) {
                                                            PROMPT_LOADER_MAX_AGENTS_FILES));
 }
 
+void test_agents_files_cap_keeps_nearest(void) {
+    char root[PATH_MAX], app_home[PATH_MAX], user_home[PATH_MAX], path[PATH_MAX];
+    real_root(root, sizeof(root));
+    join_path(app_home, root, "apphome");
+    join_path(user_home, root, "userhome");
+    make_dir(app_home);
+    make_dir(user_home);
+
+    join_path(path, app_home, "AGENTS.md");
+    write_text(path, "scaffold default");
+    join_path(path, root, "AGENTS.md");
+    write_text(path, "root");
+    join_path(path, root, "a");
+    make_dir(path);
+    join_path(path, root, "a/AGENTS.md");
+    write_text(path, "a");
+    join_path(path, root, "a/b");
+    make_dir(path);
+    join_path(path, root, "a/b/AGENTS.md");
+    write_text(path, "b");
+
+    char cwd[PATH_MAX], paths[PROMPT_LOADER_MAX_AGENTS_FILES][PATH_MAX];
+    join_path(cwd, root, "a/b");
+    size_t n = prompt_loader_agents_files(cwd, app_home, user_home, paths, 3);
+    TEST_ASSERT_EQUAL_size_t(3, n);
+
+    char expected[3][PATH_MAX];
+    join_path(expected[0], app_home, "AGENTS.md");
+    join_path(expected[1], root, "a/AGENTS.md");
+    join_path(expected[2], root, "a/b/AGENTS.md");
+    for (int i = 0; i < 3; i++) {
+        TEST_ASSERT_EQUAL_STRING(expected[i], paths[i]);
+    }
+}
+
 void test_agents_md_parent_and_cwd_combined(void) {
     char root[PATH_MAX], path[PATH_MAX], root_file[PATH_MAX], sub_file[PATH_MAX];
     real_root(root, sizeof(root));
@@ -935,6 +977,7 @@ int main(void) {
     RUN_TEST(test_agents_files_walks_past_non_git_parents_to_git_root);
     RUN_TEST(test_agents_files_symlink_dedup);
     RUN_TEST(test_agents_files_missing_and_null_inputs);
+    RUN_TEST(test_agents_files_cap_keeps_nearest);
     RUN_TEST(test_agents_md_parent_and_cwd_combined);
     RUN_TEST(test_agents_md_parent_file_reference_relative_to_file);
     RUN_TEST(test_agents_md_user_default_before_project);

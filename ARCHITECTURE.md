@@ -1427,7 +1427,7 @@ lib/
 │   ├── debug_output.c/h    # JSON summarization helpers (legacy)
 │   ├── document_chunker.c/h # Text chunking
 │   ├── config.c/h          # Configuration management
-│   ├── prompt_loader.c/h   # System prompt loading (AGENTS.md discovery: user defaults + ancestor walk to git root)
+│   ├── prompt_loader.c/h   # System prompt loading (AGENTS.md discovery: user defaults + ancestor walk to git root; cap keeps nearest files)
 │   ├── skills.c/h          # Agent Skills discovery for the system prompt (last root: built-in /zip/skills)
 │   ├── context_retriever.c/h # Vector context retrieval
 │   ├── ansi_codes.h        # Terminal color codes and box-drawing characters

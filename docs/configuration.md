@@ -188,7 +188,7 @@ Scaffold reads every `AGENTS.md` that applies to the working directory and appen
    5. `~/.pi/agent/AGENTS.md`
 2. `<dir>/AGENTS.md` for the current directory and its ancestors, outermost first. The walk stops at the nearest git root (inclusive), or at the filesystem root when the current directory is not inside a repository.
 
-A file whose resolved path was already read is skipped, so user-level locations that are symlinks to one dotfiles `AGENTS.md` are read once. `-p`/`--prompt` drops all of them along with the default prompt and skills.
+A file whose resolved path was already read is skipped, so user-level locations that are symlinks to one dotfiles `AGENTS.md` are read once. At most 32 files are loaded; when that cap binds, user-level files come first and the ancestors nearest the current directory are kept, dropping the outermost ones. `-p`/`--prompt` drops all of them along with the default prompt and skills.
 
 Use it to give scaffold project-specific context:
 
@@ -215,4 +215,4 @@ See @ARCHITECTURE.md for system design.
 Review @API_SPEC.md for endpoint definitions.
 ```
 
-Relative paths are resolved against the directory containing that `AGENTS.md` first, then the current directory. Referenced files are expanded inline and wrapped in XML tags. Each file is included only once (deduplicated).
+Relative paths are resolved against the directory containing that `AGENTS.md` first, then the current directory. Referenced files are expanded inline and wrapped in XML tags. Within a single file, each referenced path is expanded only once, matched by its literal token spelling.

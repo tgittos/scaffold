@@ -161,8 +161,8 @@ static void strbuf_free(StringBuffer *buf) {
 // Expands @FILENAME references by inlining file contents wrapped in XML tags.
 // Relative names are resolved against base_dir first, then the current
 // directory. Non-recursive: files included this way are not scanned for
-// further @references. De-duplicates: each file is expanded only on first
-// occurrence.
+// further @references. De-duplicates within this content by literal token
+// spelling: each file is expanded only on first occurrence.
 static char *expand_file_references(const char *content, const char *base_dir) {
     if (content == NULL) return NULL;
 
@@ -215,7 +215,9 @@ static char *expand_file_references(const char *content, const char *base_dir) {
                     file_content = read_file_content(filename);
                 } else if (base_dir != NULL && base_dir[0] != '\0') {
                     char joined[PATH_MAX];
-                    int written = snprintf(joined, sizeof(joined), "%s/%s", base_dir, filename);
+                    const char *sep = base_dir[strlen(base_dir) - 1] == '/' ? "" : "/";
+                    int written = snprintf(joined, sizeof(joined), "%s%s%s",
+                                           base_dir, sep, filename);
                     if (written > 0 && (size_t)written < sizeof(joined)) {
                         file_content = read_file_content(joined);
                     }
@@ -284,8 +286,6 @@ static char *expand_file_references(const char *content, const char *base_dir) {
     return result;
 }
 
-#define AGENTS_MAX_ANCESTORS 64
-
 static bool is_regular_file(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
@@ -333,12 +333,26 @@ size_t prompt_loader_agents_files(const char *cwd, const char *app_home,
     size_t count = 0;
     size_t seen_count = 0;
 
+    char resolved_app_home[PATH_MAX];
+    const char *app_base = app_home;
+    if (app_home != NULL && app_home[0] != '\0' &&
+        realpath(app_home, resolved_app_home) != NULL) {
+        app_base = resolved_app_home;
+    }
+
+    char resolved_user_home[PATH_MAX];
+    const char *user_base = user_home;
+    if (user_home != NULL && user_home[0] != '\0' &&
+        realpath(user_home, resolved_user_home) != NULL) {
+        user_base = resolved_user_home;
+    }
+
     const struct { const char *base; const char *suffix; } defaults[] = {
-        {app_home, "/AGENTS.md"},
-        {user_home, "/.agents/AGENTS.md"},
-        {user_home, "/.claude/CLAUDE.md"},
-        {user_home, "/.codex/AGENTS.md"},
-        {user_home, "/.pi/agent/AGENTS.md"},
+        {app_base, "/AGENTS.md"},
+        {user_base, "/.agents/AGENTS.md"},
+        {user_base, "/.claude/CLAUDE.md"},
+        {user_base, "/.codex/AGENTS.md"},
+        {user_base, "/.pi/agent/AGENTS.md"},
     };
     for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
         if (defaults[i].base == NULL || defaults[i].base[0] == '\0') continue;
@@ -350,7 +364,7 @@ size_t prompt_loader_agents_files(const char *cwd, const char *app_home,
         }
     }
 
-    if (cwd != NULL && cwd[0] != '\0') {
+    if (cwd != NULL && cwd[0] != '\0' && count < max) {
         char resolved_cwd[PATH_MAX];
         const char *start = realpath(cwd, resolved_cwd) ? resolved_cwd : cwd;
         if (start[0] == '/') {
@@ -360,34 +374,42 @@ size_t prompt_loader_agents_files(const char *cwd, const char *app_home,
                 stop_dir = git_root;
             }
 
-            char ancestors[AGENTS_MAX_ANCESTORS][PATH_MAX];
-            size_t depth = 0;
-            copy_path(ancestors[depth++], start);
-            while (depth < AGENTS_MAX_ANCESTORS) {
-                const char *cur = ancestors[depth - 1];
-                if (strcmp(cur, "/") == 0 || strcmp(cur, stop_dir) == 0) break;
+            // Only max - count ancestor files can fit. Collect ancestors
+            // innermost-first so that when the cap binds the nearest files are
+            // kept and the outermost (broadest) ones are dropped, then emit the
+            // collected set outermost-first.
+            size_t capacity = max - count;
+            char (*ancestors)[PATH_MAX] = calloc(capacity, sizeof(*ancestors));
+            if (ancestors != NULL) {
+                size_t depth = 0;
+                copy_path(ancestors[depth++], start);
+                while (depth < capacity) {
+                    const char *cur = ancestors[depth - 1];
+                    if (strcmp(cur, "/") == 0 || strcmp(cur, stop_dir) == 0) break;
 
-                char parent[PATH_MAX];
-                copy_path(parent, cur);
-                char *slash = strrchr(parent, '/');
-                if (slash == NULL) break;
-                if (slash == parent) parent[1] = '\0';
-                else *slash = '\0';
-                copy_path(ancestors[depth++], parent);
-            }
+                    char parent[PATH_MAX];
+                    copy_path(parent, cur);
+                    char *slash = strrchr(parent, '/');
+                    if (slash == NULL) break;
+                    if (slash == parent) parent[1] = '\0';
+                    else *slash = '\0';
+                    copy_path(ancestors[depth++], parent);
+                }
 
-            for (size_t i = depth; i > 0 && count < max; i--) {
-                const char *dir = ancestors[i - 1];
-                char candidate[PATH_MAX];
-                int written;
-                if (strcmp(dir, "/") == 0) {
-                    written = snprintf(candidate, sizeof(candidate), "/AGENTS.md");
-                } else {
-                    written = snprintf(candidate, sizeof(candidate), "%s/AGENTS.md", dir);
+                for (size_t i = depth; i > 0 && count < max; i--) {
+                    const char *dir = ancestors[i - 1];
+                    char candidate[PATH_MAX];
+                    int written;
+                    if (strcmp(dir, "/") == 0) {
+                        written = snprintf(candidate, sizeof(candidate), "/AGENTS.md");
+                    } else {
+                        written = snprintf(candidate, sizeof(candidate), "%s/AGENTS.md", dir);
+                    }
+                    if (written > 0 && (size_t)written < sizeof(candidate)) {
+                        add_agents_candidate(paths, max, &count, seen, &seen_count, candidate);
+                    }
                 }
-                if (written > 0 && (size_t)written < sizeof(candidate)) {
-                    add_agents_candidate(paths, max, &count, seen, &seen_count, candidate);
-                }
+                free(ancestors);
             }
         }
     }

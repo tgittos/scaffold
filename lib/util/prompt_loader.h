@@ -36,7 +36,11 @@ int load_system_prompt(char **prompt_content, const char *live_section);
  *
  * Missing files and directories are skipped. A file whose resolved path
  * was already returned (e.g. several defaults symlinked to one dotfiles
- * file) is returned only on first occurrence.
+ * file) is returned only on first occurrence. At most max files are
+ * returned; when capacity is limited, user defaults come first and the
+ * ancestors nearest cwd win, so outermost (broadest) files are dropped.
+ * The home base directories are canonicalized with realpath when they
+ * resolve, so default markers match ancestor markers.
  *
  * @param cwd       Directory to resolve for; NULL skips the ancestor walk
  * @param app_home  Scaffold home directory; NULL skips its default
