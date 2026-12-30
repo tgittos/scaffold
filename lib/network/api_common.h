@@ -29,10 +29,10 @@ void api_common_set_pending_images(const ImageAttachment *images, size_t count);
 void api_common_clear_pending_images(void);
 
 /* Returns a new payload JSON string with status_line added after the newest
- * entry of the request's "messages" or Codex "input" array: as a text block
+ * entry of the request's "messages" or "input" array: as a text block
  * when its content is an array (Anthropic tool_result messages), appended to
- * the content of a user message, and otherwise (tool messages, Codex
- * function_call_output) as a separate user message. Returns NULL (caller
+ * the content of a user message, and otherwise (tool messages) as a
+ * separate user message. Returns NULL (caller
  * keeps the original payload) when status_line is NULL/empty or the payload
  * can't be parsed. Caller frees both payload_json and the returned string. */
 char* api_common_append_status(const char* payload_json, const char* status_line);

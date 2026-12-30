@@ -29,13 +29,6 @@ If `MESSAGE` is provided, scaffold processes it in one-shot mode. If the turn cr
 | `--mode <name>` | Start the session in a mode: `default`, `plan`, `explore`, `debug` or `review` (see `/mode`) |
 | `--system-prompt-file <path>` | Load a custom system prompt from file |
 
-### Authentication
-
-| Flag | Description |
-|------|-------------|
-| `--login` | Log in to OpenAI via OAuth (ChatGPT subscription) |
-| `--logout` | Log out of OpenAI OAuth session |
-
 ### Updates
 
 | Flag | Description |
@@ -83,11 +76,6 @@ cat SPEC.md | ./scaffold
 # Debug mode to see HTTP traffic
 ./scaffold --debug "why is the auth endpoint failing?"
 
-# Log in with ChatGPT subscription (no API key needed)
-./scaffold --login
-
-# Log out of OAuth session
-./scaffold --logout
 ```
 
 ## Exit codes

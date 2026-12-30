@@ -102,7 +102,7 @@ int tool_set_thread_safe(ToolRegistry *registry, const char *tool_name, int thre
 char* generate_tools_json(const ToolRegistry *registry);
 
 /**
- * Generate JSON tools array in flat format for Codex/Responses API.
+ * Generate JSON tools array in flat format.
  * Produces {type, name, description, parameters} directly.
  *
  * @param registry Pointer to ToolRegistry structure

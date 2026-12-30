@@ -18,7 +18,8 @@
 static agent_config_t *g_config = NULL;
 
 /* Substring identifying a Codex backend URL; such model_configs entries
- * are skipped at load (the Codex provider is being removed). Kept local
+ * are skipped at load (the Codex provider is removed and not supported).
+ * Kept local
  * rather than borrowed from llm_provider.h. */
 #define MODEL_CONFIG_CODEX_URL_PATTERN "chatgpt.com/backend-api/codex"
 

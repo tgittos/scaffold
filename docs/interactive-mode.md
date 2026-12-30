@@ -132,20 +132,32 @@ When you edit the `content` field, scaffold automatically re-embeds the chunk so
 
 ### `/model` -- Model selection
 
-View or switch the active LLM model.
+View or switch the active LLM model, from the `model_configs` presets in
+your config file (see [Configuration](configuration.md)).
 
 ```
 > /model
-Current model: gpt-4o (standard tier)
+  local-qwen: qwen3-27b · localhost
+  openai-frontier: gpt-5.2-2025-12-11 · api.openai.com
+  claude-sonnet: claude-sonnet-4-20250514
 
 > /model list
-  simple:    o4-mini
-  standard:  gpt-4o  [active]
-  high:      gpt-5.2-2025-12-11
+  local-qwen : qwen3-27b (http://localhost:11434/v1/chat/completions) (131072)
+  openai-frontier : gpt-5.2-2025-12-11 (https://api.openai.com/v1/chat/completions) (active)
+  claude-sonnet : claude-sonnet-4-20250514
 
-> /model high
-Switched to gpt-5.2-2025-12-11 (high tier)
+> /model claude-sonnet
+Switched to claude-sonnet
 ```
+
+Bare `/model` opens a picker over the configured entries; with no
+terminal sink (or no entries) it prints the current model and URL and
+the entry list instead. `/model <name>` applies an entry by name, or a
+raw model ID keeping the current URL. A pick is rejected, changing
+nothing, when the model ID does not fit the resulting URL's provider
+(a `claude` ID needs an Anthropic URL, and an Anthropic URL needs a
+`claude` ID). A successful pick persists the top-level `model`,
+`api_url` and `context_window` keys to the config file.
 
 ### `/mode` -- Behavioral modes
 

@@ -190,7 +190,7 @@ LIB_ORCHESTRATOR_SOURCES := \
     $(LIBDIR)/orchestrator/check_runner.c \
     $(LIBDIR)/orchestrator/goal_progress.c
 
-# Auth module (OAuth2 providers, JWT, login orchestration)
+# Auth module (OAuth2 providers, JWT, callback server)
 LIB_AUTH_SOURCES := \
     $(LIBDIR)/auth/jwt_decode.c \
     $(LIBDIR)/auth/openai_oauth_provider.c \
