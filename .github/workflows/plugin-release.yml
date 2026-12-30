@@ -84,7 +84,6 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .devcontainer
-          target: ci
           load: true
           tags: scaffold-dev:latest
           cache-from: type=gha
