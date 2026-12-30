@@ -6,17 +6,6 @@ namespace tui {
 
 namespace {
 
-/* Bracketed paste makes the terminal wrap pasted text in ESC[200~ ... ESC[201~,
- * so pasted line breaks stay text instead of arriving as Enter. */
-constexpr char kPasteOn[] = "\x1b[?2004h";
-/* xterm modifyOtherKeys level 2: modified keys, Shift+Enter and Ctrl+letter
- * included, arrive in CSI ... ~ form instead of being turned into signals by
- * the terminal driver; Root raises those signals itself. The Kitty keyboard
- * protocol does the same job; FullscreenRenderer pushes it, because
- * Kitty-protocol terminals keep a separate mode stack per screen.
- * Terminals without either extension ignore the sequences. */
-constexpr char kModsOn[] = "\x1b[>4;2m";
-
 void write_all(int fd, const char* s, size_t n) {
     while (n > 0) {
         const ssize_t w = write(fd, s, n);
@@ -26,11 +15,7 @@ void write_all(int fd, const char* s, size_t n) {
     }
 }
 
-}  // namespace
-
-std::optional<RawMode> RawMode::enter(int fd) {
-    termios saved{};
-    if (tcgetattr(fd, &saved) != 0) return std::nullopt;
+termios make_raw(const termios& saved) {
     termios raw = saved;
     raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | IEXTEN);
     raw.c_iflag &= ~static_cast<tcflag_t>(IXON | ICRNL);
@@ -40,13 +25,27 @@ std::optional<RawMode> RawMode::enter(int fd) {
     /* BSD and macOS: ISIG would make Ctrl-Y (emacs yank) send SIGTSTP. */
     raw.c_cc[VDSUSP] = _POSIX_VDISABLE;
 #endif
+    return raw;
+}
+
+}  // namespace
+
+std::optional<RawMode> RawMode::enter(int fd) {
+    termios saved{};
+    if (tcgetattr(fd, &saved) != 0) return std::nullopt;
+    const termios raw = make_raw(saved);
     if (tcsetattr(fd, TCSANOW, &raw) != 0) return std::nullopt;
-    write_all(fd, kPasteOn, sizeof(kPasteOn) - 1);
-    write_all(fd, kModsOn, sizeof(kModsOn) - 1);
+    write_all(fd, kInputModesOn, sizeof(kInputModesOn) - 1);
     return RawMode(fd, saved);
 }
 
 RawMode::RawMode(RawMode&& other) noexcept : fd_(other.fd_), saved_(other.saved_) { other.fd_ = -1; }
+
+void RawMode::resume() {
+    if (fd_ < 0) return;
+    const termios raw = make_raw(saved_);
+    tcsetattr(fd_, TCSANOW, &raw);
+}
 
 RawMode::~RawMode() {
     if (fd_ < 0) return;

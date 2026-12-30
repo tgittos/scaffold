@@ -970,7 +970,17 @@ static void test_ctrl_z_leaves_and_reenters_screen(void) {
     t.pump(500);
     const size_t off = t.raw.find("\x1b[<u\x1b[?1002;1006l\x1b[?1049l", before);
     TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, "screen not handed back");
-    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h\x1b[?1002;1006h\x1b[>1u", off) != std::string::npos, "screen not re-entered");
+    const size_t back = t.raw.find("\x1b[?1049h\x1b[?1002;1006h\x1b[>1u", off);
+    TEST_ASSERT_TRUE_MESSAGE(back != std::string::npos, "screen not re-entered");
+    /* modifyOtherKeys and bracketed paste are terminal-global: the shell on
+     * the main screen must not inherit them, and resume must re-request them. */
+    for (const char* seq : {"\x1b[>4;0m", "\x1b[?2004l"}) {
+        const size_t at = t.raw.find(seq, off);
+        TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos && at < back, seq);
+    }
+    for (const char* seq : {"\x1b[>4;2m", "\x1b[?2004h"}) {
+        TEST_ASSERT_TRUE_MESSAGE(t.raw.find(seq, back) != std::string::npos, seq);
+    }
     TEST_ASSERT_TRUE(t.vt.alt_screen());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("test-model"), t.screen().c_str());
     t.assert_prompt_and_footer_at_bottom();
@@ -1102,6 +1112,18 @@ static void test_bang_queued_during_turn_runs_after(void) {
     TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
 }
 
+/* A shared `!` command whose output is cut at tool_result_max_bytes says so
+ * in the conversation too, not only in the transcript. */
+static void test_bang_truncated_output_tells_model(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_BANG_CAP");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!yes abcdef | head -c 2000\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("[... output truncated at 1024 bytes]") != std::string::npos,
+                             g_script->body(0).c_str());
+}
+
 /* A `!` queued during a turn that is then interrupted still gets its turn. */
 static void test_bang_queued_during_interrupted_turn_starts_turn(void) {
     Tty& t = open_tty(2000, true);
@@ -1166,6 +1188,7 @@ int main(void) {
     RUN_TEST(test_page_up_shows_jump_pill);
     RUN_TEST(test_bang_bang_runs_locally_only);
     RUN_TEST(test_bang_shares_output_and_starts_turn);
+    RUN_TEST(test_bang_truncated_output_tells_model);
     RUN_TEST(test_bang_without_command_shows_usage);
     RUN_TEST(test_bang_nonzero_exit_shows_code);
     RUN_TEST(test_bang_queued_during_turn_runs_after);

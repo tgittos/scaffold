@@ -261,13 +261,19 @@ static int run_bang_line(char* line, int defer_turn) {
     if (share && exit_status != PROCESS_CHECK_TIMED_OUT &&
         exit_status != PROCESS_CHECK_INTERRUPTED &&
         exit_status != PROCESS_CHECK_FAILED_TO_START) {
-        size_t text_size = strlen(command) + strlen(buf) + 128;
+        size_t text_size = strlen(command) + strlen(buf) + 256;
         char* text = malloc(text_size);
         if (text != NULL) {
             if (buf[0] == '\0') {
                 snprintf(text, text_size, "Ran `%s`\n```\n(no output)\n```", command);
             } else {
                 snprintf(text, text_size, "Ran `%s`\n```\n%s\n```", command, buf);
+            }
+            /* The transcript says the output was cut; the model must know
+             * too, or a partial result reads as complete. */
+            if (truncated) {
+                size_t len = strlen(text);
+                snprintf(text + len, text_size - len, "\n[... output truncated at %d bytes]", cap);
             }
             if (exit_status != 0) {
                 size_t len = strlen(text);
