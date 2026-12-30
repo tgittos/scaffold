@@ -3,11 +3,13 @@
 #include <optional>
 
 #include "../term/backend.hpp"
+#include "../term/raw_mode.hpp"
 #include "cell_buffer.hpp"
 
 namespace tui {
 
-/* What leave() writes, for signal handlers that cannot run it. */
+/* What leave() writes, for signal handlers that cannot run it (they write
+ * kInputModesOff after it too). Restores the main screen. */
 inline constexpr char kFullscreenOff[] = "\x1b[<u\x1b[?1002;1006l\x1b[?1049l\x1b[?25h";
 
 /* Draws on the alternate screen with absolute addressing and SGR mouse
@@ -19,7 +21,12 @@ inline constexpr char kFullscreenOff[] = "\x1b[<u\x1b[?1002;1006l\x1b[?1049l\x1b
  * per screen, so the main screen's stack, and the shell's keys, stay as they
  * were. Modified Enter then arrives as CSI 13;<mods>u and Ctrl+letter as
  * CSI u. Flag 4 is left off: shift-only letters are unambiguous as plain
- * bytes. */
+ * bytes.
+ *
+ * xterm modifyOtherKeys and bracketed paste are terminal-global rather than
+ * per screen, so enter() requests them too (kInputModesOn): kInputModesOff
+ * turns them off for a suspend or a fatal signal, and a resume re-enters
+ * through enter(). */
 class FullscreenRenderer {
 public:
     explicit FullscreenRenderer(Backend& b) : backend_(b) {}

@@ -666,13 +666,15 @@ static void assert_script_interrupted(const ToolResult *result, const char *expe
 }
 
 /* A script that swallows the first KeyboardInterrupt stops on the next
- * press. */
+ * press. The ready byte is written inside the try: the test raises as soon
+ * as it reads it, and an interrupt raised before the try block would kill
+ * the script instead of being swallowed. */
 void test_second_press_stops_script_that_swallows_interrupt(void) {
     int ready[2];
     TEST_ASSERT_EQUAL_INT(0, pipe(ready));
     char args[320];
     snprintf(args, sizeof(args),
-             "{\"code\": \"import os\\nos.write(%d, b'r')\\ntry:\\n    while True:\\n        pass\\n"
+             "{\"code\": \"import os\\ntry:\\n    os.write(%d, b'r')\\n    while True:\\n        pass\\n"
              "except BaseException:\\n    pass\\nos.write(%d, b'r')\\nwhile True:\\n    pass\\n\", \"timeout\": 300}",
              ready[1], ready[1]);
     ToolWorker w = {

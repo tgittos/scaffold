@@ -54,7 +54,10 @@ void replay_err_tail() {
 }
 
 void on_fatal(int sig) {
-    if (g_screen_fd >= 0) (void)!::write(g_screen_fd, kFullscreenOff, sizeof(kFullscreenOff) - 1);
+    if (g_screen_fd >= 0) {
+        (void)!::write(g_screen_fd, kFullscreenOff, sizeof(kFullscreenOff) - 1);
+        (void)!::write(g_screen_fd, kInputModesOff, sizeof(kInputModesOff) - 1);
+    }
     for (int i = 0; i < 2; i++) {
         if (g_saved[i] >= 0) ::dup2(g_saved[i], i + 1);
     }

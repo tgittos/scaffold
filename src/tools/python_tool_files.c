@@ -193,7 +193,12 @@ static manifest_state_t manifest_load(const char *tools_dir, cJSON **out) {
     *out = manifest_new_empty();
     if (*out == NULL) return MANIFEST_CORRUPT;
     FILE *f = fopen(path, "rb");
-    if (f == NULL) return MANIFEST_ABSENT;
+    if (f == NULL) {
+        /* Only a missing manifest means "installed before manifests
+         * existed"; one that exists but cannot be opened fails closed
+         * like a corrupt one, so tools are not refreshed over. */
+        return errno == ENOENT ? MANIFEST_ABSENT : MANIFEST_CORRUPT;
+    }
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -211,7 +216,11 @@ static manifest_state_t manifest_load(const char *tools_dir, cJSON **out) {
     buf[read] = '\0';
     cJSON *parsed = cJSON_Parse(buf);
     free(buf);
-    if (parsed == NULL || !cJSON_IsObject(parsed)) return MANIFEST_CORRUPT;
+    if (parsed == NULL) return MANIFEST_CORRUPT;
+    if (!cJSON_IsObject(parsed)) {
+        cJSON_Delete(parsed);
+        return MANIFEST_CORRUPT;
+    }
     cJSON *tools = cJSON_GetObjectItemCaseSensitive(parsed, "tools");
     if (!cJSON_IsObject(tools)) {
         cJSON_Delete(parsed);
@@ -322,7 +331,7 @@ static int extract_default_tools(const char *tools_dir) {
     manifest_state_t state = manifest_load(tools_dir, &manifest);
     if (manifest == NULL) return 0;
     if (state == MANIFEST_CORRUPT) {
-        ui_printf(UI_ERR, "Warning: Tool manifest is corrupt; preserving existing tool files\n");
+        ui_printf(UI_ERR, "Warning: Tool manifest is corrupt or unreadable; preserving existing tool files\n");
     }
     int dirty = (state == MANIFEST_ABSENT);
 

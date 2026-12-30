@@ -64,7 +64,10 @@ void on_term(int sig) {
 
 void on_tstp(int) {
     const int saved_errno = errno;
-    if (g_screen_fd >= 0) (void)!write(g_screen_fd, tui::kFullscreenOff, sizeof(tui::kFullscreenOff) - 1);
+    if (g_screen_fd >= 0) {
+        (void)!write(g_screen_fd, tui::kFullscreenOff, sizeof(tui::kFullscreenOff) - 1);
+        (void)!write(g_screen_fd, tui::kInputModesOff, sizeof(tui::kInputModesOff) - 1);
+    }
     struct sigaction dfl = {}, mine = {};
     dfl.sa_handler = SIG_DFL;
     sigemptyset(&dfl.sa_mask);
@@ -333,6 +336,8 @@ void pump_tty(Tty& t) {
     }
     if (g_resumed) {
         g_resumed = 0;
+        /* The shell re-cooked the tty while we were stopped; put it back. */
+        if (t.raw) t.raw->resume();
         t.root->redraw();
     }
     t.root->pump();
