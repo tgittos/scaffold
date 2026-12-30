@@ -4,7 +4,6 @@
 
 int tool_orchestration_init(ToolOrchestrationContext* ctx) {
     if (ctx == NULL) return -1;
-    ctx->subagent_spawned = 0;
     if (StringArray_init(&ctx->executed_tracker, free) != 0) {
         return -1;
     }
@@ -14,7 +13,6 @@ int tool_orchestration_init(ToolOrchestrationContext* ctx) {
 void tool_orchestration_cleanup(ToolOrchestrationContext* ctx) {
     if (ctx == NULL) return;
     StringArray_destroy(&ctx->executed_tracker);
-    ctx->subagent_spawned = 0;
 }
 
 int tool_orchestration_is_duplicate(ToolOrchestrationContext* ctx,
@@ -45,22 +43,4 @@ int tool_orchestration_mark_executed(ToolOrchestrationContext* ctx,
     }
 
     return 0;
-}
-
-int tool_orchestration_can_spawn_subagent(ToolOrchestrationContext* ctx,
-                                          const char* tool_name) {
-    if (ctx == NULL || tool_name == NULL) return 1;
-    if (strcmp(tool_name, "subagent") != 0) return 1;
-
-    if (ctx->subagent_spawned) {
-        return 0;
-    }
-
-    ctx->subagent_spawned = 1;
-    return 1;
-}
-
-void tool_orchestration_reset_batch(ToolOrchestrationContext* ctx) {
-    if (ctx == NULL) return;
-    ctx->subagent_spawned = 0;
 }
