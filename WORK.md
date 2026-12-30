@@ -6,6 +6,23 @@ where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
+## 12. Show running subagents and background tasks while a turn runs
+
+**Priority: low** — visibility only; nothing is lost, but during a long turn
+the user cannot see what was spawned or how long it has been running.
+
+**Symptom:** The agents line (`2 agents, 1 task: <task> (1m 12s), ...`) is
+drawn only at the idle prompt. `agents_row()` in `lib/ui/tui/app/view.cpp`
+returns nothing while `s.busy` is set, so subagents and background tasks
+spawned during a turn stay hidden until the turn ends.
+
+**Expected:** The agents line shows whenever any subagent or background
+task is running, busy or idle, alongside the `● Working...` activity row
+and running tool rows, with elapsed times ticking live.
+
+**Where:** `lib/ui/tui/app/view.cpp` (`agents_row`, `footer_agents`, the
+activity/agents layout in the transcript view).
+
 ## 11. Ctrl-C cancellation is inconsistent across turns, subagents and background tasks
 
 **Priority: high** — pressing Ctrl-C does something different depending on
