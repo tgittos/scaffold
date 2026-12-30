@@ -17,6 +17,24 @@
 
 static agent_config_t *g_config = NULL;
 
+/* Substring identifying a Codex backend URL; such model_configs entries
+ * are skipped at load (the Codex provider is being removed). Kept local
+ * rather than borrowed from llm_provider.h. */
+#define MODEL_CONFIG_CODEX_URL_PATTERN "chatgpt.com/backend-api/codex"
+
+static void free_model_configs(agent_config_t *config)
+{
+    if (!config) return;
+    for (size_t i = 0; i < config->model_config_count; i++) {
+        free(config->model_configs[i].name);
+        free(config->model_configs[i].model);
+        free(config->model_configs[i].api_url);
+    }
+    free(config->model_configs);
+    config->model_configs = NULL;
+    config->model_config_count = 0;
+}
+
 /* Valid "effort" values accepted by providers that support a reasoning-effort
  * knob. Anything else is rejected with a warning and treated as unset. */
 static int effort_is_valid(const char *value) {
@@ -47,6 +65,8 @@ static int config_set_defaults(agent_config_t *config)
     config->model_simple = NULL;
     config->model_standard = NULL;
     config->model_high = NULL;
+    config->model_configs = NULL;
+    config->model_config_count = 0;
 
     config->api_url = strdup(DEFAULT_API_URL);
     if (!config->api_url) return -1;
@@ -252,6 +272,79 @@ int config_load_from_file(const char *filepath)
         g_config->keybindings_json = new_val;
     }
 
+    item = cJSON_GetObjectItem(json, "model_configs");
+    if (cJSON_IsObject(item)) {
+        model_config_t *entries = NULL;
+        size_t count = 0;
+        size_t capacity = 0;
+        cJSON *child;
+        cJSON_ArrayForEach(child, item) {
+            const char *name = child->string;
+            if (!name) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry: unnamed");
+                continue;
+            }
+            if (!cJSON_IsObject(child)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": not an object", name ? name : "");
+                continue;
+            }
+            cJSON *model_item = cJSON_GetObjectItem(child, "model");
+            cJSON *api_item = cJSON_GetObjectItem(child, "api_url");
+            cJSON *window_item = cJSON_GetObjectItem(child, "context_window");
+            if (!cJSON_IsString(model_item)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": \"model\" is missing or not a string", name ? name : "");
+                continue;
+            }
+            if (api_item && !cJSON_IsString(api_item)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": \"api_url\" is not a string", name ? name : "");
+                continue;
+            }
+            if (window_item && (!cJSON_IsNumber(window_item) || window_item->valueint <= 0)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": \"context_window\" is not a positive number", name ? name : "");
+                continue;
+            }
+            if (cJSON_IsString(api_item) && strstr(api_item->valuestring, MODEL_CONFIG_CODEX_URL_PATTERN) != NULL) {
+                LOG_WARN("Ignoring \"model_configs\" entry \"%s\": Codex backend URLs are not supported", name ? name : "");
+                continue;
+            }
+            if (count == capacity) {
+                size_t new_capacity = capacity ? capacity * 2 : 4;
+                model_config_t *grown = realloc(entries, new_capacity * sizeof(*grown));
+                if (!grown) {
+                    for (size_t i = 0; i < count; i++) {
+                        free(entries[i].name);
+                        free(entries[i].model);
+                        free(entries[i].api_url);
+                    }
+                    free(entries);
+                    entries = NULL;
+                    count = 0;
+                    capacity = 0;
+                    break;
+                }
+                entries = grown;
+                capacity = new_capacity;
+            }
+            model_config_t entry;
+            memset(&entry, 0, sizeof(entry));
+            entry.name = strdup(name);
+            entry.model = entry.name ? strdup(model_item->valuestring) : NULL;
+            if (cJSON_IsString(api_item))
+                entry.api_url = (entry.name && entry.model) ? strdup(api_item->valuestring) : NULL;
+            if (!entry.name || !entry.model || (cJSON_IsString(api_item) && !entry.api_url)) {
+                free(entry.name);
+                free(entry.model);
+                free(entry.api_url);
+                continue;
+            }
+            entry.context_window = cJSON_IsNumber(window_item) ? window_item->valueint : 0;
+            entries[count++] = entry;
+        }
+        free_model_configs(g_config);
+        g_config->model_configs = entries;
+        g_config->model_config_count = count;
+    }
+
     item = cJSON_GetObjectItem(json, "system_prompt");
     if (cJSON_IsString(item)) {
         new_val = strdup(item->valuestring);
@@ -445,6 +538,25 @@ int config_save_to_file(const char *filepath)
         cJSON_AddItemToObject(json, "models", models);
     }
 
+    if (g_config->model_config_count > 0 && g_config->model_configs) {
+        cJSON *model_configs = cJSON_CreateObject();
+        if (model_configs) {
+            for (size_t i = 0; i < g_config->model_config_count; i++) {
+                const model_config_t *entry = &g_config->model_configs[i];
+                if (!entry->name || !entry->model) continue;
+                cJSON *entry_json = cJSON_CreateObject();
+                if (!entry_json) continue;
+                cJSON_AddStringToObject(entry_json, "model", entry->model);
+                if (entry->api_url)
+                    cJSON_AddStringToObject(entry_json, "api_url", entry->api_url);
+                if (entry->context_window > 0)
+                    cJSON_AddNumberToObject(entry_json, "context_window", entry->context_window);
+                cJSON_AddItemToObject(model_configs, entry->name, entry_json);
+            }
+            cJSON_AddItemToObject(json, "model_configs", model_configs);
+        }
+    }
+
     char *json_string = cJSON_Print(json);
     cJSON_Delete(json);
 
@@ -546,6 +658,7 @@ void config_cleanup(void)
     free(g_config->theme);
     free(g_config->color);
     free(g_config->keybindings_json);
+    free_model_configs(g_config);
 
     free(g_config);
     g_config = NULL;
@@ -756,6 +869,9 @@ const char* config_resolve_model(const char *name)
 {
     if (!name || !g_config) return name;
 
+    const model_config_t *mc = config_find_model_config(name);
+    if (mc) return mc->model;
+
     if (strcmp(name, "simple") == 0 && g_config->model_simple)
         return g_config->model_simple;
     if (strcmp(name, "standard") == 0 && g_config->model_standard)
@@ -764,4 +880,25 @@ const char* config_resolve_model(const char *name)
         return g_config->model_high;
 
     return name;
+}
+
+const model_config_t *config_find_model_config(const char *name)
+{
+    if (!name || !g_config || !g_config->model_configs) return NULL;
+    for (size_t i = 0; i < g_config->model_config_count; i++) {
+        if (g_config->model_configs[i].name && strcmp(g_config->model_configs[i].name, name) == 0)
+            return &g_config->model_configs[i];
+    }
+    return NULL;
+}
+
+size_t config_model_config_count(void)
+{
+    return g_config ? g_config->model_config_count : 0;
+}
+
+const model_config_t *config_model_config_at(size_t index)
+{
+    if (!g_config || !g_config->model_configs || index >= g_config->model_config_count) return NULL;
+    return &g_config->model_configs[index];
 }
