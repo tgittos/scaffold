@@ -135,8 +135,11 @@ void MediaTransport::send(std::string_view plugin, std::string_view json_line) c
 }
 
 MediaTheme media_theme_from(const Theme& theme) {
-    (void)theme;
-    return MediaTheme{};
+    MediaTheme t;
+    t.scheme = theme.scheme.empty() ? "dark" : theme.scheme;
+    t.background = theme.background;
+    t.motion = true;
+    return t;
 }
 
 FrameHost::FrameHost(MediaHostConfig config, MediaTransport transport)
@@ -775,6 +778,22 @@ std::vector<MediaAck> FrameHost::take_acks() {
 
 void FrameHost::flush_acks() {
     for (const MediaAck& ack : take_acks()) emit(ack.plugin, ack_json(ack));
+}
+
+FrameHostOverlay::FrameHostOverlay(FrameHost& host, const MediaGeometrySet& geometry, const Theme& theme)
+    : host_(host), geometry_(geometry), theme_(theme) {
+    for (const MediaGeometryEntry& entry : geometry.entries) {
+        const Rect visible = entry.abs_rect.intersect(entry.clip);
+        if (entry.tag && visible.w > 0 && visible.h > 0) view_rects_.push_back(visible);
+    }
+}
+
+void FrameHostOverlay::emit(Writer& writer) { host_.plan(writer, geometry_, theme_); }
+
+void FrameHostOverlay::delete_all(Writer& writer) { writer.text(::tui::delete_all()); }
+
+void FrameHostOverlay::cells_written(const std::vector<Rect>& written) {
+    for (const Rect& rect : written) host_.mark_repaint(rect);
 }
 
 }  // namespace tui

@@ -10,6 +10,7 @@
 
 #include "../geometry.hpp"
 #include "../input/events.hpp"
+#include "../render/fullscreen_renderer.hpp"
 #include "../render/writer.hpp"
 #include "../style/theme.hpp"
 #include "../term/backend.hpp"
@@ -66,9 +67,8 @@ struct MediaCaps {
 
 enum class ProbeState { NotStarted, Pending, Kitty, None };
 
-/* The media/theme payload. Theme has no scheme/background yet, so
- * media_theme_from() reports dark with no background; the theme keys arrive
- * with the UI wiring. */
+/* The media/theme payload, built from the active Theme's scheme/background
+ * (empty background is JSON null); motion is always true. */
 struct MediaTheme {
     std::string scheme = "dark";
     std::string background;  // empty means JSON null
@@ -229,6 +229,26 @@ private:
     std::vector<MediaAck> closed_acks_;
     std::vector<MediaAck> ack_queue_;
     uint64_t seq_ = 0;
+};
+
+/* Bridges a FrameHost to the fullscreen renderer's FrameOverlay hooks for one
+ * frame: emit() runs the planner with this frame's geometry and theme, and
+ * view_rects() reports each block's visible rect from the same geometry so
+ * the renderer can flag row-diff writes inside a block. Constructed per
+ * frame; it references the host, geometry and theme. */
+class FrameHostOverlay final : public FrameOverlay {
+public:
+    FrameHostOverlay(FrameHost& host, const MediaGeometrySet& geometry, const Theme& theme);
+    void emit(Writer& writer) override;
+    void delete_all(Writer& writer) override;
+    const std::vector<Rect>& view_rects() const override { return view_rects_; }
+    void cells_written(const std::vector<Rect>& written) override;
+
+private:
+    FrameHost& host_;
+    const MediaGeometrySet& geometry_;
+    const Theme& theme_;
+    std::vector<Rect> view_rects_;
 };
 
 }  // namespace tui

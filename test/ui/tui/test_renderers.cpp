@@ -1,4 +1,5 @@
 #include "unity.h"
+#include "ui/tui/media/frame_host.hpp"
 #include "ui/tui/render/fullscreen_renderer.hpp"
 #include "ui/tui/render/inline_renderer.hpp"
 #include "ui/tui/term/backend.hpp"
@@ -11,8 +12,15 @@ extern "C" void setUp(void) {}
 extern "C" void tearDown(void) {}
 
 using tui::CellBuffer;
+using tui::CellMetrics;
+using tui::FrameHost;
+using tui::FrameHostOverlay;
+using tui::FrameIngestResult;
 using tui::MemoryBackend;
+using tui::MediaGeometrySet;
+using tui::MediaHostConfig;
 using tui::Point;
+using tui::Rect;
 using tui::test::VtScreen;
 
 static const tui::TermStyleCaps kCaps{tui::ColorDepth::Ansi16, true};
@@ -199,6 +207,184 @@ static void test_resize_counts_wrap_segments_before_cursor(void) {
     TEST_ASSERT_EQUAL_STRING("\x1b[?2026h\x1b[?25l\x1b[3A", m.bytes.substr(0, 18).c_str());
 }
 
+static MediaHostConfig kitty_media_config() {
+    MediaHostConfig c;
+    c.terminal_graphics = true;
+    return c;
+}
+
+static void test_media_placements_inside_sync_block(void) {
+    MemoryBackend m({20, 8}, kCaps);
+    VtScreen s(20, 8);
+    size_t seen = 0;
+    FrameHost host(kitty_media_config(), {});
+    tui::FullscreenRenderer f(m);
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 10, 4));
+    geo.add(host.view_tag("v1"), {2, 1, 10, 4}, {0, 0, 20, 8});
+    const CellMetrics metrics{20, 8, 200, 160};  // 10 x 20 px cells
+    host.pump(0, geo, tui::theme_default(), metrics);
+    host.on_apc(tui::ApcEvent{"Gi=31;OK"});
+    host.pump(0, geo, tui::theme_default(), metrics);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 1, "AAAA", 100, 80, 10, 4));
+    FrameHostOverlay overlay(host, geo, tui::theme_default());
+
+    const std::vector<Rect> touched = f.frame(rows(20, {"top"}), std::nullopt, &overlay);
+    TEST_ASSERT_TRUE(touched.empty());
+    pump(m, s, seen);
+    const std::string frame = m.bytes;
+    const size_t begin = frame.find("\x1b[?2026h");
+    const size_t cell = frame.find("top");
+    const size_t place = frame.find("a=p");
+    const size_t end = frame.find("\x1b[?2026l");
+    TEST_ASSERT_TRUE(begin != std::string::npos);
+    TEST_ASSERT_TRUE(cell != std::string::npos);
+    TEST_ASSERT_TRUE(place != std::string::npos);
+    TEST_ASSERT_TRUE(end != std::string::npos);
+    TEST_ASSERT_TRUE(begin < cell);
+    TEST_ASSERT_TRUE(cell < place);
+    TEST_ASSERT_TRUE(place < end);
+    TEST_ASSERT_TRUE(frame.find(",p=1,") != std::string::npos);
+    const size_t cup = frame.find("\x1b[2;3H");
+    TEST_ASSERT_TRUE(cup != std::string::npos);
+    TEST_ASSERT_TRUE(cup < place);
+    TEST_ASSERT_EQUAL_UINT(2, s.apc_graphics().size());
+    TEST_ASSERT_EQUAL_STRING("t", s.apc_graphics()[0].action.c_str());
+    const tui::test::ApcGraphics& g = s.apc_graphics().back();
+    TEST_ASSERT_EQUAL_STRING("p", g.action.c_str());
+    TEST_ASSERT_EQUAL_STRING("1", g.param("p").c_str());
+    TEST_ASSERT_EQUAL_STRING("10", g.param("c").c_str());
+    TEST_ASSERT_EQUAL_STRING("4", g.param("r").c_str());
+    TEST_ASSERT_TRUE((g.cursor == Point{2, 1}));
+    TEST_ASSERT_EQUAL_UINT(0, g.payload_len);
+}
+
+static void test_media_retransmit_deletes_first_and_repaint_replaces_same_frame(void) {
+    MemoryBackend m({20, 8}, kCaps);
+    VtScreen s(20, 8);
+    size_t seen = 0;
+    FrameHost host(kitty_media_config(), {});
+    tui::FullscreenRenderer f(m);
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 10, 4));
+    geo.add(host.view_tag("v1"), {2, 1, 10, 4}, {0, 0, 20, 8});
+    const CellMetrics metrics{20, 8, 200, 160};
+    host.pump(0, geo, tui::theme_default(), metrics);
+    host.on_apc(tui::ApcEvent{"Gi=31;OK"});
+    host.pump(0, geo, tui::theme_default(), metrics);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 1, "AAAA", 100, 80, 10, 4));
+    FrameHostOverlay overlay(host, geo, tui::theme_default());
+    f.frame(rows(20, {"top", "", ""}), std::nullopt, &overlay);
+    pump(m, s, seen);
+
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 2, "AAAA", 100, 80, 10, 4));
+    const size_t mark = m.bytes.size();
+    f.frame(rows(20, {"top", "", ""}), std::nullopt, &overlay);
+    const std::string retransmit = m.bytes.substr(mark);
+    const size_t del = retransmit.find("a=d,q=2,d=I,i=1000");
+    const size_t tx = retransmit.find("a=t");
+    const size_t place = retransmit.find("a=p");
+    TEST_ASSERT_TRUE(del != std::string::npos);
+    TEST_ASSERT_TRUE(tx != std::string::npos);
+    TEST_ASSERT_TRUE(place != std::string::npos);
+    TEST_ASSERT_TRUE(del < tx);
+    TEST_ASSERT_TRUE(tx < place);
+    pump(m, s, seen);
+
+    /* A cell written inside the block re-places it in the same frame. */
+    const size_t mark2 = m.bytes.size();
+    const std::vector<Rect> touched = f.frame(rows(20, {"top", "", "   inside"}), std::nullopt, &overlay);
+    TEST_ASSERT_EQUAL_UINT(1, touched.size());
+    TEST_ASSERT_TRUE((touched[0] == Rect{3, 2, 6, 1}));
+    const std::string repaint = m.bytes.substr(mark2);
+    TEST_ASSERT_TRUE(repaint.find("a=p") != std::string::npos);
+    pump(m, s, seen);
+}
+
+static void test_hidden_view_gets_no_placement(void) {
+    FrameHost host(kitty_media_config(), {});
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 10, 4));
+    MediaGeometrySet geo;
+    geo.add(host.view_tag("v1"), {2, 1, 10, 4}, {0, 0, 20, 8});
+    const CellMetrics metrics{20, 8, 200, 160};
+    host.pump(0, geo, tui::theme_default(), metrics);
+    host.on_apc(tui::ApcEvent{"Gi=31;OK"});
+    host.pump(0, geo, tui::theme_default(), metrics);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 1, "AAAA", 100, 80, 10, 4));
+    FrameHostOverlay visible(host, geo, tui::theme_default());
+    TEST_ASSERT_EQUAL_UINT(1, visible.view_rects().size());
+    tui::Writer first(tui::TermStyleCaps{});
+    visible.emit(first);
+    TEST_ASSERT_TRUE(first.out().find("a=p") != std::string::npos);
+
+    MediaGeometrySet hidden;
+    hidden.add(host.view_tag("v1"), {2, 1, 10, 4}, {0, 8, 20, 0});
+    host.pump(0, hidden, tui::theme_default(), metrics);
+    FrameHostOverlay overlay(host, hidden, tui::theme_default());
+    TEST_ASSERT_TRUE(overlay.view_rects().empty());
+    tui::Writer second(tui::TermStyleCaps{});
+    overlay.emit(second);
+    TEST_ASSERT_TRUE(second.out().find("a=d,q=2,d=I,i=1000") != std::string::npos);
+    TEST_ASSERT_TRUE(second.out().find("a=p") == std::string::npos);
+}
+
+static void test_no_apc_bytes_without_a_media_block(void) {
+    MemoryBackend m({20, 3}, kCaps);
+    VtScreen s(20, 3);
+    size_t seen = 0;
+    FrameHost host(kitty_media_config(), {});
+    MediaGeometrySet geo;
+    const CellMetrics metrics{20, 3, 200, 60};
+    host.pump(0, geo, tui::theme_default(), metrics);
+    TEST_ASSERT_EQUAL_INT((int)tui::ProbeState::NotStarted, (int)host.probe_state());
+    FrameHostOverlay overlay(host, geo, tui::theme_default());
+    TEST_ASSERT_TRUE(overlay.view_rects().empty());
+    tui::FullscreenRenderer f(m);
+    f.frame(rows(20, {"hello"}), std::nullopt, &overlay);
+    pump(m, s, seen);
+    TEST_ASSERT_TRUE(m.bytes.find("\x1b_G") == std::string::npos);
+    TEST_ASSERT_TRUE(m.bytes.find("\x1b[c") == std::string::npos);
+    TEST_ASSERT_EQUAL_STRING("hello", s.row(0).c_str());
+}
+
+static void test_overlay_delete_all_on_clear_leave_enter(void) {
+    FrameHost host(kitty_media_config(), {});
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 10, 4));
+    MediaGeometrySet geo;
+    geo.add(host.view_tag("v1"), {0, 0, 10, 4}, {0, 0, 20, 8});
+    FrameHostOverlay overlay(host, geo, tui::theme_default());
+    MemoryBackend m({20, 8}, kCaps);
+    VtScreen s(20, 8);
+    size_t seen = 0;
+    tui::FullscreenRenderer f(m, &overlay);
+
+    f.enter();
+    pump(m, s, seen);
+    const size_t enter_delete = m.bytes.find("a=d,q=2,d=A");
+    TEST_ASSERT_TRUE(enter_delete != std::string::npos);
+    TEST_ASSERT_TRUE(m.bytes.find("\x1b[?1049h") < enter_delete);
+
+    const size_t after_enter = m.bytes.size();
+    f.clear();
+    pump(m, s, seen);
+    const std::string cleared = m.bytes.substr(after_enter);
+    TEST_ASSERT_TRUE(cleared.find("a=d,q=2,d=A") != std::string::npos);
+
+    const size_t after_clear = m.bytes.size();
+    f.leave();
+    pump(m, s, seen);
+    const std::string left = m.bytes.substr(after_clear);
+    const size_t del = left.find("a=d,q=2,d=A");
+    const size_t off = left.find("\x1b[<u");
+    TEST_ASSERT_TRUE(del != std::string::npos);
+    TEST_ASSERT_TRUE(off != std::string::npos);
+    TEST_ASSERT_TRUE(del < off);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_first_frame);
@@ -211,5 +397,10 @@ int main(void) {
     RUN_TEST(test_fullscreen);
     RUN_TEST(test_full_rows_keep_last_column);
     RUN_TEST(test_resize_counts_wrap_segments_before_cursor);
+    RUN_TEST(test_media_placements_inside_sync_block);
+    RUN_TEST(test_media_retransmit_deletes_first_and_repaint_replaces_same_frame);
+    RUN_TEST(test_hidden_view_gets_no_placement);
+    RUN_TEST(test_no_apc_bytes_without_a_media_block);
+    RUN_TEST(test_overlay_delete_all_on_clear_leave_enter);
     return UNITY_END();
 }

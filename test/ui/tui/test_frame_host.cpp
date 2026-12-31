@@ -685,6 +685,22 @@ static void test_shm_frame_ingest_and_bad_name(void) {
     TEST_ASSERT_TRUE(after.find("not a valid name") == std::string::npos);
 }
 
+static void test_media_theme_from_uses_theme_scheme_and_background(void) {
+    const MediaTheme dark = media_theme_from(theme_default());
+    TEST_ASSERT_EQUAL_STRING("dark", dark.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("", dark.background.c_str());
+    TEST_ASSERT_TRUE(dark.motion);
+    Theme light = theme_default();
+    light.scheme = "light";
+    light.background = "#f0f0f0";
+    const MediaTheme sent = media_theme_from(light);
+    TEST_ASSERT_EQUAL_STRING("light", sent.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("#f0f0f0", sent.background.c_str());
+    TEST_ASSERT_TRUE(sent.motion);
+    light.scheme.clear();
+    TEST_ASSERT_EQUAL_STRING("dark", media_theme_from(light).scheme.c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_lifecycle_probe_gating_and_ack_timing);
@@ -706,5 +722,6 @@ int main(void) {
     RUN_TEST(test_shm_name_validation);
     RUN_TEST(test_shm_open_and_copy_sizes);
     RUN_TEST(test_shm_frame_ingest_and_bad_name);
+    RUN_TEST(test_media_theme_from_uses_theme_scheme_and_background);
     return UNITY_END();
 }

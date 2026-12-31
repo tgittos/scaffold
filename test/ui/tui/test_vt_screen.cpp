@@ -115,6 +115,38 @@ static void test_apc_and_dcs_strings_are_consumed(void) {
     assert_clean(s);
 }
 
+static void test_apc_graphics_commands_recorded(void) {
+    VtScreen s(10, 3);
+    s.feed("ab\x1b[2;4H\x1b_Ga=p,q=2,i=1000,p=1,c=10,r=4\x1b\\");
+    TEST_ASSERT_EQUAL_STRING("ab", s.row(0).c_str());
+    TEST_ASSERT_EQUAL_UINT(1, s.apc_graphics().size());
+    const tui::test::ApcGraphics& place = s.apc_graphics()[0];
+    TEST_ASSERT_EQUAL_STRING("p", place.action.c_str());
+    TEST_ASSERT_EQUAL_STRING("p", place.param("a").c_str());
+    TEST_ASSERT_EQUAL_STRING("1", place.param("p").c_str());
+    TEST_ASSERT_EQUAL_STRING("10", place.param("c").c_str());
+    TEST_ASSERT_EQUAL_STRING("4", place.param("r").c_str());
+    TEST_ASSERT_TRUE(place.has("i"));
+    TEST_ASSERT_FALSE(place.has("x"));
+    TEST_ASSERT_EQUAL_UINT(0, place.payload_len);
+    TEST_ASSERT_TRUE((place.cursor == Point{3, 1}));
+    assert_clean(s);
+
+    /* Payload bytes are counted, not written to the grid; a split string and a
+     * BEL terminator both work, and non-G APC strings are not recorded. */
+    s.feed("\x1b_Ga=t,f=100,t=d,i=1000,q=2,m=0;AAAA\x07" "z");
+    s.feed("\x1b_Ga=d");
+    s.feed(",q=2,d=A\x1b\\\x1b_ignore\x1b\\");
+    TEST_ASSERT_EQUAL_STRING("ab", s.row(0).c_str());
+    TEST_ASSERT_EQUAL_STRING("   z", s.row(1).c_str());
+    TEST_ASSERT_EQUAL_UINT(3, s.apc_graphics().size());
+    TEST_ASSERT_EQUAL_STRING("t", s.apc_graphics()[1].action.c_str());
+    TEST_ASSERT_EQUAL_UINT(4, s.apc_graphics()[1].payload_len);
+    TEST_ASSERT_EQUAL_STRING("d", s.apc_graphics()[2].action.c_str());
+    TEST_ASSERT_EQUAL_STRING("A", s.apc_graphics()[2].param("d").c_str());
+    assert_clean(s);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_text_and_crlf);
@@ -129,5 +161,6 @@ int main(void) {
     RUN_TEST(test_resize_shorter_keeps_cursor_row);
     RUN_TEST(test_unsupported_sequence_recorded);
     RUN_TEST(test_apc_and_dcs_strings_are_consumed);
+    RUN_TEST(test_apc_graphics_commands_recorded);
     return UNITY_END();
 }

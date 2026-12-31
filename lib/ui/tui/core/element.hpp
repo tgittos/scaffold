@@ -42,6 +42,10 @@ struct BoxProps {
     Overflow overflow = Overflow::Visible;
     int scroll_y = 0;  // paint offset of children; layout unaffected
     bool display_none = false;
+    /* Opaque geometry tag (MediaBlock sets its media view tag); the painter
+     * records this box's absolute rect and clip into the frame's
+     * MediaGeometrySet. */
+    const void *media_tag = nullptr;
     bool operator==(const BoxProps&) const = default;
 };
 
