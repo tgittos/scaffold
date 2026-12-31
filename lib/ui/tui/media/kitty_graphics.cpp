@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 namespace tui {
 
@@ -55,10 +56,10 @@ ProbeReply classify_probe(const ApcEvent& event) {
 
 ProbeReply classify_probe(const Da1Event&) { return ProbeReply::None; }
 
-std::string encode_base64(std::string_view bytes) {
+namespace {
+
+void encode_base64_append(std::string_view bytes, std::string& out) {
     static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((bytes.size() + 2) / 3) * 4);
     size_t i = 0;
     while (i + 3 <= bytes.size()) {
         const uint32_t n = (uint32_t)(uint8_t)bytes[i] << 16 | (uint32_t)(uint8_t)bytes[i + 1] << 8 |
@@ -82,6 +83,14 @@ std::string encode_base64(std::string_view bytes) {
         out += kTable[(n >> 6) & 63];
         out += '=';
     }
+}
+
+}  // namespace
+
+std::string encode_base64(std::string_view bytes) {
+    std::string out;
+    out.reserve(((bytes.size() + 2) / 3) * 4);
+    encode_base64_append(bytes, out);
     return out;
 }
 
@@ -112,33 +121,39 @@ std::string transmit_png(int image_id, std::string_view base64) {
     return out;
 }
 
-std::string transmit_raw(int image_id, int format, int width, int height, std::string_view bytes) {
-    if (width <= 0 || height <= 0 || (format != 24 && format != 32)) return {};
+void transmit_raw(Writer& writer, int image_id, int format, int width, int height, std::string_view bytes) {
+    if (width <= 0 || height <= 0 || (format != 24 && format != 32)) return;
     const int bpp = format == 32 ? 4 : 3;
     const size_t need = (size_t)width * (size_t)height * (size_t)bpp;
-    if (bytes.size() < need) return {};
+    if (bytes.size() < need) return;
 
     const int per_chunk = rows_per_chunk(width, bpp);
-    std::string out;
     bool first = true;
     for (int row = 0; row < height;) {
         const int take = std::min(per_chunk, height - row);
         const bool more = row + take < height;
         const size_t off = (size_t)row * (size_t)width * (size_t)bpp;
         const size_t len = (size_t)take * (size_t)width * (size_t)bpp;
-        const std::string chunk = encode_base64(bytes.substr(off, len));
+        writer.text(kApcStart);
         if (first) {
-            out += apc("a=t,f=" + std::to_string(format) + ",s=" + std::to_string(width) + ",v=" +
-                           std::to_string(height) + ",t=d,i=" + std::to_string(image_id) + ",q=2,m=" +
-                           (more ? "1" : "0"),
-                       chunk);
+            writer.text("a=t,f=" + std::to_string(format) + ",s=" + std::to_string(width) + ",v=" +
+                        std::to_string(height) + ",t=d,i=" + std::to_string(image_id) + ",q=2,m=" +
+                        (more ? "1" : "0"));
             first = false;
         } else {
-            out += apc(std::string("m=") + (more ? "1" : "0"), chunk);
+            writer.text(more ? "m=1" : "m=0");
         }
+        writer.text(";");
+        encode_base64_append(bytes.substr(off, len), writer.out());
+        writer.text(kSt);
         row += take;
     }
-    return out;
+}
+
+std::string transmit_raw(int image_id, int format, int width, int height, std::string_view bytes) {
+    Writer writer(TermStyleCaps{});
+    transmit_raw(writer, image_id, format, width, height, bytes);
+    return std::move(writer.out());
 }
 
 std::string delete_image(int image_id) {
