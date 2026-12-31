@@ -178,11 +178,14 @@ void notify_media_line(void* ctx, const char* plugin, const char* line) {
     if (mgr != nullptr && plugin != nullptr && line != nullptr) plugin_manager_notify(mgr, plugin, line);
 }
 
-/* The frame host's debug sink: its fps lines go to the plugin log module, so
- * `--log debug` (or `--log-module plugin`) shows them. */
+/* The frame host's debug sink: its fps lines go to the plugin log module, and
+ * only while debug logging is on for it, as `log_write()` itself never checks
+ * the level or the module: `--log debug` shows them (`--log-module plugin`
+ * narrows the output to this module) and nothing is printed without it. */
 void media_debug_log(void* ctx, const char* message) {
     (void)ctx;
-    if (message != nullptr) log_write(LOG_DEBUG, LOG_MOD_PLUGIN, "plugin", "media: %s", message);
+    if (message != nullptr && log_enabled(LOG_DEBUG, LOG_MOD_PLUGIN))
+        log_write(LOG_DEBUG, LOG_MOD_PLUGIN, "plugin", "media: %s", message);
 }
 
 void send_media_line(const char* plugin, const std::string& line) {

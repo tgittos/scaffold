@@ -82,7 +82,7 @@ struct Pty {
     std::string log;
     std::string home;
 
-    explicit Pty(bool json_mode = false) {
+    explicit Pty(bool json_mode = false, bool debug_log = false) {
         log = log_path();
         remove(log.c_str());
         home = make_home();
@@ -102,6 +102,7 @@ struct Pty {
             setenv("MEDIA_TTY_LOG", log.c_str(), 1);
             setenv("SCAFFOLD_HOME", home.c_str(), 1);
             if (json_mode) setenv("MEDIA_TTY_JSON", "1", 1);
+            if (debug_log) setenv("MEDIA_TTY_DEBUG", "1", 1);
             _exit(media_tty_child_main());
         }
         close(slave);
@@ -376,6 +377,47 @@ static void test_media_pty_scroll_replaces_placement(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), "the terminal model recorded an escape error");
 }
 
+/* The frame host's fps line reaches the terminal only through debug logging:
+ * ui.cpp's sink is gated on log_enabled(LOG_DEBUG, LOG_MOD_PLUGIN), so a view
+ * transmitting frames prints nothing while the default LOG_ERROR is in force. */
+static void test_media_fps_log_is_silent_without_debug(void) {
+    Pty t;
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.type("/testmedia\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
+    /* An idle REPL draws no frame, and the host is only pumped from one, so a
+     * typed character forces the repaint that closes each one-second window. */
+    for (int i = 0; i < 3; i++) {
+        t.pump(1100);
+        t.type("x");
+        t.pump(250);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("media view v1") == std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("[DBG") == std::string::npos, "a debug log line was printed with debug logging off");
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
+/* The same view with debug logging on (`--log debug`'s LOG_DEBUG on every
+ * module): the fps line is printed once a second with a transmitted frame in
+ * it. */
+static void test_media_fps_log_prints_with_debug_logging(void) {
+    Pty t(false, true);
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.type("/testmedia\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
+    const std::string needle = "media view v1: 1 frames in";
+    const std::string line = "[DBG][plugin ] media: " + needle;
+    for (int i = 0; i < 6 && t.raw.find(line) == std::string::npos; i++) {
+        t.pump(1100);
+        t.type("x");
+        t.pump(250);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find(line) != std::string::npos, t.raw.c_str());
+    /* The line wraps at 80 columns, so only the part before the break is here. */
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find(", activity", t.raw.find(line)) != std::string::npos, t.raw.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
 /* Interactive plain sink: the block falls back to text and the plugin is
  * told graphics:"none", so it never sends a frame. */
 static void test_media_plain_sink_falls_back_to_text(void) {
@@ -449,6 +491,8 @@ int main(void) {
     RUN_TEST(test_media_pty_places_png_frame);
     RUN_TEST(test_media_pty_rejects_non_png_transport);
     RUN_TEST(test_media_pty_scroll_replaces_placement);
+    RUN_TEST(test_media_fps_log_is_silent_without_debug);
+    RUN_TEST(test_media_fps_log_prints_with_debug_logging);
     RUN_TEST(test_media_plain_sink_falls_back_to_text);
     RUN_TEST(test_media_plain_sink_flushes_rejection_ack);
     RUN_TEST(test_media_json_run_drops_the_block);

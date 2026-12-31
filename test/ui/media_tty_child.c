@@ -1,6 +1,7 @@
 /* The child side of test_media_tty: a configured session running the REPL on
  * whatever terminal stdin/stdout are, with one bash-script plugin that
- * declares the media capability and opens media views on /testmedia. */
+ * declares the media capability and opens media views on /testmedia.
+ * $MEDIA_TTY_DEBUG turns on debug logging the way `--log debug` does. */
 #include "agent/agent.h"
 #include "agent/repl.h"
 #include "agent/session.h"
@@ -10,6 +11,7 @@
 #include "ui/tui/app/ui.h"
 #include "util/app_home.h"
 #include "util/config.h"
+#include "util/log.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -130,6 +132,9 @@ int media_tty_child_main(void) {
     const int json_mode = getenv("MEDIA_TTY_JSON") != NULL;
     AgentSession session = {0};
     setup_session(&session);
+    /* After setup_session(): session_init() ran agent_init(), which calls
+     * log_init(). `--log debug` sets LOG_DEBUG on every module the same way. */
+    if (getenv("MEDIA_TTY_DEBUG") != NULL) log_init(LOG_DEBUG, LOG_MOD_ALL);
     slash_commands_init(&session);
     ui_set_plugin_manager(&session.plugin_manager);
     ui_init(UI_SINK_AUTO, json_mode, 0);

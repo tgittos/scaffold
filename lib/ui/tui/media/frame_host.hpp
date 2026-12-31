@@ -163,7 +163,7 @@ struct MediaView {
     bool refresh_requested = false;
     bool fps_open = false;  // fps_window_ms holds an open window
     uint64_t fps_window_ms = 0;
-    int fps_frames = 0;  // placements written in the current window
+    int fps_frames = 0;  // frames transmitted in the current window
 };
 
 enum class FrameIngestResult {

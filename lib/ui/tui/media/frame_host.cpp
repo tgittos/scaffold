@@ -716,7 +716,7 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
         }
     }
 
-    /* fps: placements written per second per view, logged under --log debug
+    /* fps: frames transmitted per second per view, logged under --log debug
      * through the transport's debug sink. */
     for (auto& up : views_) {
         MediaView& v = *up;

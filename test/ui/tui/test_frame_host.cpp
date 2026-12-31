@@ -1237,8 +1237,9 @@ static void test_scroll_steps_reclip_and_restore_placements(void) {
     TEST_ASSERT_TRUE(model.placed == initial);
 }
 
-/* fps logging: placements per second per view through the transport's debug
- * sink (ui.cpp routes that to the plugin log module, so --log debug shows it). */
+/* fps logging: frames transmitted per second per view through the transport's
+ * debug sink (ui.cpp gates that on debug logging and routes it to the plugin
+ * log module, so --log debug shows it). */
 struct DebugSink {
     std::vector<std::pair<std::string, std::string>> notes;
     std::vector<std::string> lines;
@@ -1265,7 +1266,7 @@ static void test_debug_log_reports_fps(void) {
     }
     pump_once(host, 1500, geo);  // window still open: nothing logged yet
     TEST_ASSERT_TRUE(sink.lines.empty());
-    pump_once(host, 2000, geo);  // one second of three placements
+    pump_once(host, 2000, geo);  // one second of three transmitted frames
     TEST_ASSERT_EQUAL_INT(1, (int)sink.lines.size());
     TEST_ASSERT_TRUE(sink.lines[0].find("media view v1: 3 frames in 1000 ms (3.0 fps)") != std::string::npos);
     TEST_ASSERT_TRUE(sink.lines[0].find("activity visible") != std::string::npos);
