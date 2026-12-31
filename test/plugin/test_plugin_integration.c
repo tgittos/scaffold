@@ -595,8 +595,8 @@ static void test_plugin_rlimits_gate(void) {
                           RLIMIT_CAPPED);
 }
 
-/* Raises its own soft RLIMIT_CPU, then reports the soft CPU limit its child
- * sees: only a gated plugin's raise succeeds. */
+/* Raises its own soft RLIMIT_CPU, then reports the soft CPU limit a child it
+ * spawns sees: only a gated plugin's raise succeeds, and a child inherits it. */
 static const char *RAISE_PLUGIN_SCRIPT =
     "#!/bin/bash\n"
     "while IFS= read -r line; do\n"
@@ -604,7 +604,7 @@ static const char *RAISE_PLUGIN_SCRIPT =
     "  case \"$line\" in\n"
     "    *'\"method\":\"initialize\"'*)\n"
     "      ulimit -S -t unlimited 2>/dev/null || true\n"
-    "      child=$(awk '/Max cpu time/ {print $4}' /proc/self/limits 2>/dev/null)\n"
+    "      child=$(sh -c 'ulimit -t' 2>/dev/null)\n"
     "      printf '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$child\"\n"
     "      ;;\n"
     "    *'\"method\":\"shutdown\"'*)\n"
@@ -632,6 +632,66 @@ static void assert_raised_cpu(const char *name, const char *expected) {
 static void test_plugin_gated_can_raise_own_limits(void) {
     assert_raised_cpu("media", "unlimited");
     assert_raised_cpu("ordinary", "30");
+}
+
+static void read_text_file(const char *path, char *buf, size_t size) {
+    FILE *f = fopen(path, "rb");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t n = fread(buf, 1, size - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+}
+
+/* Starting plugins reads an existing config.json for the rlimit gate but
+ * never writes one: a run that only starts plugins (an update check) must not
+ * leave a generated config file behind, and must not leave it loaded. */
+static void test_start_all_does_not_create_config(void) {
+    char saved_key[256];
+    int had_key;
+    save_var("OPENAI_API_KEY", saved_key, sizeof(saved_key), &had_key);
+    setenv("OPENAI_API_KEY", "sk-not-written-to-disk", 1);
+
+    config_cleanup();
+    setup_named_plugin_env("ordinary", RLIMIT_PLUGIN_SCRIPT);
+    char config_path[400];
+    snprintf(config_path, sizeof(config_path), "%s/config.json", tmpdir);
+    unlink(config_path);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING(RLIMIT_CAPPED, mgr.plugins[0].manifest.description);
+    TEST_ASSERT_TRUE(access(config_path, F_OK) != 0);
+    TEST_ASSERT_NULL(config_get());
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+    restore_var("OPENAI_API_KEY", saved_key, had_key);
+}
+
+/* An existing config.json supplies plugin_unrestricted and is left as it was. */
+static void test_start_all_reads_existing_config_without_rewriting(void) {
+    const char *json = "{\"plugin_unrestricted\":[\"custom\"]}";
+    config_cleanup();
+    setup_named_plugin_env("custom", RLIMIT_PLUGIN_SCRIPT);
+    write_config_json(json);
+    char config_path[400];
+    snprintf(config_path, sizeof(config_path), "%s/config.json", tmpdir);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING(RLIMIT_UNRESTRICTED, mgr.plugins[0].manifest.description);
+    TEST_ASSERT_NULL(config_get());
+
+    char after[512];
+    read_text_file(config_path, after, sizeof(after));
+    TEST_ASSERT_EQUAL_STRING(json, after);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
 }
 
 /* A pending interrupt must not cut shutdown short: the plugin finishes its
@@ -1104,6 +1164,8 @@ int main(void) {
     RUN_TEST(test_plugin_env_passes_terminal_vars);
     RUN_TEST(test_plugin_rlimits_gate);
     RUN_TEST(test_plugin_gated_can_raise_own_limits);
+    RUN_TEST(test_start_all_does_not_create_config);
+    RUN_TEST(test_start_all_reads_existing_config_without_rewriting);
     RUN_TEST(test_shutdown_not_interruptible);
     RUN_TEST(test_ctrl_c_cancels_slow_plugin_tool);
     RUN_TEST(test_interrupted_request_notifies_plugin);

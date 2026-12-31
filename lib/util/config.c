@@ -372,6 +372,9 @@ int config_load_from_file(const char *filepath)
         free_plugin_unrestricted(g_config);
         g_config->plugin_unrestricted = names;
         g_config->plugin_unrestricted_count = count;
+    } else if (item) {
+        LOG_WARN("Ignoring invalid \"plugin_unrestricted\" value: expected an array of "
+                 "plugin executable names");
     }
 
     item = cJSON_GetObjectItem(json, "system_prompt");
@@ -586,7 +589,7 @@ int config_save_to_file(const char *filepath)
     return (written > 0) ? 0 : -1;
 }
 
-int config_init(void)
+static int config_init_internal(int create_default_file)
 {
     if (g_config) {
         return 0;
@@ -614,7 +617,7 @@ int config_init(void)
         free(config_file);
     }
 
-    if (!config_loaded) {
+    if (!config_loaded && create_default_file) {
         config_generate_default_file();
     }
 
@@ -641,6 +644,16 @@ int config_init(void)
     (void)config_update_api_key_selection(g_config);
 
     return 0;
+}
+
+int config_init(void)
+{
+    return config_init_internal(1);
+}
+
+int config_init_existing(void)
+{
+    return config_init_internal(0);
 }
 
 agent_config_t* config_get(void)

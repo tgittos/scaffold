@@ -99,7 +99,7 @@ Plugin responds with its manifest:
 {"jsonrpc":"2.0","id":1,"result":{
   "name":"my-plugin",
   "version":"1.0.0",
-  "protocol_version":2,
+  "protocol_version":3,
   "description":"What this plugin does",
   "hooks":["context_enhance","post_user_input"],
   "tools":[
@@ -150,11 +150,11 @@ A plugin declares what it can do as a `capabilities` object in its manifest. Eac
 | `status` | no | `"missing"` | One of `ready`, `partial`, `missing`, `disabled`. Anything else drops that capability entry |
 | `hint` | no | `""` | One line, at most 200 bytes: what the user can do about a capability that is not ready |
 
-At most 8 capabilities are read. Core never interprets a capability name; it only reports it back to the model and the user:
+At most 8 capabilities are read. Core never prints or interprets a capability name for hints: a name is reported back to the model and the user as the plugin gave it. The one name scaffold acts on is `media`, which gates `media/*` notifications (below).
 
 - A plugin whose first capability that is not `ready` carries a non-empty `hint` has ` — <hint>` appended to its line in the system prompt's plugin list.
 - In an interactive terminal session, scaffold prints `<plugin>: <hint>` once at startup for each such plugin. `--json`, one-shot, subagents and non-terminal runs print nothing.
-- A plugin re-probes at any time and reports the new state with `media/status` (see [Plugin-initiated messages](#plugin-initiated-messages)).
+- A plugin re-probes at any time and reports the new state with `media/status` (see [Plugin-initiated messages](#plugin-initiated-messages)); the frame host that handles that notification is not part of scaffold yet.
 
 Core admits `media/*` notifications only from a plugin whose manifest declares a `capabilities.media` object; a `media/*` line from any other plugin is dropped. A media line must be one JSON object on one line with the keys in the order `jsonrpc`, `method`, `params`, so the line starts exactly with `{"jsonrpc":"2.0","method":"media/`: scaffold matches that prefix before parsing JSON. Anything else goes through the normal notification path.
 
@@ -281,7 +281,7 @@ The plugin should exit after responding.
 
 A plugin may write these JSON-RPC notifications (no `id`) on stdout at any time, between requests, while a request is in progress, and while scaffold is idle at the prompt. The interactive REPL reads them as they arrive; other modes read them only while a request to that plugin is in progress. Scaffold handles each plugin's messages in the order it wrote them and never replies to them. A line without an `id` that is none of these is discarded.
 
-`media/*` notifications (`media/open`, `media/frame`, `media/layout`, `media/close`, `media/status`) are routed to scaffold's frame host instead of the parser below, and only from a plugin whose manifest declares `capabilities.media`. They must start with `{"jsonrpc":"2.0","method":"media/` (key order `jsonrpc`, `method`, `params`); a line that does not is treated as an ordinary notification and discarded. See [Capabilities](#capabilities).
+`media/*` notifications (`media/open`, `media/frame`, `media/layout`, `media/close`, `media/status`) are routed to scaffold's frame host instead of the parser below, and only from a plugin whose manifest declares `capabilities.media`. They must start with `{"jsonrpc":"2.0","method":"media/` (key order `jsonrpc`, `method`, `params`); a line that does not is treated as an ordinary notification and discarded. See [Capabilities](#capabilities). The frame host that receives them is not part of scaffold yet; until it exists, every media line is dropped with one debug log per plugin.
 
 ```json
 {"jsonrpc":"2.0","method":"input/submit","params":{"text":"..."}}
@@ -317,7 +317,7 @@ Scaffold sends one notification of its own, on every Ctrl-C press in the interac
 - It never arrives while a request to that plugin is in progress: a press during one is sent when the request ends.
 - Scaffold never blocks on the write: when the plugin's stdin pipe is full, it is dropped with a warning.
 
-Scaffold also sends id-less notifications to a plugin whose manifest declares the `media` capability (`media/ready`, `media/theme`, `media/ack`, `media/credit`, `media/refresh`, `media/activity`, `media/input`, `media/resize`, `media/close`). They are queued and written between requests, never as a stamped request, and are never dropped for a full pipe: the head of the queue stays queued until the plugin reads. Two queued lines for the same view and method coalesce to the newest, so a `media/ack` for frame N is superseded by one for frame N+1. If the write fails for any reason other than a full pipe (the plugin closed its stdin), the queued lines are discarded and no further notifications are sent to it.
+Scaffold also prepares id-less notifications for a plugin whose manifest declares the `media` capability (`media/ready`, `media/theme`, `media/ack`, `media/credit`, `media/refresh`, `media/activity`, `media/input`, `media/resize`, `media/close`). The frame host that sends them is not part of scaffold yet, so no plugin receives one in this build. They are queued and written between requests, never as a stamped request, and are never dropped for a full pipe: the head of the queue stays queued until the plugin reads. Two queued lines for the same view and method coalesce to the newest, so a `media/ack` for frame N is superseded by one for frame N+1; a line whose first bytes are already in the pipe is never replaced. A line longer than the pipe buffer is written in parts over several passes and leaves the queue only once its last byte is written. If the write fails for any reason other than a full pipe (the plugin closed its stdin), the queued lines are discarded and no further notifications are sent to it.
 
 ## Hooks
 

@@ -782,8 +782,7 @@ static void start_staller(PluginManager *mgr) {
     TEST_ASSERT_EQUAL(1, mgr->plugins[0].initialized);
 }
 
-static void stop_staller(PluginManager *mgr) {
-    plugin_manager_shutdown_all(mgr);
+static void remove_staller_files(void) {
     char *dir = join_path(g_outbox_home, "plugins");
     char *path = join_path(dir, "staller");
     char *cfg = join_path(g_outbox_home, "config.json");
@@ -796,6 +795,11 @@ static void stop_staller(PluginManager *mgr) {
     free(cfg);
     free(path);
     free(dir);
+}
+
+static void stop_staller(PluginManager *mgr) {
+    plugin_manager_shutdown_all(mgr);
+    remove_staller_files();
 }
 
 static void touch_sentinel(void) {
@@ -984,6 +988,193 @@ static void test_outbox_dead_channel_on_epipe(void) {
     free(dir);
 }
 
+/* --- A long outbox line is written in parts --- */
+
+static char g_sink_home[256];
+static char g_sink_log[300];
+static char g_sink_sentinel[300];
+
+/* Answers initialize, then does not read stdin until the sentinel exists, and
+ * copies every line it reads to the log. It leaves each line to the shell, so
+ * a very long notification is cheap to drain. */
+static void start_pipesink(PluginManager *mgr) {
+    strcpy(g_sink_home, "/tmp/scaffold_plugin_sink_XXXXXX");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_sink_home));
+    app_home_init(g_sink_home);
+    snprintf(g_sink_log, sizeof(g_sink_log), "/tmp/scaffold_sink_log_%d", (int)getpid());
+    snprintf(g_sink_sentinel, sizeof(g_sink_sentinel), "/tmp/scaffold_sink_go_%d", (int)getpid());
+    unlink(g_sink_log);
+    unlink(g_sink_sentinel);
+
+    char *dir = join_path(g_sink_home, "plugins");
+    mkdir(dir, 0755);
+    char *path = join_path(dir, "pipesink");
+    FILE *f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fprintf(f,
+            "#!/bin/bash\n"
+            "while IFS= read -r line; do\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*)\n"
+            "      id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"pipesink\",\"version\":\"1.0.0\",\"hooks\":[],\"tools\":[]}}'\n"
+            "      while [ ! -f '%s' ]; do sleep 0.01; done ;;\n"
+            "    *'\"method\":\"shutdown\"'*)\n"
+            "      id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+            "    *) printf '%%s\\n' \"$line\" >> '%s' ;;\n"
+            "  esac\n"
+            "done\n",
+            g_sink_sentinel, g_sink_log);
+    fclose(f);
+    chmod(path, 0755);
+    free(path);
+    free(dir);
+
+    plugin_manager_init(mgr);
+    TEST_ASSERT_EQUAL(1, plugin_manager_discover(mgr));
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(mgr, NULL));
+    TEST_ASSERT_EQUAL(1, mgr->plugins[0].initialized);
+}
+
+static void remove_pipesink_files(void) {
+    char *dir = join_path(g_sink_home, "plugins");
+    char *path = join_path(dir, "pipesink");
+    unlink(path);
+    rmdir(dir);
+    rmdir(g_sink_home);
+    unlink(g_sink_log);
+    unlink(g_sink_sentinel);
+    free(path);
+    free(dir);
+}
+
+static size_t file_size(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return (size_t)st.st_size;
+}
+
+static void touch_sink_sentinel(void) {
+    FILE *f = fopen(g_sink_sentinel, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fclose(f);
+}
+
+/* A line longer than the pipe's capacity goes out in parts: the queued head
+ * keeps the number of bytes written, the rest follows on later pumps, and the
+ * plugin reads the whole line intact, once. */
+static void test_outbox_partial_write_completes_line(void) {
+    PluginManager mgr;
+    start_pipesink(&mgr);
+
+    enum { PAD = 300 * 1024 };
+    size_t cap = (size_t)PAD + 256;
+    char *line = malloc(cap);
+    char *pad = malloc((size_t)PAD + 1);
+    TEST_ASSERT_NOT_NULL(line);
+    TEST_ASSERT_NOT_NULL(pad);
+    memset(pad, 'x', PAD);
+    pad[PAD] = '\0';
+    int n = snprintf(line, cap,
+                     "{\"jsonrpc\":\"2.0\",\"method\":\"media/ack\",\"params\":{\"view\":\"big\","
+                     "\"frame\":1,\"shown\":true,\"credit\":true,\"pad\":\"%s\"}}",
+                     pad);
+    TEST_ASSERT_TRUE(n > 0 && (size_t)n < cap);
+    size_t len = (size_t)n;
+
+    TEST_ASSERT_EQUAL(0, plugin_manager_notify(&mgr, "pipesink", line));
+
+    /* The plugin is not reading yet, so the pipe takes only part of the line. */
+    plugin_manager_pump(&mgr);
+    TEST_ASSERT_EQUAL(1, mgr.plugins[0].outbox_count);
+    TEST_ASSERT_TRUE(mgr.plugins[0].outbox[0].written > 0);
+    TEST_ASSERT_TRUE(mgr.plugins[0].outbox[0].written < len);
+    TEST_ASSERT_EQUAL_size_t(0, file_size(g_sink_log));
+
+    /* Once it reads, the rest follows and the line arrives whole. */
+    touch_sink_sentinel();
+    for (int i = 0; i < 1000; i++) {
+        plugin_manager_pump(&mgr);
+        if (mgr.plugins[0].outbox_count == 0 && file_size(g_sink_log) >= len + 1) break;
+        usleep(10000);
+    }
+    TEST_ASSERT_EQUAL(0, mgr.plugins[0].outbox_count);
+    TEST_ASSERT_EQUAL_size_t(len + 1, file_size(g_sink_log));
+
+    char *got = malloc(len + 2);
+    TEST_ASSERT_NOT_NULL(got);
+    FILE *f = fopen(g_sink_log, "rb");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t nr = fread(got, 1, len + 1, f);
+    fclose(f);
+    TEST_ASSERT_EQUAL_size_t(len + 1, nr);
+    TEST_ASSERT_EQUAL('\n', got[len]);
+    got[len] = '\0';
+    TEST_ASSERT_EQUAL_STRING(line, got);
+
+    free(got);
+    free(pad);
+    free(line);
+    plugin_manager_shutdown_all(&mgr);
+    remove_pipesink_files();
+}
+
+/* --- Notify racing a shutdown --- */
+
+typedef struct {
+    PluginManager *mgr;
+    int stop;
+    int queued;
+    int refused;
+    int other;
+} notify_racer_t;
+
+static void *notify_racer(void *arg) {
+    notify_racer_t *r = arg;
+    const char *line =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"race\","
+        "\"activity\":\"hidden\"}}";
+    while (!__atomic_load_n(&r->stop, __ATOMIC_SEQ_CST)) {
+        int rc = plugin_manager_notify(r->mgr, "staller", line);
+        if (rc == 0) __atomic_add_fetch(&r->queued, 1, __ATOMIC_SEQ_CST);
+        else if (rc == -1) __atomic_add_fetch(&r->refused, 1, __ATOMIC_SEQ_CST);
+        else __atomic_add_fetch(&r->other, 1, __ATOMIC_SEQ_CST);
+    }
+    return NULL;
+}
+
+/* plugin_manager_notify() on another thread while the plugin is shut down:
+ * the lookup holds events_lock, so every call is queued or refused and none
+ * touches a freed manifest. */
+static void test_outbox_notify_races_shutdown(void) {
+    PluginManager mgr;
+    start_staller(&mgr);
+    touch_sentinel(); /* the staller reads stdin again, so it answers shutdown */
+
+    notify_racer_t racer = { .mgr = &mgr };
+    pthread_t thread;
+    TEST_ASSERT_EQUAL(0, pthread_create(&thread, NULL, notify_racer, &racer));
+    for (int i = 0; i < 500 && __atomic_load_n(&racer.queued, __ATOMIC_SEQ_CST) == 0; i++) {
+        plugin_manager_pump(&mgr);
+        usleep(1000);
+    }
+    TEST_ASSERT_TRUE(__atomic_load_n(&racer.queued, __ATOMIC_SEQ_CST) > 0);
+
+    plugin_manager_shutdown_one(&mgr, 0);
+    __atomic_store_n(&racer.stop, 1, __ATOMIC_SEQ_CST);
+    TEST_ASSERT_EQUAL(0, pthread_join(thread, NULL));
+    TEST_ASSERT_EQUAL(0, racer.other);
+    TEST_ASSERT_TRUE(racer.queued + racer.refused > 0);
+
+    const char *line = "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\","
+                       "\"params\":{\"view\":\"race\",\"activity\":\"hidden\"}}";
+    TEST_ASSERT_EQUAL(-1, plugin_manager_notify(&mgr, "staller", line));
+
+    plugin_manager_shutdown_all(&mgr);
+    remove_staller_files();
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     UNITY_BEGIN();
@@ -1001,6 +1192,8 @@ int main(void) {
     RUN_TEST(test_outbox_coalesces_and_keeps_order);
     RUN_TEST(test_outbox_retries_full_pipe);
     RUN_TEST(test_outbox_dead_channel_on_epipe);
+    RUN_TEST(test_outbox_partial_write_completes_line);
+    RUN_TEST(test_outbox_notify_races_shutdown);
 
     RUN_TEST(test_init_zeroes);
     RUN_TEST(test_init_null);

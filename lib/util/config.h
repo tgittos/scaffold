@@ -69,6 +69,16 @@ typedef struct {
 int config_init(void);
 
 /**
+ * Initialize the configuration like config_init() but never write a default
+ * file: $SCAFFOLD_HOME/config.json is read when it exists and nothing is
+ * created when it does not (defaults and environment variables apply).
+ * A no-op when config_init() already ran.
+ *
+ * @return 0 on success, -1 on error
+ */
+int config_init_existing(void);
+
+/**
  * Get the global configuration instance
  * Must call config_init() first
  *

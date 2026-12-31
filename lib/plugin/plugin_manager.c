@@ -518,26 +518,35 @@ static void release_rbuf(PluginProcess *plugin) {
     plugin->line_prefix[0] = '\0';
 }
 
-/* Never blocks: a line shorter than PIPE_BUF is written whole or not at all.
- * Returns 0 when written, 1 when the pipe is full (nothing was written) and
- * -1 on any other write error. Caller holds ipc_lock. */
-static int write_notification(PluginProcess *plugin, const char *line, size_t n) {
+/* Never blocks: writes line[*offset .. n) to stdin_fd and advances *offset by
+ * the bytes the pipe took. A line of at most PIPE_BUF bytes is written whole
+ * or not at all; a longer one may go in parts, the rest written by a later
+ * call with the advanced offset. Returns 0 when the whole line is written, 1
+ * when part (or none) of it was (the pipe is full; the rest waits for the
+ * reader) and -1 on any other write error. Caller holds ipc_lock. */
+static int write_notification(PluginProcess *plugin, const char *line, size_t n, size_t *offset) {
+    if (*offset >= n) return 0;
     int flags = fcntl(plugin->stdin_fd, F_GETFL, 0);
     if (flags < 0 || fcntl(plugin->stdin_fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
     ssize_t w;
     do {
-        w = write(plugin->stdin_fd, line, n);
+        w = write(plugin->stdin_fd, line + *offset, n - *offset);
     } while (w < 0 && errno == EINTR);
     int err = errno;
     fcntl(plugin->stdin_fd, F_SETFL, flags);
-    if (w == (ssize_t)n) return 0;
+    if (w > 0) {
+        *offset += (size_t)w;
+        return *offset == n ? 0 : 1;
+    }
     if (w < 0 && (err == EAGAIN || err == EWOULDBLOCK)) return 1;
+    if (w == 0) return 1;
     return -1;
 }
 
 /* --- Host-to-plugin notifications (outbox) --- */
 
-static PluginProcess *find_plugin(PluginManager *mgr, const char *name) {
+/* Caller holds mgr->events_lock. */
+static PluginProcess *find_plugin_locked(PluginManager *mgr, const char *name) {
     for (int i = 0; i < mgr->count; i++) {
         PluginProcess *p = &mgr->plugins[i];
         if (p->initialized && p->manifest.name && strcmp(p->manifest.name, name) == 0) return p;
@@ -570,8 +579,6 @@ static void clear_outbox_locked(PluginProcess *plugin) {
 
 int plugin_manager_notify(PluginManager *mgr, const char *plugin_name, const char *json_line) {
     if (!mgr || !plugin_name || !json_line) return -1;
-    PluginProcess *plugin = find_plugin(mgr, plugin_name);
-    if (!plugin) return -1;
 
     cJSON *root = cJSON_Parse(json_line);
     if (!root) return -1;
@@ -581,64 +588,78 @@ int plugin_manager_notify(PluginManager *mgr, const char *plugin_name, const cha
     int has_key = method && method[0] && view && view[0];
 
     int rc = 0;
-    pthread_mutex_lock(&plugin->outbox_lock);
-    if (plugin->channel_dead || plugin->stdin_fd < 0) {
+    /* events_lock holds off a concurrent shutdown_plugin(), which frees the
+     * manifest and destroys the outbox lock in shutdown_all(), for the whole
+     * lookup and enqueue. ipc_lock is never taken here. */
+    pthread_mutex_lock(&mgr->events_lock);
+    PluginProcess *plugin = find_plugin_locked(mgr, plugin_name);
+    if (!plugin) {
         rc = -1;
     } else {
-        for (int i = 0; has_key && i < plugin->outbox_count; i++) {
-            PluginOutboxLine *e = &plugin->outbox[i];
-            if (e->view && e->method && strcmp(e->view, view) == 0 &&
-                strcmp(e->method, method) == 0) {
-                /* Same view and method: supersede the queued line in place. */
-                char *line = line_with_newline(json_line);
-                if (line) {
-                    free(e->line);
-                    e->line = line;
-                } else {
-                    rc = -1;
+        pthread_mutex_lock(&plugin->outbox_lock);
+        if (plugin->channel_dead || plugin->stdin_fd < 0) {
+            rc = -1;
+        } else {
+            for (int i = 0; has_key && i < plugin->outbox_count; i++) {
+                PluginOutboxLine *e = &plugin->outbox[i];
+                /* A line already partly in the pipe cannot be replaced. */
+                if (e->written > 0) continue;
+                if (e->view && e->method && strcmp(e->view, view) == 0 &&
+                    strcmp(e->method, method) == 0) {
+                    /* Same view and method: supersede the queued line in place. */
+                    char *line = line_with_newline(json_line);
+                    if (line) {
+                        free(e->line);
+                        e->line = line;
+                    } else {
+                        rc = -1;
+                    }
+                    goto unlock;
                 }
+            }
+            if (plugin->outbox_count >= PLUGIN_OUTBOX_MAX) {
+                LOG_WARN("Plugin %s: outbox is full; dropping a notification", plugin_name);
+                rc = -1;
                 goto unlock;
             }
-        }
-        if (plugin->outbox_count >= PLUGIN_OUTBOX_MAX) {
-            LOG_WARN("Plugin %s: outbox is full; dropping a notification", plugin_name);
-            rc = -1;
-            goto unlock;
-        }
-        PluginOutboxLine *grown = realloc(plugin->outbox,
-                                          (size_t)(plugin->outbox_count + 1) * sizeof(*grown));
-        if (!grown) {
-            rc = -1;
-            goto unlock;
-        }
-        plugin->outbox = grown;
-        PluginOutboxLine *e = &plugin->outbox[plugin->outbox_count];
-        memset(e, 0, sizeof(*e));
-        e->line = line_with_newline(json_line);
-        if (has_key) {
-            e->view = strdup(view);
-            e->method = strdup(method);
-        }
-        if (e->line && (!has_key || (e->view && e->method))) {
-            plugin->outbox_count++;
-        } else {
-            free(e->line);
-            free(e->view);
-            free(e->method);
+            PluginOutboxLine *grown = realloc(plugin->outbox,
+                                              (size_t)(plugin->outbox_count + 1) * sizeof(*grown));
+            if (!grown) {
+                rc = -1;
+                goto unlock;
+            }
+            plugin->outbox = grown;
+            PluginOutboxLine *e = &plugin->outbox[plugin->outbox_count];
             memset(e, 0, sizeof(*e));
-            rc = -1;
+            e->line = line_with_newline(json_line);
+            if (has_key) {
+                e->view = strdup(view);
+                e->method = strdup(method);
+            }
+            if (e->line && (!has_key || (e->view && e->method))) {
+                plugin->outbox_count++;
+            } else {
+                free(e->line);
+                free(e->view);
+                free(e->method);
+                memset(e, 0, sizeof(*e));
+                rc = -1;
+            }
         }
+    unlock:
+        pthread_mutex_unlock(&plugin->outbox_lock);
     }
-unlock:
-    pthread_mutex_unlock(&plugin->outbox_lock);
+    pthread_mutex_unlock(&mgr->events_lock);
     cJSON_Delete(root);
     if (rc == 0) pipe_notifier_send(&mgr->wake, 'o');
     return rc;
 }
 
-/* Writes queued lines from the head until one cannot be written now. A line
- * leaves the queue only after a full write; a permanent write error marks the
- * channel dead and clears the queue. Caller holds ipc_lock. */
+/* Writes queued lines from the head until one cannot be written whole now. A
+ * line leaves the queue only after its last byte is written: a partial write
+ * (a line longer than the pipe buffer) advances the head's written offset and
+ * the remainder is written by a later flush. A permanent write error marks
+ * the channel dead and clears the queue. Caller holds ipc_lock. */
 static void flush_outbox(PluginProcess *plugin) {
     if (plugin->stdin_fd < 0) return;
     for (;;) {
@@ -647,12 +668,12 @@ static void flush_outbox(PluginProcess *plugin) {
             pthread_mutex_unlock(&plugin->outbox_lock);
             return;
         }
-        const char *line = plugin->outbox[0].line;
-        int rc = write_notification(plugin, line, strlen(line));
+        PluginOutboxLine *e = &plugin->outbox[0];
+        int rc = write_notification(plugin, e->line, strlen(e->line), &e->written);
         if (rc == 0) {
-            free(plugin->outbox[0].line);
-            free(plugin->outbox[0].view);
-            free(plugin->outbox[0].method);
+            free(e->line);
+            free(e->view);
+            free(e->method);
             plugin->outbox_count--;
             memmove(plugin->outbox, plugin->outbox + 1,
                     (size_t)plugin->outbox_count * sizeof(*plugin->outbox));
@@ -660,7 +681,8 @@ static void flush_outbox(PluginProcess *plugin) {
             continue;
         }
         if (rc == 1) {
-            /* Pipe full: the head stays queued for the next flush. */
+            /* Pipe full: the head, and any part of it already written, stays
+             * queued for the next flush. */
             pthread_mutex_unlock(&plugin->outbox_lock);
             return;
         }
@@ -680,7 +702,8 @@ static void notify_cancelled(PluginProcess *plugin, int request_id, const char *
                      "\"params\":{\"requestId\":%d,\"reason\":\"%s\"}}\n",
                      request_id, reason);
     if (n <= 0 || (size_t)n >= sizeof(line)) return;
-    if (write_notification(plugin, line, (size_t)n) != 0)
+    size_t offset = 0;
+    if (write_notification(plugin, line, (size_t)n, &offset) != 0)
         LOG_WARN("Plugin %s: could not send cancellation for request %d", plugin->path, request_id);
 }
 
@@ -688,7 +711,8 @@ static void notify_cancelled(PluginProcess *plugin, int request_id, const char *
 static int notify_interrupt(PluginProcess *plugin) {
     __atomic_store_n(&plugin->interrupt_owed, 0, __ATOMIC_SEQ_CST);
     if (plugin->stdin_fd < 0) return -1;
-    if (write_notification(plugin, INTERRUPT_LINE, sizeof(INTERRUPT_LINE) - 1) != 0) {
+    size_t offset = 0;
+    if (write_notification(plugin, INTERRUPT_LINE, sizeof(INTERRUPT_LINE) - 1, &offset) != 0) {
         LOG_WARN("Plugin %s: could not send interrupt", plugin->path);
         return -1;
     }
@@ -934,9 +958,13 @@ static int handshake_plugin(PluginProcess *plugin, const PluginManager *mgr) {
 int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
     if (!mgr) return -1;
 
-    /* The rlimit gate reads plugin_unrestricted from the config, which is
-     * otherwise loaded after the plugins start. */
-    (void)config_init();
+    /* The rlimit gate reads plugin_unrestricted from the config, which the
+     * session otherwise loads after the plugins start. Read an existing
+     * config.json for the spawn and never write one (an update check that
+     * starts plugins must not leave a generated config file behind), then
+     * drop it again when this call was the one that loaded it. */
+    const int loaded_config = (config_get() == NULL);
+    if (loaded_config) (void)config_init_existing();
 
     for (int i = 0; i < mgr->count; i++) {
         PluginProcess *p = &mgr->plugins[i];
@@ -1035,6 +1063,7 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
         }
     }
 
+    if (loaded_config) config_cleanup();
     return 0;
 }
 
@@ -1087,11 +1116,16 @@ static void shutdown_plugin(PluginProcess *plugin) {
 
     release_rbuf(plugin);
     set_status(plugin, "");
+    /* events_lock keeps plugin_manager_notify() from looking the plugin up
+     * while its manifest and path are freed and it is marked not running. */
+    PluginManager *mgr = plugin->owner;
+    if (mgr) pthread_mutex_lock(&mgr->events_lock);
     plugin_manifest_cleanup(&plugin->manifest);
-    pthread_mutex_destroy(&plugin->ipc_lock);
     free(plugin->path);
     plugin->path = NULL;
     plugin->initialized = 0;
+    if (mgr) pthread_mutex_unlock(&mgr->events_lock);
+    pthread_mutex_destroy(&plugin->ipc_lock);
 }
 
 void plugin_manager_shutdown_one(PluginManager *mgr, int index) {
@@ -1105,11 +1139,15 @@ void plugin_manager_shutdown_all(PluginManager *mgr) {
     for (int i = 0; i < mgr->count; i++) {
         shutdown_plugin(&mgr->plugins[i]);
     }
-    mgr->count = 0;
     plugin_manager_disable_input(mgr);
+    /* events_lock orders the teardown against plugin_manager_notify() on
+     * another thread: it holds events_lock before touching an outbox lock. */
+    pthread_mutex_lock(&mgr->events_lock);
+    mgr->count = 0;
     for (int i = 0; i < MAX_PLUGINS; i++) {
         pthread_mutex_destroy(&mgr->plugins[i].outbox_lock);
     }
+    pthread_mutex_unlock(&mgr->events_lock);
     pthread_mutex_destroy(&mgr->events_lock);
 }
 

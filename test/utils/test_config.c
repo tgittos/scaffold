@@ -771,6 +771,72 @@ void test_config_set_subagent_timeout_strict_parse(void) {
     TEST_ASSERT_EQUAL(INT_MAX, config_get_int("subagent_timeout", -1));
 }
 
+void test_config_init_existing_does_not_create_config_file(void) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/config.json", g_test_home);
+    unlink(path);
+
+    /* config_init_existing() reads the environment but writes no default
+     * file, even with an API key set (which config_init() would save). */
+    setenv("OPENAI_API_KEY", "sk-env-test", 1);
+    TEST_ASSERT_EQUAL(0, config_init_existing());
+    TEST_ASSERT_TRUE(access(path, F_OK) != 0);
+    agent_config_t *config = config_get();
+    TEST_ASSERT_NOT_NULL(config);
+    TEST_ASSERT_EQUAL_STRING("sk-env-test", config->openai_api_key);
+
+    /* A second call is a no-op: the loaded config stays as it is. */
+    setenv("ANTHROPIC_API_KEY", "ak-env-test", 1);
+    TEST_ASSERT_EQUAL(0, config_init_existing());
+    TEST_ASSERT_NULL(config_get()->anthropic_api_key);
+
+    /* An existing $SCAFFOLD_HOME/config.json is read like config_init() reads
+     * it. */
+    FILE *f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"model\": \"from-existing\"}", f);
+    fclose(f);
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init_existing());
+    TEST_ASSERT_EQUAL_STRING("from-existing", config_get_string("model"));
+
+    /* config_init() itself still generates the default file when there is
+     * none. */
+    unlink(path);
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, access(path, F_OK));
+}
+
+void test_config_plugin_unrestricted_entries(void) {
+    TEST_ASSERT_EQUAL(0, config_init());
+
+    write_test_config_file(
+        "{\"plugin_unrestricted\":[\"custom\",7,\"\",\"a/b\",\"media\"]}");
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    agent_config_t *config = config_get();
+    TEST_ASSERT_NOT_NULL(config);
+    TEST_ASSERT_EQUAL((size_t)2, config->plugin_unrestricted_count);
+    TEST_ASSERT_EQUAL_STRING("custom", config->plugin_unrestricted[0]);
+    TEST_ASSERT_EQUAL_STRING("media", config->plugin_unrestricted[1]);
+
+    /* A value that is not an array is ignored, as invalid entries are. */
+    write_test_config_file("{\"plugin_unrestricted\": \"custom\"}");
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL((size_t)2, config_get()->plugin_unrestricted_count);
+
+    /* The array is saved and read back. */
+    TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
+    char saved[4096];
+    read_test_config_file(saved, sizeof(saved));
+    TEST_ASSERT_NOT_NULL(strstr(saved, "\"custom\""));
+    TEST_ASSERT_NOT_NULL(strstr(saved, "\"media\""));
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL((size_t)2, config_get()->plugin_unrestricted_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -809,6 +875,8 @@ int main(void) {
     RUN_TEST(test_config_cleanup_frees_model_configs);
     RUN_TEST(test_config_subagent_timeout);
     RUN_TEST(test_config_set_subagent_timeout_strict_parse);
+    RUN_TEST(test_config_init_existing_does_not_create_config_file);
+    RUN_TEST(test_config_plugin_unrestricted_entries);
 
     return UNITY_END();
 }

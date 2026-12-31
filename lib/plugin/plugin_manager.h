@@ -26,11 +26,15 @@ struct PluginManager;
 
 /** One host-to-plugin notification waiting in the outbox. line is
  * newline-terminated; view and method are the coalescing key (both NULL when
- * the line has no params.view). */
+ * the line has no params.view). written is how many bytes of line reached the
+ * pipe: a line longer than the pipe's capacity is written in parts, and only
+ * a line written whole leaves the queue. A partly written line is never
+ * replaced by a coalesced one. Guarded by the plugin's outbox_lock. */
 typedef struct {
     char *line;
     char *view;
     char *method;
+    size_t written;
 } PluginOutboxLine;
 
 typedef struct {
@@ -106,6 +110,11 @@ int plugin_manager_discover(PluginManager *mgr);
 
 /**
  * Spawn all discovered plugins, perform handshake, register tools.
+ *
+ * Reads an existing $SCAFFOLD_HOME/config.json (through config_init_existing(),
+ * which never writes one) so the rlimit gate sees plugin_unrestricted, and
+ * drops that config again when this call was what loaded it: the session
+ * loads the config itself later, and the update commands never did.
  *
  * @param mgr Plugin manager
  * @param registry Tool registry to register plugin-provided tools into
@@ -213,11 +222,15 @@ int plugin_manager_send_interrupt(PluginManager *mgr);
 
 /**
  * Queue an id-less JSON-RPC notification line for the named plugin (the
- * manifest name). Callable from any thread; never blocks on I/O and never
- * takes the plugin's ipc_lock. A line whose (params.view, method) matches one
- * already queued replaces that line in place, keeping its position; the
- * outbox is flushed by plugin_manager_pump() and when a request to the plugin
- * ends. A line is removed only once it has been written whole.
+ * manifest name). Callable from any thread, including while the owning thread
+ * shuts a plugin down: the lookup and the enqueue hold the manager's
+ * events_lock, so a concurrent plugin_manager_shutdown_one() or
+ * plugin_manager_shutdown_all() either finds the plugin running or refuses
+ * the line. Never blocks on I/O and never takes the plugin's ipc_lock. A line
+ * whose (params.view, method) matches one already queued replaces that line
+ * in place, keeping its position, unless that line is already partly in the
+ * pipe; the outbox is flushed by plugin_manager_pump() and when a request to
+ * the plugin ends. A line is removed only once it has been written whole.
  *
  * @return 0 when queued, -1 when the plugin is unknown or not running, its
  *         channel is dead, the outbox is full or allocation failed
