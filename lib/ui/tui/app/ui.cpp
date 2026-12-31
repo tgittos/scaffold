@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cerrno>
+#include <climits>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -145,7 +146,6 @@ struct Ui {
     bool active = false;
     bool json = false;
     bool child = false;
-    bool interactive = true;
     UiSinkKind kind = UI_SINK_PLAIN;
     AppState state;
     std::unique_ptr<PlainSink> plain;
@@ -196,7 +196,13 @@ struct MediaFields {
     }
     unsigned long long u64(const char* key) const {
         const cJSON* it = cJSON_GetObjectItem(params, key);
-        return cJSON_IsNumber(it) ? static_cast<unsigned long long>(it->valuedouble) : 0;
+        if (!cJSON_IsNumber(it)) return 0;
+        const double v = it->valuedouble;
+        /* The cast is defined only for [0, 2^64): clamp negative, NaN and
+         * out-of-range values instead of converting them. */
+        if (!(v > 0.0)) return 0;
+        if (v >= 18446744073709551616.0) return ULLONG_MAX;
+        return static_cast<unsigned long long>(v);
     }
 };
 
@@ -227,12 +233,14 @@ void route_dropped_media_line(const char* plugin, const char* line) {
     ui_media_close(view.c_str(), "frame too large");
 }
 
-void route_media_line(const char* plugin, const char* line) {
+void route_media_line(const char* plugin, const char* line, int dropped) {
     if (plugin == nullptr || line == nullptr) return;
     try {
         cJSON* root = cJSON_Parse(line);
         if (root == nullptr) {
-            route_dropped_media_line(plugin, line);
+            /* Only the reader's captured prefix of an overlong line is cut
+             * short by design; any other unparseable line is just dropped. */
+            if (dropped) route_dropped_media_line(plugin, line);
             return;
         }
         const cJSON* method = cJSON_GetObjectItem(root, "method");
@@ -546,7 +554,6 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
         std::lock_guard<std::mutex> lock(u.mu);
         u.json = json_mode != 0;
         u.child = child_process != 0;
-        u.interactive = interactive;
         u.state = AppState();
         u.plain = std::make_unique<PlainSink>(u.json ? err_stream(u) : out_stream(u), err_stream(u), terminal_width());
         u.media_plain.reset();
@@ -610,7 +617,8 @@ void ui_terminal_metrics(int* cols, int* rows, int* px_w, int* px_h) {
 void ui_set_plugin_manager(struct PluginManager* mgr) { g_plugin_manager.store(mgr); }
 
 int ui_media_supported(void) {
-    const Ui& u = ui();
+    Ui& u = ui();
+    std::lock_guard<std::mutex> lock(u.mu);
     if (!u.active || u.json || u.child) return 0;
     if (const Tty* t = u.tty.get()) return t->fullscreen ? 1 : 0;
     return u.media_plain ? 1 : 0;

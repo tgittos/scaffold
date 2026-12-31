@@ -566,18 +566,21 @@ static void test_status_cleared_when_plugin_exits(void) {
 /* --- Media route hook and overlong lines --- */
 
 static int g_media_calls;
+static int g_media_dropped;
 static size_t g_media_len;
 static char g_media_head[PLUGIN_LINE_PREFIX_MAX + 1];
 
 static void reset_media_hook(void) {
     g_media_calls = 0;
+    g_media_dropped = 0;
     g_media_len = 0;
     g_media_head[0] = '\0';
 }
 
-static void test_media_hook(const char *plugin_name, const char *line) {
+static void test_media_hook(const char *plugin_name, const char *line, int dropped) {
     (void)plugin_name;
     g_media_calls++;
+    g_media_dropped = dropped;
     g_media_len = strlen(line);
     snprintf(g_media_head, sizeof(g_media_head), "%s", line);
 }
@@ -677,6 +680,7 @@ static void test_media_line_up_to_cap_delivered(void) {
     bigtalk_request(&mgr, "huge9");
 
     TEST_ASSERT_EQUAL(1, g_media_calls);
+    TEST_ASSERT_EQUAL(0, g_media_dropped);
     TEST_ASSERT_TRUE(g_media_len > 9000000);
     TEST_ASSERT_EQUAL(1, plugin_manager_media_capable(&mgr, "bigtalk"));
     TEST_ASSERT_EQUAL(0, plugin_manager_media_capable(&mgr, "nope"));
@@ -703,6 +707,7 @@ static void test_overlong_media_line_reported_with_view(void) {
     bigtalk_request(&mgr, "overmedia");
 
     TEST_ASSERT_EQUAL(1, g_media_calls);
+    TEST_ASSERT_EQUAL(1, g_media_dropped);
     TEST_ASSERT_EQUAL_size_t(PLUGIN_LINE_PREFIX_MAX, g_media_len);
     TEST_ASSERT_EQUAL(0, strncmp(g_media_head, PLUGIN_MEDIA_NOTIFY_PREFIX,
                                  strlen(PLUGIN_MEDIA_NOTIFY_PREFIX)));

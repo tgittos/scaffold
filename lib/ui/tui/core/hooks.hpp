@@ -403,7 +403,9 @@ public:
 
     FocusManager& focus() { return focus_; }
     Keymap& keymap() { return keymap_; }
-    void dispatch(const InputEvent& ev);  // focused component, its ancestors, then "global"
+    /* Focused component, its ancestors, then "global". True when a handler or
+     * a global binding consumed the event. */
+    bool dispatch(const InputEvent& ev);
     bool has_statics() const { return !statics_.empty(); }
     std::optional<Point> cursor_point();  // where the focused input draws its cursor
     const std::vector<Instance*>& statics() const { return statics_; }

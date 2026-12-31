@@ -372,13 +372,14 @@ static void log_media_dropped(PluginProcess *plugin) {
 }
 
 /* An id-less line starting with PLUGIN_MEDIA_NOTIFY_PREFIX. Only a plugin
- * whose manifest declares the "media" capability may send one. */
-static void route_media_line(PluginProcess *plugin, const char *line) {
+ * whose manifest declares the "media" capability may send one. `dropped` marks
+ * the captured prefix of an overlong line the reader dropped. */
+static void route_media_line(PluginProcess *plugin, const char *line, int dropped) {
     if (!plugin_manifest_capability(&plugin->manifest, "media") || !g_media_route) {
         log_media_dropped(plugin);
         return;
     }
-    g_media_route(plugin->manifest.name ? plugin->manifest.name : "?", line);
+    g_media_route(plugin->manifest.name ? plugin->manifest.name : "?", line, dropped);
 }
 
 /* Consumes the complete lines in plugin->rbuf, leaving a partial one.
@@ -395,7 +396,7 @@ static char *drain_lines(PluginProcess *plugin, int expected_id, int *oom) {
         *nl = '\0';
         if (strncmp(line, PLUGIN_MEDIA_NOTIFY_PREFIX, sizeof(PLUGIN_MEDIA_NOTIFY_PREFIX) - 1) == 0) {
             /* The media route matches the prefix before any JSON parse. */
-            route_media_line(plugin, line);
+            route_media_line(plugin, line, 0);
         } else {
             cJSON *msg = cJSON_Parse(line);
             const cJSON *id = msg ? cJSON_GetObjectItemCaseSensitive(msg, "id") : NULL;
@@ -503,7 +504,7 @@ static void report_dropped_line(PluginProcess *plugin) {
     memcpy(prefix, plugin->line_prefix, sizeof(prefix));
     plugin->line_prefix[0] = '\0';
     if (strncmp(prefix, PLUGIN_MEDIA_NOTIFY_PREFIX, sizeof(PLUGIN_MEDIA_NOTIFY_PREFIX) - 1) == 0) {
-        route_media_line(plugin, prefix);
+        route_media_line(plugin, prefix, 1);
     } else {
         LOG_DEBUG("Plugin %s: dropped an overlong line", plugin->path ? plugin->path : "?");
     }

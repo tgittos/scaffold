@@ -16,11 +16,13 @@ extern "C" int media_tty_child_main(void);
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <ftw.h>
 #include <poll.h>
 #include <pty.h>
 #include <sstream>
 #include <string>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -40,6 +42,21 @@ const char* kProbeReply = "\x1b_Gi=31;OK\x1b\\";
 const char* kFramePayload = "iVBORw0KGgo=";
 
 std::string log_path() { return "/tmp/media_tty_log_" + std::to_string(getpid()) + ".log"; }
+
+/* A fresh $SCAFFOLD_HOME for a child. The test makes it and removes it, so a
+ * child killed with SIGKILL leaves nothing behind. */
+std::string make_home() {
+    char tmpl[] = "/tmp/media_tty_home_XXXXXX";
+    const char* made = mkdtemp(tmpl);
+    TEST_ASSERT_NOT_NULL(made);
+    return made;
+}
+
+int remove_entry(const char* path, const struct stat*, int, struct FTW*) { return remove(path); }
+
+void remove_home(const std::string& home) {
+    if (!home.empty()) nftw(home.c_str(), remove_entry, 8, FTW_DEPTH | FTW_PHYS);
+}
 
 std::string read_log(const std::string& path) {
     std::ifstream in(path);
@@ -63,10 +80,12 @@ struct Pty {
     std::string raw;
     bool replied = false;
     std::string log;
+    std::string home;
 
     explicit Pty(bool json_mode = false) {
         log = log_path();
         remove(log.c_str());
+        home = make_home();
         winsize ws{24, 80, 800, 480};
         int slave = -1;
         TEST_ASSERT_EQUAL(0, openpty(&master, &slave, nullptr, nullptr, &ws));
@@ -81,6 +100,7 @@ struct Pty {
             close(slave);
             setenv("TERM", "xterm-256color", 1);
             setenv("MEDIA_TTY_LOG", log.c_str(), 1);
+            setenv("SCAFFOLD_HOME", home.c_str(), 1);
             if (json_mode) setenv("MEDIA_TTY_JSON", "1", 1);
             _exit(media_tty_child_main());
         }
@@ -94,6 +114,7 @@ struct Pty {
         }
         if (master >= 0) close(master);
         remove(log.c_str());
+        remove_home(home);
     }
 
     void pump(int ms) {
@@ -174,10 +195,12 @@ struct Plain {
     int out_fd = -1;
     std::string output;
     std::string log;
+    std::string home;
 
     Plain() {
         log = log_path();
         remove(log.c_str());
+        home = make_home();
         int in_pipe[2], out_pipe[2];
         TEST_ASSERT_EQUAL(0, pipe(in_pipe));
         TEST_ASSERT_EQUAL(0, pipe(out_pipe));
@@ -185,12 +208,14 @@ struct Plain {
         if (pid == 0) {
             close(in_pipe[1]);
             close(out_pipe[0]);
+            setsid();  // own process group, so the destructor's kill(-pid) reaches it
             dup2(in_pipe[0], STDIN_FILENO);
             dup2(out_pipe[1], STDOUT_FILENO);
             dup2(out_pipe[1], STDERR_FILENO);
             close(in_pipe[0]);
             close(out_pipe[1]);
             setenv("MEDIA_TTY_LOG", log.c_str(), 1);
+            setenv("SCAFFOLD_HOME", home.c_str(), 1);
             unsetenv("TERM");
             _exit(media_tty_child_main());
         }
@@ -208,6 +233,7 @@ struct Plain {
             waitpid(pid, nullptr, 0);
         }
         remove(log.c_str());
+        remove_home(home);
     }
 
     void pump(int ms) {

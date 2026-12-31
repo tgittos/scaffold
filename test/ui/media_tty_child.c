@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ftw.h>
 #include <sys/stat.h>
 
 /* The harness plugin: answers initialize with protocol 3 and a ready media
@@ -25,7 +26,7 @@
  * (200x120 px for 20x6 cells of a 10x20 px cell). */
 static void write_media_plugin(const char* home) {
     const char* log = getenv("MEDIA_TTY_LOG");
-    char path[PATH_MAX];
+    char path[PATH_MAX + 32];
     snprintf(path, sizeof(path), "%s/plugins", home);
     mkdir(path, 0755);
     snprintf(path, sizeof(path), "%s/plugins/mediaharness", home);
@@ -73,9 +74,33 @@ static void write_media_plugin(const char* home) {
     chmod(path, 0755);
 }
 
+/* The temp home this child made for itself when $SCAFFOLD_HOME was not set,
+ * removed when the session ends; empty otherwise. */
+static char g_own_home[PATH_MAX];
+
+static int remove_entry(const char* path, const struct stat* st, int flag, struct FTW* ftw) {
+    (void)st;
+    (void)flag;
+    (void)ftw;
+    return remove(path);
+}
+
+/* The session home: $SCAFFOLD_HOME (the test's temp directory, which the test
+ * removes), else a temp directory of our own. */
+static const char* session_home(void) {
+    const char* given = getenv("SCAFFOLD_HOME");
+    if (given != NULL && given[0] != '\0') return given;
+    snprintf(g_own_home, sizeof(g_own_home), "/tmp/media_tty_home_XXXXXX");
+    if (mkdtemp(g_own_home) == NULL) {
+        fprintf(stderr, "media_tty_child: cannot create a home directory\n");
+        exit(1);
+    }
+    return g_own_home;
+}
+
 static void setup_session(AgentSession* session) {
-    char home[] = "/tmp/media_tty_home_XXXXXX";
-    app_home_init(mkdtemp(home));
+    const char* home = session_home();
+    app_home_init(home);
     write_media_plugin(home);
     session->services = services_create_default();
     session_init(session);
@@ -103,5 +128,6 @@ int media_tty_child_main(void) {
     repl_run_session(&session, json_mode);
     session_stop_message_polling(&session);
     ui_shutdown();
+    if (g_own_home[0] != '\0') nftw(g_own_home, remove_entry, 8, FTW_DEPTH | FTW_PHYS);
     return 0;
 }

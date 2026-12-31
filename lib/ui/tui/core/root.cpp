@@ -165,7 +165,9 @@ bool Root::select(const InputEvent& e) {
     if (options_.mode != Mode::Fullscreen) return false;
     /* Media blocks come first: a press on one focuses it instead of starting
      * a text selection, a press elsewhere drops the focus, and Esc drops it
-     * too (Phase 3: focus and unfocus are the only media interactions). */
+     * too (Phase 3: focus and unfocus are the only media interactions).
+     * dispatch_events() offers Esc to the tree first, so an open list,
+     * Confirm or completion popup dismisses itself before the focus goes. */
     if (media_) {
         if (const KeyEvent* k = std::get_if<KeyEvent>(&e); k != nullptr && k->code == KeyCode::Escape) {
             const std::vector<std::string> cleared = media_->clear_focus();
@@ -186,10 +188,14 @@ bool Root::select(const InputEvent& e) {
         if (m && m->kind == MouseEvent::Press) {
             if (m->button == 0 && media_) {
                 if (const void* tag = media_tag_at(media_geometry_, m->at)) {
-                    const std::string id = media_->focus_view_by_tag(tag);
-                    if (!id.empty()) {
+                    /* Every view whose focus moved is reported, so the app's
+                     * copy of the focus flag never goes stale. */
+                    const std::vector<std::string> changed = media_->focus_view_by_tag(tag);
+                    if (!changed.empty()) {
                         press_.reset();
-                        if (media_focus_) media_focus_(id, true);
+                        for (size_t i = 0; i + 1 < changed.size(); i++)
+                            if (media_focus_) media_focus_(changed[i], false);
+                        if (media_focus_) media_focus_(changed.back(), true);
                         needs_frame_ = true;
                         return true;
                     }
@@ -240,8 +246,18 @@ void Root::dispatch_events() {
             raise(sig);
             continue;
         }
-        if (select(events[i])) continue;
-        tree_.dispatch(events[i]);
+        /* Escape is the tree's first: an open list, Confirm or completion
+         * popup binds it to its dismiss action, and only when nothing there
+         * consumed it does select() drop the media focus. Every other event
+         * goes to the media layer first (a press on a block focuses it
+         * instead of starting a text selection). */
+        const KeyEvent* key = std::get_if<KeyEvent>(&events[i]);
+        const bool escape = key != nullptr && key->code == KeyCode::Escape;
+        if (escape && media_) {
+            if (!tree_.dispatch(events[i])) select(events[i]);
+        } else if (!select(events[i])) {
+            tree_.dispatch(events[i]);
+        }
         if (i + 1 < events.size()) {
             sched_.drain();
             if (tree_.render()) needs_frame_ = true;

@@ -869,6 +869,45 @@ static void test_fullscreen_media_click_focuses_and_esc_unfocuses(void) {
     TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(0, 0).dim, r.screen().c_str());
 }
 
+/* Escape reaches the tree before the media focus is dropped: an open choice
+ * list dismisses itself, and a second Esc unfocuses the view. */
+static void test_fullscreen_media_esc_dismisses_choice_before_unfocus(void) {
+    MediaCapture cap;
+    FrameHost host(view_host_config(), MediaTransport{.notify = MediaCapture::note, .ctx = &cap});
+    test::Replay r(Text({}, ""), {40, 16}, theme_default(), {ColorDepth::Ansi16, true}, Mode::Fullscreen);
+    r.root().set_media_host(&host);
+    AppState initial = with_choice();
+    initial.media_host = &host;
+    Store<AppState> store(r.root().scheduler(), std::move(initial));
+    register_text_input_bindings(r.root().keymap());
+    register_select_bindings(r.root().keymap());
+    register_transcript_bindings(r.root().keymap());
+    int cancelled = 0;
+    r.root().set_media_focus_sink([&store](std::string_view view, bool focused) {
+        auto e = std::make_shared<ev::MediaFocus>(ev::MediaFocus{std::string(view), focused});
+        store.dispatch([e](AppState& s) { reduce(s, *e, 0); });
+    });
+    r.render(create(App, AppProps{.store = &store,
+                                  .on_choose_cancel = [&] { cancelled++; },
+                                  .fullscreen = true}));
+    store.dispatch([](AppState& s) { reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0); });
+    r.advance(0);
+    r.keys("\x1b_Gi=31;OK\x1b\\");
+    r.keys("\x1b[<0;3;3M\x1b[<0;3;3m");
+    TEST_ASSERT_TRUE_MESSAGE(host.find_view("v1")->focused, r.screen().c_str());
+
+    r.keys("\x1b");
+    r.advance(600);
+    TEST_ASSERT_EQUAL_MESSAGE(1, cancelled, "Esc did not dismiss the choice list");
+    TEST_ASSERT_TRUE_MESSAGE(host.find_view("v1")->focused, "Esc unfocused the view as well as dismissing the list");
+
+    store.dispatch([](AppState& s) { reduce(s, ev::CloseChoice{}, 0); });
+    r.advance(0);
+    r.keys("\x1b");
+    r.advance(600);
+    TEST_ASSERT_FALSE(host.find_view("v1")->focused);
+}
+
 /* Without a frame host (the plain sink's state) the block is its text
  * fallback; the block still takes its rows in the transcript. */
 static void test_fullscreen_media_block_without_host_shows_fallback(void) {
@@ -932,6 +971,7 @@ int main(void) {
     RUN_TEST(test_fullscreen_transcript_shrinking);
     RUN_TEST(test_fullscreen_media_block_places_frame_and_acks);
     RUN_TEST(test_fullscreen_media_click_focuses_and_esc_unfocuses);
+    RUN_TEST(test_fullscreen_media_esc_dismisses_choice_before_unfocus);
     RUN_TEST(test_fullscreen_media_block_without_host_shows_fallback);
     return UNITY_END();
 }

@@ -294,24 +294,15 @@ void FrameHost::update_geometry(const MediaGeometrySet& geometry) {
 bool FrameHost::open_view(std::string_view plugin, std::string_view view, std::string_view title, int cols, int rows,
                           std::string_view kind) {
     if (!valid_view_id(view)) {
-        std::string line = "{\"jsonrpc\":\"2.0\",\"method\":\"media/close\",\"view\":\"";
-        line += json_escape(view);
-        line += "\",\"reason\":\"bad view id\"}";
-        emit(std::string(plugin), line);
+        emit(std::string(plugin), media_close_line(view, "bad view id"));
         return false;
     }
     if (find_const(view)) {
-        std::string line = "{\"jsonrpc\":\"2.0\",\"method\":\"media/close\",\"view\":\"";
-        line += json_escape(view);
-        line += "\",\"reason\":\"duplicate view\"}";
-        emit(std::string(plugin), line);
+        emit(std::string(plugin), media_close_line(view, "duplicate view"));
         return false;
     }
     if (views_.size() >= kMaxViews) {
-        std::string line = "{\"jsonrpc\":\"2.0\",\"method\":\"media/close\",\"view\":\"";
-        line += json_escape(view);
-        line += "\",\"reason\":\"too many views\"}";
-        emit(std::string(plugin), line);
+        emit(std::string(plugin), media_close_line(view, "too many views"));
         return false;
     }
 
@@ -373,16 +364,26 @@ void FrameHost::set_focused(std::string_view view, bool focused) {
     v->repaint_dirty = true;
 }
 
-std::string FrameHost::focus_view_by_tag(const void* tag) {
+std::vector<std::string> FrameHost::focus_view_by_tag(const void* tag) {
     if (!tag) return {};
     MediaView* hit = nullptr;
     for (auto& up : views_) {
         if (up->tag == tag) hit = up.get();
     }
     if (!hit) return {};
-    for (auto& up : views_) up->focused = up.get() == hit;
-    hit->repaint_dirty = true;
-    return hit->id;
+    std::vector<std::string> changed;
+    for (auto& up : views_) {
+        if (up.get() == hit || !up->focused) continue;
+        up->focused = false;
+        up->repaint_dirty = true;
+        changed.push_back(up->id);
+    }
+    if (!hit->focused) {
+        hit->focused = true;
+        hit->repaint_dirty = true;
+    }
+    changed.push_back(hit->id);
+    return changed;
 }
 
 std::vector<std::string> FrameHost::clear_focus() {

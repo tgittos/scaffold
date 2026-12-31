@@ -64,9 +64,10 @@ typedef struct {
 } PluginManifest;
 
 /** Hook receiving an id-less media/... notification from a plugin that declares
- * the media capability (or the captured prefix of a dropped overlong line that
- * started with the media prefix), owned by the caller only during the call. */
-typedef void (*PluginMediaRouteFn)(const char *plugin_name, const char *line);
+ * the media capability, owned by the caller only during the call. `dropped` is
+ * nonzero when `line` is only the captured prefix of a line the reader dropped
+ * for exceeding its ceiling: it is cut short and does not parse. */
+typedef void (*PluginMediaRouteFn)(const char *plugin_name, const char *line, int dropped);
 
 /** Kinds of id-less message a plugin may send at any time */
 typedef enum {

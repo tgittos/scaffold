@@ -494,6 +494,7 @@ static void test_four_view_cap_and_bad_view_id(void) {
     TEST_ASSERT_EQUAL_INT(4, (int)host.view_count());
     TEST_ASSERT_FALSE(host.open_view("plug", "v5", "T", 10, 5));
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"method\":\"media/close\""));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"params\":{\"view\":\"v5\""));
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"view\":\"v5\""));
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"reason\":\"too many views\""));
 
@@ -501,8 +502,46 @@ static void test_four_view_cap_and_bad_view_id(void) {
     TEST_ASSERT_TRUE(host.open_view("plug", "v5", "T", 10, 5));
     TEST_ASSERT_EQUAL_INT(4, (int)host.view_count());
 
+    TEST_ASSERT_FALSE(host.open_view("plug", "v5", "T", 10, 5));  // duplicate
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"params\":{\"view\":\"v5\""));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"reason\":\"duplicate view\""));
+
     TEST_ASSERT_FALSE(host.open_view("plug", "bad id", "T", 10, 5));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"params\":{\"view\":\"bad id\""));
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"reason\":\"bad view id\""));
+}
+
+/* Focusing a view reports every view whose focus moved: the ones it unfocused
+ * first, then the hit, which is reported even when it already held the focus. */
+static void test_focus_view_by_tag_reports_every_change(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "T", 10, 5));
+    TEST_ASSERT_TRUE(host.open_view("plug", "v2", "T", 10, 5));
+    const void* t1 = host.view_tag("v1");
+    const void* t2 = host.view_tag("v2");
+    TEST_ASSERT_NOT_NULL(t1);
+    TEST_ASSERT_NOT_NULL(t2);
+
+    std::vector<std::string> changed = host.focus_view_by_tag(t1);
+    TEST_ASSERT_EQUAL(1, (int)changed.size());
+    TEST_ASSERT_EQUAL_STRING("v1", changed[0].c_str());
+    TEST_ASSERT_TRUE(host.find_view("v1")->focused);
+    TEST_ASSERT_FALSE(host.find_view("v2")->focused);
+
+    changed = host.focus_view_by_tag(t2);
+    TEST_ASSERT_EQUAL(2, (int)changed.size());
+    TEST_ASSERT_EQUAL_STRING("v1", changed[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("v2", changed[1].c_str());
+    TEST_ASSERT_FALSE(host.find_view("v1")->focused);
+    TEST_ASSERT_TRUE(host.find_view("v2")->focused);
+
+    changed = host.focus_view_by_tag(t2);
+    TEST_ASSERT_EQUAL(1, (int)changed.size());
+    TEST_ASSERT_EQUAL_STRING("v2", changed[0].c_str());
+
+    TEST_ASSERT_TRUE(host.focus_view_by_tag(nullptr).empty());
+    TEST_ASSERT_TRUE(host.focus_view_by_tag((const void*)&cap).empty());
 }
 
 static void test_held_bytes_budget_evicts_oldest_placed_buffer(void) {
@@ -775,6 +814,7 @@ int main(void) {
     RUN_TEST(test_partial_clip_trims_placement_and_source_rect);
     RUN_TEST(test_re_place_on_repaint_region);
     RUN_TEST(test_four_view_cap_and_bad_view_id);
+    RUN_TEST(test_focus_view_by_tag_reports_every_change);
     RUN_TEST(test_held_bytes_budget_evicts_oldest_placed_buffer);
     RUN_TEST(test_budget_replacing_pending_keeps_placed_and_fits);
     RUN_TEST(test_title_is_cut_on_a_utf8_boundary);

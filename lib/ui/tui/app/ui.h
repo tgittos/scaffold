@@ -40,6 +40,13 @@ void ui_terminal_metrics(int *cols, int *rows, int *px_w, int *px_h);
  * media block can be shown at all (an active interactive session, not
  * `--json`, not a child process); otherwise the calls do nothing.
  *
+ * Locking: every ui_media_* call reads the session's state under the UI lock
+ * (the one ui_shutdown() takes before resetting the sink), so any thread may
+ * call them. The plugin media route calls them from the plugin reader, which
+ * holds that plugin's ipc_lock; that order is safe because no path takes the
+ * UI lock and then a plugin lock (the frame host's notifications go through
+ * plugin_manager_notify(), which never takes ipc_lock).
+ *
  * ui_set_plugin_manager() names the plugin manager the frame host sends its
  * id-less notifications through (plugin_manager_notify). Call it before
  * ui_init(); NULL, the default, sends nothing. */

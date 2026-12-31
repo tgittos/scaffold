@@ -192,9 +192,10 @@ public:
     /* The renderer wrote cells inside `region` this frame: force a re-place. */
     void mark_repaint(const Rect& region);
     /* Pointer hit test (a MediaGeometryEntry tag): focus that view and
-     * unfocus every other one. Returns the focused view's id, empty when no
-     * view carries the tag. */
-    std::string focus_view_by_tag(const void* tag);
+     * unfocus every other one. Returns the views whose focus changed followed
+     * by the hit's id (present even when it was already focused); empty when
+     * no view carries the tag. */
+    std::vector<std::string> focus_view_by_tag(const void* tag);
     /* Esc: unfocus every view. Returns the ids that were focused. */
     std::vector<std::string> clear_focus();
 
