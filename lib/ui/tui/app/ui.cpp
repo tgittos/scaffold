@@ -51,6 +51,10 @@ using namespace tui::app;
  * have the next pump re-enter and repaint. Async-signal-safe calls only. */
 volatile sig_atomic_t g_screen_fd = -1;
 volatile sig_atomic_t g_resumed = 0;
+/* Nonzero while the media frame host had an image on the terminal; the
+ * suspend and terminate handlers write the kitty delete-all only then, so a
+ * session without a view writes no APC bytes. Updated after every pump. */
+volatile sig_atomic_t g_media_images = 0;
 struct sigaction g_prev_tstp;
 struct sigaction g_prev_term;
 
@@ -60,6 +64,7 @@ struct sigaction g_prev_term;
 void on_term(int sig) {
     const int saved_errno = errno;
     if (g_screen_fd >= 0) {
+        if (g_media_images) (void)!write(g_screen_fd, tui::kDeleteAllImages, sizeof(tui::kDeleteAllImages) - 1);
         (void)!write(g_screen_fd, tui::kFullscreenOff, sizeof(tui::kFullscreenOff) - 1);
         (void)!write(g_screen_fd, tui::kInputModesOff, sizeof(tui::kInputModesOff) - 1);
     }
@@ -71,6 +76,7 @@ void on_term(int sig) {
 void on_tstp(int) {
     const int saved_errno = errno;
     if (g_screen_fd >= 0) {
+        if (g_media_images) (void)!write(g_screen_fd, tui::kDeleteAllImages, sizeof(tui::kDeleteAllImages) - 1);
         (void)!write(g_screen_fd, tui::kFullscreenOff, sizeof(tui::kFullscreenOff) - 1);
         (void)!write(g_screen_fd, tui::kInputModesOff, sizeof(tui::kInputModesOff) - 1);
     }
@@ -91,6 +97,7 @@ void on_tstp(int) {
 
 void claim_screen_signals(int fd) {
     g_screen_fd = fd;
+    g_media_images = 0;
     tui::app::restore_screen_on_crash(fd);
     struct sigaction sa = {};
     sa.sa_handler = on_tstp;
@@ -112,6 +119,7 @@ void release_screen_signals() {
     sigaction(SIGTSTP, &g_prev_tstp, nullptr);
     tui::app::restore_screen_on_crash(-1);
     g_screen_fd = -1;
+    g_media_images = 0;
 }
 
 /* The terminal sink: a Root rendering App over the terminal. Only the UI
@@ -520,6 +528,7 @@ void pump_tty(Tty& t) {
         t.root->redraw();
     }
     t.root->pump();
+    g_media_images = t.host && t.host->has_terminal_images() ? 1 : 0;
 }
 
 /* One-shot mode has no REPL loop, so a thread renders while the turn runs. */

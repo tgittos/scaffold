@@ -14,6 +14,13 @@ namespace tui {
  * kInputModesOff after it too). Restores the main screen. */
 inline constexpr char kFullscreenOff[] = "\x1b[<u\x1b[?1002;1006l\x1b[?1049l\x1b[?25h";
 
+/* The kitty delete-all a suspend or a terminate writes before kFullscreenOff
+ * while the media frame host still had an image on the terminal, so the
+ * terminal drops every placement before the shell gets the screen back. A
+ * signal handler cannot run FrameHostOverlay, so the bytes sit next to
+ * kFullscreenOff. */
+inline constexpr char kDeleteAllImages[] = "\x1b_Ga=d,q=2,d=A\x1b\\";
+
 /* Media graphics hooks for the fullscreen renderer. The app's overlay
  * forwards to a FrameHost; tests supply their own. */
 class FrameOverlay {
@@ -22,8 +29,13 @@ public:
     /* Runs after the row diff and inside the sync block: deletes,
      * transmissions and placements, in that order. */
     virtual void emit(Writer& w) = 0;
-    /* Deletes every image and placement; enter(), clear() and leave() call it. */
+    /* Deletes every image and placement; clear() and leave() call it. */
     virtual void delete_all(Writer& w) = 0;
+    /* The alternate screen was (re-)entered: enter() calls this instead of
+     * delete_all(). The default deletes what delete_all() would; a frame host
+     * also asks its plugins to republish (media/resize + media/refresh) and
+     * lets the next plan() retransmit each view from its `placed` buffer. */
+    virtual void reenter(Writer& w) { delete_all(w); }
     /* Rects of the media views on screen this frame; a row-diff write that
      * intersects one is reported for re-place trigger (d). */
     virtual const std::vector<Rect>& view_rects() const = 0;

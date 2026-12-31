@@ -8,8 +8,9 @@ namespace tui {
 void FullscreenRenderer::enter() {
     Writer w(backend_.caps());
     w.text("\x1b[?1049h");
-    /* A fresh alt screen starts with no orphan images. */
-    if (overlay_) overlay_->delete_all(w);
+    /* A fresh alt screen starts with no orphan images: the overlay deletes
+     * what the previous one held and a frame host schedules its replay. */
+    if (overlay_) overlay_->reenter(w);
     w.text("\x1b[?1002;1006h\x1b[>1u");
     backend_.write(w.out());
     backend_.write(kInputModesOn);

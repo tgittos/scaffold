@@ -526,6 +526,58 @@ static void test_media_scroll_ghosting_through_renderer(void) {
     TEST_ASSERT_EQUAL_UINT(0, s.errors().size());
 }
 
+/* A resume re-enters the alternate screen: enter() writes the delete-all
+ * after `?1049h`, and the next frame retransmits the placed buffer and
+ * re-places it (the resume replay, before any new frame from the plugin). */
+static void test_enter_replays_placed_image(void) {
+    MemoryBackend m({20, 8}, kCaps);
+    VtScreen s(20, 8);
+    size_t seen = 0;
+    FrameHost host(kitty_media_config(), {});
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 10, 4));
+    MediaGeometrySet geo;
+    geo.add(host.view_tag("v1"), {0, 0, 10, 4}, {0, 0, 20, 8});
+    const CellMetrics metrics{20, 8, 200, 160};
+    host.pump(0, geo, tui::theme_default(), metrics);
+    host.on_apc(tui::ApcEvent{"Gi=31;OK"});
+    host.pump(0, geo, tui::theme_default(), metrics);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 1, "AAAA", 100, 80, 10, 4));
+    FrameHostOverlay overlay(host, geo, tui::theme_default());
+    tui::FullscreenRenderer f(m, &overlay);
+    f.enter();
+    f.frame(rows(20, {"top", "", ""}), std::nullopt, &overlay);
+    pump(m, s, seen);
+    TEST_ASSERT_TRUE(m.bytes.find("a=p") != std::string::npos);
+
+    const size_t mark = m.bytes.size();
+    f.enter();  // resume: the alt screen is entered again
+    const std::string enter = m.bytes.substr(mark);
+    const size_t on = enter.find("\x1b[?1049h");
+    const size_t erase = enter.find("a=d,q=2,d=A");
+    TEST_ASSERT_TRUE(on != std::string::npos);
+    TEST_ASSERT_TRUE(erase != std::string::npos);
+    TEST_ASSERT_TRUE(on < erase);
+    pump(m, s, seen);
+
+    const size_t frame_mark = m.bytes.size();
+    f.frame(rows(20, {"top", "", ""}), std::nullopt, &overlay);
+    const std::string replay = m.bytes.substr(frame_mark);
+    const size_t del = replay.find("a=d,q=2,d=I,i=1000");
+    const size_t tx = replay.find("a=t,f=100");
+    const size_t place = replay.find("a=p,q=2,i=1000");
+    TEST_ASSERT_TRUE(del != std::string::npos);
+    TEST_ASSERT_TRUE(tx != std::string::npos);
+    TEST_ASSERT_TRUE(place != std::string::npos);
+    TEST_ASSERT_TRUE(del < tx);
+    TEST_ASSERT_TRUE(tx < place);
+    pump(m, s, seen);
+    TEST_ASSERT_TRUE(s.alt_screen());
+    const std::vector<tui::test::ApcGraphics>& graphics = s.apc_graphics();
+    TEST_ASSERT_EQUAL_STRING("t", graphics[graphics.size() - 2].action.c_str());
+    TEST_ASSERT_EQUAL_STRING("p", graphics.back().action.c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_first_frame);
@@ -543,6 +595,7 @@ int main(void) {
     RUN_TEST(test_hidden_view_gets_no_placement);
     RUN_TEST(test_no_apc_bytes_without_a_media_block);
     RUN_TEST(test_overlay_delete_all_on_clear_leave_enter);
+    RUN_TEST(test_enter_replays_placed_image);
     RUN_TEST(test_media_scroll_ghosting_through_renderer);
     return UNITY_END();
 }

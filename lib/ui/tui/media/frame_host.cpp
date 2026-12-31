@@ -1108,17 +1108,61 @@ void FrameHost::flush_acks() {
     for (const MediaAck& ack : take_acks()) emit(ack.plugin, media_ack_line(ack.view, ack.frame, ack.shown, ack.credit));
 }
 
+bool FrameHost::forget_images() {
+    bool any = false;
+    for (auto& up : views_) {
+        if (up->image_present) any = true;
+        up->image_present = false;
+        up->placement.valid = false;
+    }
+    return any;
+}
+
+bool FrameHost::has_terminal_images() const {
+    for (const auto& up : views_) {
+        if (up->image_present) return true;
+    }
+    return false;
+}
+
+void FrameHost::reenter(Writer& writer) {
+    /* The alt screen we drew on is gone, so whatever it held went with it. */
+    const bool had_images = forget_images();
+    if (views_.empty()) return;  // dormant: no APC bytes, no notifications
+    if (had_images) writer.text(::tui::delete_all());
+    for (auto& up : views_) {
+        MediaView& v = *up;
+        if (!v.ready_sent || !caps_.graphics_kitty) continue;
+        /* tg's `shown` went with the screen: ask for a republish (the terminal
+         * geometry rides along in media/resize) and note it is owed so plan()
+         * does not ask twice. */
+        emit_resize(v);
+        emit_refresh(v);
+        v.refresh_requested = true;
+    }
+}
+
 FrameHostOverlay::FrameHostOverlay(FrameHost& host, const MediaGeometrySet& geometry, const Theme& theme)
-    : host_(host), geometry_(geometry), theme_(theme) {
+    : host_(host), geometry_(&geometry), theme_(&theme) {
     for (const MediaGeometryEntry& entry : geometry.entries) {
         const Rect visible = entry.abs_rect.intersect(entry.clip);
         if (entry.tag && visible.w > 0 && visible.h > 0) view_rects_.push_back(visible);
     }
 }
 
-void FrameHostOverlay::emit(Writer& writer) { host_.plan(writer, geometry_, theme_); }
+FrameHostOverlay::FrameHostOverlay(FrameHost& host) : host_(host) {}
 
-void FrameHostOverlay::delete_all(Writer& writer) { writer.text(::tui::delete_all()); }
+void FrameHostOverlay::emit(Writer& writer) {
+    if (geometry_ && theme_) host_.plan(writer, *geometry_, *theme_);
+}
+
+void FrameHostOverlay::delete_all(Writer& writer) {
+    /* Only a terminal that was told about an image needs to be told the image
+     * is gone; an empty host emits no APC bytes at all. */
+    if (host_.forget_images()) writer.text(::tui::delete_all());
+}
+
+void FrameHostOverlay::reenter(Writer& writer) { host_.reenter(writer); }
 
 void FrameHostOverlay::cells_written(const std::vector<Rect>& written) {
     for (const Rect& rect : written) host_.mark_repaint(rect);

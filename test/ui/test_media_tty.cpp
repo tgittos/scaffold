@@ -597,6 +597,58 @@ static void test_media_pty_clear_closes_views(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
 }
 
+/* Suspend/resume: Ctrl+Z (SIGTSTP) writes the kitty delete-all and hands the
+ * main screen back; the resume re-enters the alt screen, deletes again,
+ * retransmits and re-places the view from core's `placed` buffer without
+ * waiting for the plugin, and tells the plugin media/resize + media/refresh
+ * (never a second media/ready). */
+static void test_media_pty_suspend_resume_replays_view(void) {
+    Pty t;
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.type("/testmedia\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
+    t.pump(200);
+    const size_t mark = t.raw.size();
+
+    t.type("\x1b[122;5u");  // Ctrl+Z as CSI u
+    const auto resumed = [&] {
+        const size_t back = t.raw.find("\x1b[?1049h", mark);
+        return back != std::string::npos && t.raw.find("a=p", back) != std::string::npos;
+    };
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until(resumed), t.raw.substr(mark).c_str());
+
+    const std::string after = t.raw.substr(mark);
+    /* Leaving: the delete-all precedes handing the main screen back. */
+    const size_t erase = after.find("a=d,q=2,d=A");
+    const size_t off = after.find("\x1b[<u\x1b[?1002;1006l\x1b[?1049l");
+    TEST_ASSERT_TRUE_MESSAGE(erase != std::string::npos, after.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, after.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(erase < off, "the delete-all did not precede leaving the screen");
+    /* Resuming: a fresh alt screen, delete-all again, then the replay: a
+     * retransmit and a placement of the same image from core's placed buffer. */
+    const size_t back = after.find("\x1b[?1049h", off);
+    TEST_ASSERT_TRUE_MESSAGE(back != std::string::npos, after.c_str());
+    const size_t erase2 = after.find("a=d,q=2,d=A", back);
+    TEST_ASSERT_TRUE_MESSAGE(erase2 != std::string::npos, after.c_str());
+    const size_t tx = after.find("a=t,f=100,t=d,i=1000", back);
+    const size_t place = after.find("a=p,q=2,i=1000", back);
+    TEST_ASSERT_TRUE_MESSAGE(tx != std::string::npos, after.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(place != std::string::npos, after.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(erase2 < tx && tx < place, "the replay must delete, retransmit, then place");
+
+    /* The plugin was asked to republish and got no second media/ready (D7). */
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/refresh\""), read_log(t.log).c_str());
+    const std::string log = read_log(t.log);
+    TEST_ASSERT_MESSAGE(log.find("\"method\":\"media/resize\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, count_substr(log, "\"method\":\"media/ready\""), log.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, count_substr(log, "\"method\":\"media/theme\""), log.c_str());
+    t.pump(200);
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.alt_screen(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Chart") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
 }  // namespace
 
 int main(void) {
@@ -615,5 +667,6 @@ int main(void) {
     RUN_TEST(test_media_json_run_drops_the_block);
     RUN_TEST(test_media_pty_focused_input_routes_to_plugin);
     RUN_TEST(test_media_pty_clear_closes_views);
+    RUN_TEST(test_media_pty_suspend_resume_replays_view);
     return UNITY_END();
 }

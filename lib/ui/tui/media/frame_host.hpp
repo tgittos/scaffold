@@ -283,6 +283,17 @@ public:
      * from `placed`. Returns true when at least one view still believed an
      * image was on the terminal. */
     bool forget_images();
+    /* The alternate screen was (re-)entered (first frame, or a resume after a
+     * suspend): forgets the terminal's images, writes `a=d,q=2,d=A` when it
+     * held one, and asks each ready view's plugin to republish (media/resize
+     * then media/refresh) so tg resets `shown`. The next plan() retransmits
+     * each visible view from its `placed` buffer without waiting for tg; a
+     * view whose buffer the held-bytes budget evicted has only the refresh
+     * (D16). A view never gets a second media/ready (D7), and with no view
+     * nothing is written or sent. */
+    void reenter(Writer& writer);
+    /* True while the terminal holds at least one of our images. */
+    bool has_terminal_images() const;
     /* Views whose focus was dropped because the transcript scrolled them out
      * of view (geometry-driven, in pump()/plan()). Root drains this to keep
      * the app's focus mirror in step; empty when nothing lost focus. */
@@ -336,23 +347,31 @@ private:
     uint64_t seq_ = 0;
 };
 
-/* Bridges a FrameHost to the fullscreen renderer's FrameOverlay hooks for one
- * frame: emit() runs the planner with this frame's geometry and theme, and
- * view_rects() reports each block's visible rect from the same geometry so
- * the renderer can flag row-diff writes inside a block. Constructed per
- * frame; it references the host, geometry and theme. */
+/* Bridges a FrameHost to the fullscreen renderer's FrameOverlay hooks.
+ *
+ * Constructed per frame with that frame's geometry and theme: emit() runs the
+ * planner for them and view_rects() reports each block's visible rect from
+ * the same geometry so the renderer can flag row-diff writes inside a block.
+ * It borrows the host, geometry and theme for that frame only.
+ *
+ * The host-only construction is the long-lived overlay the renderer keeps for
+ * enter()/clear()/leave(), which run outside any frame and only need
+ * delete_all() and, on enter, the host's replay of its views (reenter()); its
+ * emit() writes nothing and its view_rects() is empty. */
 class FrameHostOverlay final : public FrameOverlay {
 public:
     FrameHostOverlay(FrameHost& host, const MediaGeometrySet& geometry, const Theme& theme);
+    explicit FrameHostOverlay(FrameHost& host);
     void emit(Writer& writer) override;
     void delete_all(Writer& writer) override;
+    void reenter(Writer& writer) override;
     const std::vector<Rect>& view_rects() const override { return view_rects_; }
     void cells_written(const std::vector<Rect>& written) override;
 
 private:
     FrameHost& host_;
-    const MediaGeometrySet& geometry_;
-    const Theme& theme_;
+    const MediaGeometrySet* geometry_ = nullptr;
+    const Theme* theme_ = nullptr;
     std::vector<Rect> view_rects_;
 };
 

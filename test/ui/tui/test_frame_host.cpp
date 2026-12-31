@@ -1274,6 +1274,109 @@ static void test_debug_log_reports_fps(void) {
     TEST_ASSERT_EQUAL_INT(1, (int)sink.lines.size());
 }
 
+/* A re-entered alternate screen (resume after a suspend): the host writes the
+ * kitty delete-all when the old screen held an image, asks each ready view's
+ * plugin to republish (media/resize then media/refresh, never a second
+ * media/ready), and the next plan() retransmits the frame from core's own
+ * `placed` buffer and re-places it without waiting for a new frame. */
+static void test_reenter_replays_placed_and_notifies(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
+    show_view(host, geo);
+    resolve_kitty(host, geo);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
+    const ScannedFrame first = scan_plan(plan_once(host, geo));
+    TEST_ASSERT_EQUAL_INT(1, (int)first.placements.size());
+    TEST_ASSERT_TRUE(host.has_terminal_images());
+    host.take_acks();
+
+    const int ready_before = cap.count("media/ready");
+    const int resize_before = cap.count("media/resize");
+    const int refresh_before = cap.count("media/refresh");
+    Writer w(TermStyleCaps{});
+    host.reenter(w);
+    TEST_ASSERT_EQUAL_STRING("\x1b_Ga=d,q=2,d=A\x1b\\", w.out().c_str());
+    TEST_ASSERT_FALSE(host.has_terminal_images());
+    TEST_ASSERT_EQUAL_INT(ready_before, cap.count("media/ready"));  // D7: one ready per view
+    TEST_ASSERT_EQUAL_INT(resize_before + 1, cap.count("media/resize"));
+    TEST_ASSERT_EQUAL_INT(refresh_before + 1, cap.count("media/refresh"));
+    TEST_ASSERT_TRUE(cap.notes[cap.notes.size() - 2].second.find("\"method\":\"media/resize\"") != std::string::npos);
+    TEST_ASSERT_TRUE(cap.notes[cap.notes.size() - 1].second.find("\"method\":\"media/refresh\"") != std::string::npos);
+
+    /* The replay frame: delete, retransmit from `placed`, re-place. */
+    const ScannedFrame replay = scan_plan(plan_once(host, geo));
+    TEST_ASSERT_EQUAL_INT(1, (int)replay.deleted.size());
+    TEST_ASSERT_EQUAL_INT(1000, replay.deleted[0]);
+    TEST_ASSERT_EQUAL_INT(1000, replay.transmitted[0]);
+    TEST_ASSERT_EQUAL_INT(1, (int)replay.placements.size());
+    TEST_ASSERT_TRUE((replay.placements[0] == expected_place(1000, {0, 0, 40, 20}, {0, 0, 80, 24}, 10, 20)));
+    TEST_ASSERT_TRUE(host.has_terminal_images());
+    host.take_acks();
+    /* A second replay has nothing new to tell the plugin: the refresh owed was
+     * already asked for and no new frame arrived, so plan() stays quiet. */
+    TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
+
+    /* A host with no view writes no APC bytes and sends nothing on re-enter. */
+    Capture quiet;
+    FrameHost empty(kitty_config(), {capture_notify, &quiet});
+    Writer none(TermStyleCaps{});
+    empty.reenter(none);
+    TEST_ASSERT_EQUAL_STRING("", none.out().c_str());
+    TEST_ASSERT_TRUE(quiet.notes.empty());
+}
+
+/* A view whose `placed` buffer the held-bytes budget evicted has nothing to
+ * retransmit on a resume: it gets media/resize + media/refresh and no
+ * transmit or placement of its own (D16), while the other view still replays
+ * from core's buffer. */
+static void test_reenter_evicted_view_gets_refresh_only(void) {
+    Capture cap;
+    const size_t frame_bytes = 1024u * 1024u;
+    const std::string payload(frame_bytes, 'A');
+    FrameHost host(kitty_config(), {capture_notify, &cap}, frame_bytes);
+    MediaGeometrySet geo;
+    for (const char* id : {"v1", "v2"}) {
+        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 40, 20));
+        geo.add(host.view_tag(id), {0, 0, 40, 20}, {0, 0, 80, 24});
+    }
+    resolve_kitty(host, geo);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+    plan_once(host, geo);
+    host.take_acks();
+    TEST_ASSERT_FALSE(host.find_view("v1")->placed.empty());
+
+    /* v2's frame is over the cap, so v1's placed buffer is evicted. */
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v2", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+    plan_once(host, geo);
+    host.take_acks();
+    TEST_ASSERT_TRUE(host.find_view("v1")->placed.empty());
+    TEST_ASSERT_FALSE(host.find_view("v2")->placed.empty());
+
+    const int resize_before = cap.count("media/resize");
+    const int refresh_before = cap.count("media/refresh");
+    Writer w(TermStyleCaps{});
+    host.reenter(w);
+    TEST_ASSERT_TRUE(contains(w.out(), "a=d,q=2,d=A"));
+    TEST_ASSERT_EQUAL_INT(resize_before + 2, cap.count("media/resize"));
+    TEST_ASSERT_EQUAL_INT(refresh_before + 2, cap.count("media/refresh"));
+
+    const ScannedFrame replay = scan_plan(plan_once(host, geo));
+    /* v1 (image 1000) is not retransmitted and gets no second refresh; v2
+     * (image 1001) is retransmitted from its placed buffer and re-placed. */
+    TEST_ASSERT_EQUAL_INT(1, (int)replay.deleted.size());
+    TEST_ASSERT_EQUAL_INT(1001, replay.deleted[0]);
+    TEST_ASSERT_EQUAL_INT(1, (int)replay.transmitted.size());
+    TEST_ASSERT_EQUAL_INT(1001, replay.transmitted[0]);
+    TEST_ASSERT_EQUAL_INT(1, (int)replay.placements.size());
+    TEST_ASSERT_EQUAL_INT(1001, replay.placements[0].image);
+    TEST_ASSERT_EQUAL_INT(refresh_before + 2, cap.count("media/refresh"));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_lifecycle_probe_gating_and_ack_timing);
@@ -1304,5 +1407,7 @@ int main(void) {
     RUN_TEST(test_png_validation_chunks_and_no_raw_escape);
     RUN_TEST(test_scroll_steps_reclip_and_restore_placements);
     RUN_TEST(test_debug_log_reports_fps);
+    RUN_TEST(test_reenter_replays_placed_and_notifies);
+    RUN_TEST(test_reenter_evicted_view_gets_refresh_only);
     return UNITY_END();
 }
