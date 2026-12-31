@@ -11,7 +11,9 @@ int repl_tty_child_main(void);
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <csignal>
+#include <cstdio>
 #include <algorithm>
 #include <cstdlib>
 #include <ftw.h>
@@ -252,6 +254,36 @@ static bool wait_until(Tty& t, F cond, int timeout_ms = 5000) {
         t.pump(50);
     }
     return cond();
+}
+
+/* True once pid is gone, tolerating a zombie an init that never reads
+ * /proc has not reaped yet. */
+static bool pid_gone(pid_t pid) {
+    if (kill(pid, 0) == -1 && errno == ESRCH) return true;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    FILE* f = fopen(path, "r");
+    if (f == NULL) return false;
+    char state = 0;
+    const int matched = fscanf(f, "%*d %*s %c", &state);
+    fclose(f);
+    return matched == 1 && state == 'Z';
+}
+
+/* True when some transcript row is exactly `line` (a command output row,
+ * not a wrapped or prefixed one). */
+static bool has_row(const Tty& t, const std::string& line) {
+    const auto matches = [&](std::string row) {
+        while (!row.empty() && row.back() == ' ') row.pop_back();
+        return row == line;
+    };
+    for (const std::string& row : t.vt.scrollback()) {
+        if (matches(row)) return true;
+    }
+    for (int y = 0; y < 24; y++) {
+        if (matches(t.vt.row(y))) return true;
+    }
+    return false;
 }
 
 /* Unity fails by longjmp, past destructors, so the child, the mock server
@@ -1209,6 +1241,252 @@ static void test_bang_queued_during_interrupted_turn_starts_turn(void) {
     TEST_ASSERT_TRUE_MESSAGE(g_script->calls.load() >= 3, t.screen().c_str());
 }
 
+/* A `!!` command streams its output while it runs instead of blocking the
+ * REPL until it exits. The command's second marker is built by the shell so
+ * the "$ cmd" echo does not already contain it. */
+static void test_bang_prints_command_and_streams_while_running(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!echo bang-first-1; sleep 1; echo \"bang-\"\"second-2\"\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("$ echo bang-first-1"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-first-1"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("bang-second-2") == std::string::npos, t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom();
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-second-2"), t.screen().c_str());
+    t.pump(100);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* A running `!` job shows on the agents row, with its elapsed time ticking;
+ * the row goes away when the command exits. */
+static void test_bang_indicator_shows_running_job(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!sleep 3 # bang-ind\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("1 task: sleep 3 # bang-"), t.screen().c_str());
+    const std::string prefix = "1 task: sleep 3 # bang-";
+    const bool ticked = wait_until(t, [&] {
+        const std::string screen = t.screen();
+        const size_t at = screen.find(prefix);
+        if (at == std::string::npos) return false;
+        const size_t open = screen.find("(", at + prefix.size());
+        return open != std::string::npos && open + 1 < screen.size() &&
+               screen[open + 1] >= '1' && screen[open + 1] <= '9';
+    }, 8000);
+    TEST_ASSERT_TRUE_MESSAGE(ticked, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return t.screen().find("1 task") == std::string::npos; }, 8000),
+                             t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* Progress-bar CRs become line breaks on the transcript instead of
+ * overwriting the line. */
+static void test_bang_cr_normalised_to_lines(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!printf 'prog-1\\rprog-2\\r\\nprog-3\\n'\r");
+    /* The command echo already mentions all three markers, so wait for each
+     * to appear as its own output row. */
+    const bool printed = wait_until(t, [&] {
+        return has_row(t, "prog-1") && has_row(t, "prog-2") && has_row(t, "prog-3");
+    });
+    TEST_ASSERT_TRUE_MESSAGE(printed, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("prog-2prog-3") == std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("prog-1prog-2") == std::string::npos, t.screen().c_str());
+}
+
+/* A long single line is printed without inserted newlines: the shared
+ * message the model gets carries the 3000-byte run intact. */
+static void test_bang_long_line_is_not_split(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!printf 'x%.0s' $(seq 1 3000); echo; echo bang-end\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("bang-end") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("[... truncated") == std::string::npos, t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find(std::string(3000, 'x')) != std::string::npos,
+                             "newline inserted into the long line");
+}
+
+/* Overflowing the cap prints the truncation notice once while streaming and
+ * stops printing more output. */
+static void test_bang_cap_stops_streaming_and_marks_truncation(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_BANG_CAP");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!yes abcdef | head -c 5000\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("[... output truncated at 1024 bytes]"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(1, t.count("[... output truncated at 1024 bytes]"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("[... output truncated at 1024 bytes]") != std::string::npos,
+                             g_script->body(0).c_str());
+}
+
+/* Ctrl+C with a job cancels only the job: the typed draft survives and the
+ * prompt stays usable. */
+static void test_bang_ctrl_c_cancels_job_keeps_typed_text(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!sleep 30 # bang-cancel\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("$ sleep 30"), t.screen().c_str());
+    t.type("keep-me");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> keep-me"), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("[interrupted]"), t.screen().c_str());
+    t.pump(100);
+    TEST_ASSERT_TRUE_MESSAGE(t.prompt_row().find("keep-me") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+    t.type("hi\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+}
+
+/* After a job has finished, Ctrl+C at the idle prompt clears the draft as
+ * before: the job's press state is clean. */
+static void test_bang_ctrl_c_without_job_clears_input(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!echo bang-cleared-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-cleared-42"), t.screen().c_str());
+    t.pump(200);
+    t.type("abc");
+    TEST_ASSERT_TRUE(t.wait_for("> abc"));
+    t.type("\x03");
+    t.pump(300);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(">", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* shell_max_timeout bounds a `!` command too: it is killed and reported. */
+static void test_bang_timeout_prints_marker(void) {
+    Tty& t = open_tty(0, false, "Hello there", "REPL_TTY_BANG_TIMEOUT");
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!sleep 30 # bang-timeout\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("[timed out after 1s]"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+}
+
+/* Enter during a job queues the message: the model is not called until the
+ * job finishes, and then the queued text is the request. */
+static void test_bang_enter_during_job_queues_message(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!sleep 2 # bang-queue\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("$ sleep 2"), t.screen().c_str());
+    t.type("queued-msg\r");
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("queued-msg") != std::string::npos, g_script->body(0).c_str());
+}
+
+/* A slash command typed during a job is queued and dispatched when the job
+ * ends; it is never sent to the model. */
+static void test_bang_slash_command_queued_during_job_is_dispatched(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!sleep 2 # bang-slash\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("$ sleep 2"), t.screen().c_str());
+    t.type("/memory\r");
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_FALSE_MESSAGE(t.screen().find("Memory Management Commands") != std::string::npos,
+                              t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Memory Management Commands"), t.screen().c_str());
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Hello there") == std::string::npos, t.screen().c_str());
+}
+
+/* A `!` typed during a running `!` waits on the shell queue and runs after
+ * it, in order; a shared one then starts the continue turn. */
+static void test_bang_queued_during_job_runs_after(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!!sleep 1; echo bang-one-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("$ sleep 1; echo bang-one-42"), t.screen().c_str());
+    t.type("!echo bang-two-42\r");
+    t.pump(200);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-two-42"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    const std::string screen = t.screen();
+    TEST_ASSERT_TRUE(screen.find("bang-one-42") != std::string::npos);
+    TEST_ASSERT_TRUE(screen.find("bang-one-42") < screen.find("bang-two-42"));
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("bang-two-42") != std::string::npos, g_script->body(0).c_str());
+}
+
+/* A shared job's result reaches the model and starts the continue turn. */
+static void test_bang_shared_after_job_starts_continue_turn(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("!echo bang-share-job-42\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Hello there"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g_script->body(0).find("Ran `echo bang-share-job-42`") != std::string::npos,
+                             g_script->body(0).c_str());
+}
+
+/* `quit` while a job runs kills the job's process group: the job sits in
+ * its own group, so the REPL exiting alone would leave it running. */
+static void test_bang_quit_kills_running_job(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    const std::string path = "/tmp/bang-quit-" + std::to_string(getpid());
+    remove(path.c_str());
+    t.type("!!echo $$ > " + path + "; sleep 30 # bang-quit\r");
+    pid_t job_pid = 0;
+    const bool recorded = wait_until(t, [&] {
+        FILE* f = fopen(path.c_str(), "r");
+        if (f == NULL) return false;
+        int pid = 0;
+        const int n = fscanf(f, "%d", &pid);
+        fclose(f);
+        job_pid = static_cast<pid_t>(pid);
+        return n == 1 && pid > 0;
+    }, 5000);
+    TEST_ASSERT_TRUE_MESSAGE(recorded, t.screen().c_str());
+    t.type("quit\r");
+    int status = -1;
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return waitpid(t.pid, &status, WNOHANG) == t.pid; }, 5000),
+                             "REPL kept running after quit");
+    t.pid = -1;
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return pid_gone(job_pid); }, 5000), "job survived quit");
+    remove(path.c_str());
+}
+
+/* SIGTERM kills the job's group as well as ending the REPL. */
+static void test_bang_sigterm_kills_job(void) {
+    Tty& t = open_tty();
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    const std::string path = "/tmp/bang-term-" + std::to_string(getpid());
+    remove(path.c_str());
+    t.type("!!echo $$ > " + path + "; sleep 30 # bang-term\r");
+    pid_t job_pid = 0;
+    const bool recorded = wait_until(t, [&] {
+        FILE* f = fopen(path.c_str(), "r");
+        if (f == NULL) return false;
+        int pid = 0;
+        const int n = fscanf(f, "%d", &pid);
+        fclose(f);
+        job_pid = static_cast<pid_t>(pid);
+        return n == 1 && pid > 0;
+    }, 5000);
+    TEST_ASSERT_TRUE_MESSAGE(recorded, t.screen().c_str());
+    kill(t.pid, SIGTERM);
+    int status = -1;
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return waitpid(t.pid, &status, WNOHANG) == t.pid; }, 5000),
+                             "REPL kept running after SIGTERM");
+    t.pid = -1;
+    TEST_ASSERT_TRUE_MESSAGE(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM, "REPL did not die by SIGTERM");
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return pid_gone(job_pid); }, 5000), "job survived SIGTERM");
+    remove(path.c_str());
+}
+
 int main(void) {
     /* The mock server writes replies to clients the tests kill. */
     signal(SIGPIPE, SIG_IGN);
@@ -1266,5 +1544,19 @@ int main(void) {
     RUN_TEST(test_bang_nonzero_exit_shows_code);
     RUN_TEST(test_bang_queued_during_turn_runs_after);
     RUN_TEST(test_bang_queued_during_interrupted_turn_starts_turn);
+    RUN_TEST(test_bang_prints_command_and_streams_while_running);
+    RUN_TEST(test_bang_indicator_shows_running_job);
+    RUN_TEST(test_bang_cr_normalised_to_lines);
+    RUN_TEST(test_bang_long_line_is_not_split);
+    RUN_TEST(test_bang_cap_stops_streaming_and_marks_truncation);
+    RUN_TEST(test_bang_ctrl_c_cancels_job_keeps_typed_text);
+    RUN_TEST(test_bang_ctrl_c_without_job_clears_input);
+    RUN_TEST(test_bang_timeout_prints_marker);
+    RUN_TEST(test_bang_enter_during_job_queues_message);
+    RUN_TEST(test_bang_slash_command_queued_during_job_is_dispatched);
+    RUN_TEST(test_bang_queued_during_job_runs_after);
+    RUN_TEST(test_bang_shared_after_job_starts_continue_turn);
+    RUN_TEST(test_bang_quit_kills_running_job);
+    RUN_TEST(test_bang_sigterm_kills_job);
     return UNITY_END();
 }

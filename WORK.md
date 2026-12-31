@@ -6,6 +6,28 @@ where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
+## 14. Long `!` commands block the REPL
+
+**Priority: high** — a long command makes the whole interactive session
+look frozen.
+
+**Symptom:** a `!` or `!!` command ran synchronously on the REPL thread,
+so while something
+like `brew install` runs the transcript shows nothing at all, the footer
+shows no running command and the prompt does not respond: the REPL looks
+hung until the command exits or hits `shell_max_timeout`.
+
+**Expected:** the command runs as a REPL-owned non-blocking job driven by
+the existing `select()` loop: output streams line by line as it is
+produced, the agents/tasks footer shows the running command with its
+elapsed time, typed input waits until the command finishes, Ctrl+C
+cancels only the command and keeps the typed text, and `quit`, EOF and
+SIGTERM kill the command's process group.
+
+**Where:** `lib/agent/repl.c` (job state, drain, signals), the footer via
+`status_line_update_agents()`, `lib/util/process_spawn.c` (non-blocking
+`process_shell_start()`/`process_shell_poll()` job API).
+
 ## 13. Detect skills and surface them as slash commands
 
 **Priority: medium** — convenience and discoverability; skills today are

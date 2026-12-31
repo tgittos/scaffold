@@ -59,27 +59,83 @@ pid_t process_spawn_logged(char *const argv[], const char *log_path);
 int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
                         int *exit_status, char *tail, size_t tail_size);
 
+typedef struct process_shell_job process_shell_job_t;
+
 /**
- * Run `/bin/sh -c command` in cwd and wait for it, keeping the head of
- * its combined stdout and stderr in buf.
+ * Start `/bin/sh -c command` in cwd as a non-blocking job.
  *
- * Like process_spawn_check, the child runs in its own process group with
- * stdin from /dev/null and without PYTHONHOME or PYTHONDONTWRITEBYTECODE,
- * and the whole group is killed with SIGKILL on timeout or when
- * interrupt_pending() becomes true. Unlike process_spawn_check, which
- * keeps only the last tail_size bytes, this keeps the first buf_size - 1
- * bytes and discards the rest, setting *truncated (when non-NULL) to 1
- * if any output was discarded.
+ * The child has the same setup as process_spawn_check: its own process
+ * group (whose id is the shell's pid), stdin from /dev/null, and no
+ * PYTHONHOME or PYTHONDONTWRITEBYTECODE. Output (merged stdout and stderr)
+ * arrives on the job's output pipe and is read as it is produced; the job is
+ * advanced by process_shell_poll(), which the caller calls from its own
+ * event loop. Only one thread (the owner) may use the job.
  *
- * @param exit_status  Output: the shell's exit code (128 + signal number when
- *                     a signal killed it), or PROCESS_CHECK_TIMED_OUT,
- *                     PROCESS_CHECK_INTERRUPTED or PROCESS_CHECK_FAILED_TO_START
- * @param buf          Output: NUL-terminated head of the combined output
- * @param buf_size     Size of buf (including space for NUL terminator)
- * @param truncated    Output (optional): 1 when output was discarded, else 0
- * @return 0 when exit_status was set, -1 on invalid arguments
+ * @param out          Output: the new job on success, NULL on failure
+ * @param command      Shell command line
+ * @param cwd          Directory the command runs in
+ * @param timeout_sec  Seconds before the job is killed and reports
+ *                     PROCESS_CHECK_TIMED_OUT, must be positive
+ * @return 0 on success; -1 on invalid arguments, malloc, pipe or fork
+ *         failure (nothing to reap, nothing left open)
  */
-int process_spawn_shell_capture(const char *command, const char *cwd, int timeout_sec,
-                                int *exit_status, char *buf, size_t buf_size, int *truncated);
+int process_shell_start(process_shell_job_t **out, const char *command,
+                        const char *cwd, int timeout_sec);
+
+/** The job's output read end, or -1 once it was closed. Non-blocking. */
+int process_shell_out_fd(const process_shell_job_t *job);
+
+/** The exec-handshake read end, or -1 once the handshake resolved.
+ * Non-blocking. */
+int process_shell_status_fd(const process_shell_job_t *job);
+
+/** The shell's pid, which is also its process group id. */
+pid_t process_shell_pid(const process_shell_job_t *job);
+
+/** The caller saw read() return 0 on the output fd: close it. */
+void process_shell_out_eof(process_shell_job_t *job);
+
+/**
+ * Advance a job: resolve the exec handshake, reap the shell when it exits,
+ * and enforce the timeout. Safe to call at any time, as often as wanted.
+ *
+ * Each call reads the handshake pipe non-blocking while the handshake is
+ * unresolved (4 bytes = failed to start, EOF = exec succeeded, EAGAIN =
+ * wait), reaps with waitpid(WNOHANG), kills the group with SIGKILL as soon
+ * as the child is observed reaped (children it left outlive the shell, as
+ * with process_spawn_check), and kills the group and reaps when the
+ * monotonic deadline has passed. A child observed reaped with the handshake
+ * still unresolved after that call's read counts as FAILED_TO_START.
+ *
+ * @param job          The job
+ * @param exit_status  Output: set when the return value is 1
+ * @return 0 while the job is still running; 1 once it finished, with
+ *         *exit_status set to the shell's exit code (128 + signal number
+ *         when a signal killed it), PROCESS_CHECK_TIMED_OUT or
+ *         PROCESS_CHECK_FAILED_TO_START. Once finished, further calls keep
+ *         returning 1 with the same status and never signal again.
+ */
+int process_shell_poll(process_shell_job_t *job, int *exit_status);
+
+/**
+ * Cancel a job (Ctrl+C). A job whose child already exited reports its real
+ * result, exactly as process_shell_poll would; otherwise the group is
+ * killed, the child reaped, and *exit_status is PROCESS_CHECK_INTERRUPTED.
+ * Output already written stays readable on the output fd until
+ * process_shell_out_eof() or process_shell_destroy().
+ *
+ * @param job          The job
+ * @param exit_status  Output: set when the return value is 1
+ * @return 1 always, with *exit_status set
+ */
+int process_shell_cancel(process_shell_job_t *job, int *exit_status);
+
+/**
+ * Free a job. A job that has not finished has its process group killed
+ * with SIGKILL and its child reaped; the fds are closed. A job that
+ * already finished was signalled when it settled, so it is not signalled
+ * again. NULL is a no-op.
+ */
+void process_shell_destroy(process_shell_job_t *job);
 
 #endif /* PROCESS_SPAWN_H */

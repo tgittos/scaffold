@@ -161,6 +161,7 @@ static void setup_session(AgentSession* session) {
     }
     config_set("api_max_retries", "0");
     if (getenv("REPL_TTY_BANG_CAP")) config_set("tool_result_max_bytes", "1024");
+    if (getenv("REPL_TTY_BANG_TIMEOUT")) config_set("shell_max_timeout", getenv("REPL_TTY_BANG_TIMEOUT"));
 }
 
 /* The Python shell tool is not linked here; this stands in for its

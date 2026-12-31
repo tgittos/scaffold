@@ -679,6 +679,12 @@ int config_set(const char *key, const char *value)
             int parsed = atoi(value);
             if (parsed > 0) g_config->tool_result_max_bytes = parsed;
         }
+    } else if (strcmp(key, "shell_max_timeout") == 0) {
+        free(new_val);
+        if (value) {
+            int parsed = atoi(value);
+            if (parsed > 0) g_config->shell_max_timeout = parsed;
+        }
     } else if (strcmp(key, "max_tokens") == 0) {
         free(new_val);
         if (value) {

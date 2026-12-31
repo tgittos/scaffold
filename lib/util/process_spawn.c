@@ -161,24 +161,14 @@ static void tail_append(char *buf, size_t cap, size_t *len, const char *data, si
     *len += n;
 }
 
-/* Returns 0 once the write end is closed, 1 while it may still produce output.
- * Keep-tail mode keeps the last cap bytes across calls; keep-head mode fills
- * buf up to cap and discards the rest, setting *truncated when non-NULL. */
-static int drain_output(int fd, char *buf, size_t cap, size_t *len, int keep_tail, int *truncated) {
+/* Returns 0 once the write end is closed, 1 while it may still produce
+ * output. Keeps the last cap bytes across calls in buf, whose length is
+ * *len. */
+static int drain_output(int fd, char *buf, size_t cap, size_t *len) {
     char chunk[4096];
     ssize_t n;
     while ((n = read(fd, chunk, sizeof(chunk))) > 0) {
-        if (keep_tail) {
-            tail_append(buf, cap, len, chunk, (size_t)n);
-        } else if (*len < cap) {
-            size_t copy = (size_t)n;
-            if (copy > cap - *len) copy = cap - *len;
-            memcpy(buf + *len, chunk, copy);
-            *len += copy;
-            if (copy < (size_t)n && truncated != NULL) *truncated = 1;
-        } else if (truncated != NULL) {
-            *truncated = 1;
-        }
+        tail_append(buf, cap, len, chunk, (size_t)n);
     }
     return n == 0 ? 0 : 1;
 }
@@ -239,58 +229,78 @@ static int exit_code_from(int wstatus) {
     return PROCESS_CHECK_FAILED_TO_START;
 }
 
+/* Forks `/bin/sh -c command` in cwd through exec_shell_child() with
+ * check_environment() and returns the read ends of the merged-output pipe
+ * (*out_fd) and of the exec-handshake pipe (*status_fd). The child's process
+ * group is set from both parent and child (setpgid(pid, pid) here, as well as
+ * the child's own setpgid), so kill(-pid) never races the child and the group
+ * id is the shell's pid. The handshake write end is close-on-exec and closed
+ * in the parent; it is still open in the child until exec or its failure
+ * write. Both read ends are returned blocking. Returns 0, or -1 on pipe or
+ * fork failure (every fd closed, nothing forked, nothing to reap). */
+static int spawn_shell(const char *command, const char *cwd, pid_t *pid,
+                       int *out_fd, int *status_fd) {
+    int out_pipe[2];
+    int handshake_pipe[2];
+    if (pipe(out_pipe) < 0) return -1;
+    if (pipe(handshake_pipe) < 0) {
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        return -1;
+    }
+    fcntl(handshake_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    char **envp = check_environment();
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 0) max_fd = 1024;
+
+    pid_t child = envp ? fork() : -1;
+    if (child < 0) {
+        free(envp);
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        close(handshake_pipe[0]);
+        close(handshake_pipe[1]);
+        return -1;
+    }
+    if (child == 0) {
+        close(out_pipe[0]);
+        close(handshake_pipe[0]);
+        exec_shell_child(command, cwd, envp, out_pipe[1], handshake_pipe[1], max_fd);
+    }
+    free(envp);
+
+    /* Set the group from both sides so a kill never races the child's setpgid. */
+    setpgid(child, child);
+    close(out_pipe[1]);
+    close(handshake_pipe[1]);
+
+    *pid = child;
+    *out_fd = out_pipe[0];
+    *status_fd = handshake_pipe[0];
+    return 0;
+}
+
 static int run_shell(const char *command, const char *cwd, int timeout_sec,
-                     int *exit_status, char *buf, size_t buf_size,
-                     int keep_tail, int *truncated) {
+                     int *exit_status, char *buf, size_t buf_size) {
     if (command == NULL || cwd == NULL || timeout_sec <= 0 ||
         exit_status == NULL || buf == NULL || buf_size == 0) {
         return -1;
     }
     buf[0] = '\0';
     *exit_status = PROCESS_CHECK_FAILED_TO_START;
-    if (truncated != NULL) *truncated = 0;
 
-    int out_pipe[2];
-    int status_pipe[2];
-    if (pipe(out_pipe) < 0) return 0;
-    if (pipe(status_pipe) < 0) {
-        close(out_pipe[0]);
-        close(out_pipe[1]);
-        return 0;
-    }
-    fcntl(status_pipe[1], F_SETFD, FD_CLOEXEC);
-
-    char **envp = check_environment();
-    long max_fd = sysconf(_SC_OPEN_MAX);
-    if (max_fd < 0) max_fd = 1024;
-
-    pid_t pid = envp ? fork() : -1;
-    if (pid < 0) {
-        free(envp);
-        close(out_pipe[0]);
-        close(out_pipe[1]);
-        close(status_pipe[0]);
-        close(status_pipe[1]);
-        return 0;
-    }
-    if (pid == 0) {
-        close(out_pipe[0]);
-        close(status_pipe[0]);
-        exec_shell_child(command, cwd, envp, out_pipe[1], status_pipe[1], max_fd);
-    }
-    free(envp);
-
-    /* Set the group from both sides so a kill never races the child's setpgid. */
-    setpgid(pid, pid);
-    close(out_pipe[1]);
-    close(status_pipe[1]);
+    pid_t pid;
+    int out_fd;
+    int status_fd;
+    if (spawn_shell(command, cwd, &pid, &out_fd, &status_fd) != 0) return 0;
 
     int child_errno = 0;
-    ssize_t got = read(status_pipe[0], &child_errno, sizeof(child_errno));
-    close(status_pipe[0]);
+    ssize_t got = read(status_fd, &child_errno, sizeof(child_errno));
+    close(status_fd);
     int failed_to_start = (got == (ssize_t)sizeof(child_errno));
 
-    fcntl(out_pipe[0], F_SETFL, fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
+    fcntl(out_fd, F_SETFL, fcntl(out_fd, F_GETFL) | O_NONBLOCK);
 
     size_t cap = buf_size - 1;
     size_t len = 0;
@@ -306,9 +316,9 @@ static int run_shell(const char *command, const char *cwd, int timeout_sec,
 
         /* Once output is closed the shell is exiting: a negative fd makes
          * poll() a short sleep while waiting for it. */
-        struct pollfd pfd = { .fd = output_open ? out_pipe[0] : -1, .events = POLLIN };
+        struct pollfd pfd = { .fd = output_open ? out_fd : -1, .events = POLLIN };
         if (poll(&pfd, 1, output_open ? 100 : 10) > 0) {
-            output_open = drain_output(out_pipe[0], buf, cap, &len, keep_tail, truncated);
+            output_open = drain_output(out_fd, buf, cap, &len);
         }
         int w = waitpid(pid, &wstatus, WNOHANG);
         if (w == pid) {
@@ -326,8 +336,8 @@ static int run_shell(const char *command, const char *cwd, int timeout_sec,
     if (!exited && waitpid(pid, &wstatus, 0) != pid && outcome == 0) {
         outcome = PROCESS_CHECK_FAILED_TO_START;
     }
-    drain_output(out_pipe[0], buf, cap, &len, keep_tail, truncated);
-    close(out_pipe[0]);
+    drain_output(out_fd, buf, cap, &len);
+    close(out_fd);
     buf[len] = '\0';
 
     if (failed_to_start) *exit_status = PROCESS_CHECK_FAILED_TO_START;
@@ -338,10 +348,191 @@ static int run_shell(const char *command, const char *cwd, int timeout_sec,
 
 int process_spawn_check(const char *command, const char *cwd, int timeout_sec,
                         int *exit_status, char *tail, size_t tail_size) {
-    return run_shell(command, cwd, timeout_sec, exit_status, tail, tail_size, 1, NULL);
+    return run_shell(command, cwd, timeout_sec, exit_status, tail, tail_size);
 }
 
-int process_spawn_shell_capture(const char *command, const char *cwd, int timeout_sec,
-                                int *exit_status, char *buf, size_t buf_size, int *truncated) {
-    return run_shell(command, cwd, timeout_sec, exit_status, buf, buf_size, 0, truncated);
+/* Non-blocking shell job: process_shell_start() forks and returns, the
+ * owner's loop reads out_fd and calls process_shell_poll(), which advances
+ * the exec handshake, reaps the child and enforces the timeout. */
+struct process_shell_job {
+    pid_t pid;
+    int out_fd;      /* -1 once closed */
+    int status_fd;   /* -1 once the exec handshake resolved */
+    double deadline; /* monotonic_seconds() value the job times out at */
+    int started;     /* 0 undecided, 1 exec ok, 2 failed */
+    int reaped;
+    int wstatus;
+    int finished;
+    int exit_status;
+};
+
+int process_shell_start(process_shell_job_t **out, const char *command,
+                        const char *cwd, int timeout_sec) {
+    if (out == NULL) return -1;
+    *out = NULL;
+    if (command == NULL || cwd == NULL || timeout_sec <= 0) return -1;
+
+    process_shell_job_t *job = calloc(1, sizeof(*job));
+    if (job == NULL) return -1;
+    if (spawn_shell(command, cwd, &job->pid, &job->out_fd, &job->status_fd) != 0) {
+        free(job);
+        return -1;
+    }
+    fcntl(job->out_fd, F_SETFL, fcntl(job->out_fd, F_GETFL) | O_NONBLOCK);
+    fcntl(job->status_fd, F_SETFL, fcntl(job->status_fd, F_GETFL) | O_NONBLOCK);
+    job->deadline = monotonic_seconds() + timeout_sec;
+    *out = job;
+    return 0;
+}
+
+int process_shell_out_fd(const process_shell_job_t *job) {
+    return job != NULL ? job->out_fd : -1;
+}
+
+int process_shell_status_fd(const process_shell_job_t *job) {
+    return job != NULL ? job->status_fd : -1;
+}
+
+pid_t process_shell_pid(const process_shell_job_t *job) {
+    return job != NULL ? job->pid : -1;
+}
+
+void process_shell_out_eof(process_shell_job_t *job) {
+    if (job == NULL || job->out_fd < 0) return;
+    close(job->out_fd);
+    job->out_fd = -1;
+}
+
+/* Closes the handshake pipe and marks the job settled with status st. */
+static void shell_job_finish(process_shell_job_t *job, int st) {
+    job->finished = 1;
+    job->exit_status = st;
+    if (job->status_fd >= 0) {
+        close(job->status_fd);
+        job->status_fd = -1;
+    }
+}
+
+/* The steps poll and cancel share: resolve the exec handshake, reap with
+ * waitpid(WNOHANG), and once the child has settled kill the group and reap
+ * a still-unreaped child. Returns 1 with *st set when the job finished. */
+static int shell_job_settle(process_shell_job_t *job, int *st) {
+    if (job->finished) {
+        *st = job->exit_status;
+        return 1;
+    }
+
+    if (job->started == 0) {
+        int child_errno = 0;
+        const ssize_t n = read(job->status_fd, &child_errno, sizeof(child_errno));
+        if (n == (ssize_t)sizeof(child_errno)) {
+            job->started = 2;
+            close(job->status_fd);
+            job->status_fd = -1;
+        } else if (n == 0) {
+            job->started = 1;
+            close(job->status_fd);
+            job->status_fd = -1;
+        }
+        /* EAGAIN: exec has not finished and the child is still alive. */
+    }
+
+    if (!job->reaped) {
+        int wstatus = 0;
+        const pid_t w = waitpid(job->pid, &wstatus, WNOHANG);
+        if (w == job->pid) {
+            job->reaped = 1;
+            job->wstatus = wstatus;
+        } else if (w < 0 && errno != EINTR) {
+            /* The exit status cannot be observed: it never started right. */
+            job->started = 2;
+            job->reaped = 1;
+        }
+    }
+
+    /* The handshake write end is closed once the child is gone, so a child
+     * observed reaped with the handshake still undecided failed to start. */
+    if (job->reaped && job->started == 0) job->started = 2;
+
+    if (job->started != 2 && !job->reaped) return 0;
+
+    /* The group outlives the reaped shell while any child it left is alive,
+     * so the kill still reaches those children. */
+    kill(-job->pid, SIGKILL);
+    if (!job->reaped) {
+        int wstatus = 0;
+        if (waitpid(job->pid, &wstatus, 0) == job->pid) {
+            job->reaped = 1;
+            job->wstatus = wstatus;
+        }
+    }
+    if (job->started == 2) {
+        shell_job_finish(job, PROCESS_CHECK_FAILED_TO_START);
+    } else {
+        shell_job_finish(job, exit_code_from(job->wstatus));
+    }
+    *st = job->exit_status;
+    return 1;
+}
+
+int process_shell_poll(process_shell_job_t *job, int *exit_status) {
+    int local_status = 0;
+    int *st = exit_status != NULL ? exit_status : &local_status;
+    if (job == NULL) {
+        *st = PROCESS_CHECK_FAILED_TO_START;
+        return 1;
+    }
+    if (shell_job_settle(job, st)) return 1;
+
+    if (monotonic_seconds() >= job->deadline) {
+        kill(-job->pid, SIGKILL);
+        if (!job->reaped) {
+            int wstatus = 0;
+            if (waitpid(job->pid, &wstatus, 0) == job->pid) {
+                job->reaped = 1;
+                job->wstatus = wstatus;
+            }
+        }
+        shell_job_finish(job, PROCESS_CHECK_TIMED_OUT);
+        *st = job->exit_status;
+        return 1;
+    }
+    return 0;
+}
+
+int process_shell_cancel(process_shell_job_t *job, int *exit_status) {
+    int local_status = 0;
+    int *st = exit_status != NULL ? exit_status : &local_status;
+    if (job == NULL) {
+        *st = PROCESS_CHECK_FAILED_TO_START;
+        return 1;
+    }
+    /* A child that already exited reports its real result instead. */
+    if (shell_job_settle(job, st)) return 1;
+
+    kill(-job->pid, SIGKILL);
+    if (!job->reaped) {
+        int wstatus = 0;
+        if (waitpid(job->pid, &wstatus, 0) == job->pid) {
+            job->reaped = 1;
+            job->wstatus = wstatus;
+        }
+    }
+    shell_job_finish(job, PROCESS_CHECK_INTERRUPTED);
+    *st = job->exit_status;
+    return 1;
+}
+
+void process_shell_destroy(process_shell_job_t *job) {
+    if (job == NULL) return;
+    if (!job->finished) {
+        kill(-job->pid, SIGKILL);
+        if (!job->reaped) {
+            int wstatus = 0;
+            if (waitpid(job->pid, &wstatus, 0) == job->pid) job->reaped = 1;
+        }
+    }
+    if (job->out_fd >= 0) close(job->out_fd);
+    if (job->status_fd >= 0) close(job->status_fd);
+    free(job);
 }
