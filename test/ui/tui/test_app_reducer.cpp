@@ -1,11 +1,13 @@
 #include "unity.h"
 #include "ui/tui/app/state.hpp"
 #include "ui/tui/app/sinks.hpp"
+#include "ui/tui/media/frame_host.hpp"
 
 #include <cstdio>
 #include <cstring>
 
 #include <string>
+#include <vector>
 
 extern "C" void setUp(void) {}
 extern "C" void tearDown(void) {}
@@ -200,6 +202,140 @@ static void test_print_keeps_blank_lines(void) {
     fclose(out);
 }
 
+/* A media view's events: open, layout, frame (into the host's pending slot),
+ * supersede, close, status. Notes go to a capture transport. */
+struct MediaNotes {
+    std::vector<std::pair<std::string, std::string>> notes;
+};
+
+static void capture_note(void* ctx, const char* plugin, const char* line) {
+    static_cast<MediaNotes*>(ctx)->notes.push_back({plugin, line});
+}
+
+static MediaHostConfig media_host_config() {
+    MediaHostConfig c;
+    c.terminal_graphics = true;
+    c.shm_available = true;
+    return c;
+}
+
+static ImageBuffer png_frame(int width, int height) {
+    ImageBuffer b;
+    b.format = ImageFormat::Png;
+    b.base64 = "AAAA";
+    b.width = width;
+    b.height = height;
+    return b;
+}
+
+static void test_media_open_layout_frame_close(void) {
+    MediaNotes notes;
+    FrameHost host(media_host_config(), MediaTransport{.notify = capture_note, .ctx = &notes});
+    AppState s;
+    s.media_host = &host;
+
+    reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0);
+    TEST_ASSERT_EQUAL(1, s.transcript.size());
+    const TranscriptItem& item = s.transcript.back();
+    TEST_ASSERT_EQUAL(ItemKind::Media, item.kind);
+    TEST_ASSERT_TRUE(item.media.has_value());
+    TEST_ASSERT_EQUAL_STRING("v1", item.media->view_id.c_str());
+    TEST_ASSERT_EQUAL_STRING("plug", item.media->plugin.c_str());
+    TEST_ASSERT_EQUAL_STRING("Chart", item.media->title.c_str());
+    TEST_ASSERT_EQUAL(20, item.media->cols);
+    TEST_ASSERT_EQUAL(6, item.media->rows);
+    TEST_ASSERT_FALSE(item.media->focused);
+    TEST_ASSERT_EQUAL(1, (int)host.view_count());
+    TEST_ASSERT_NOT_NULL(host.view_tag("v1"));
+    TEST_ASSERT_TRUE(item.seq > 0);
+
+    reduce(s, ev::MediaLayout{"v1", 30, 8}, 0);
+    TEST_ASSERT_EQUAL(30, s.transcript.back().media->cols);
+    TEST_ASSERT_EQUAL(8, s.transcript.back().media->rows);
+    TEST_ASSERT_EQUAL(30, host.find_view("v1")->cols);
+    TEST_ASSERT_EQUAL(8, host.find_view("v1")->rows);
+
+    reduce(s, ev::MediaFrame{"v1", 1, png_frame(100, 80), ShmResult::Ok, false, 30, 8}, 0);
+    TEST_ASSERT_TRUE(host.find_view("v1")->has_pending);
+    TEST_ASSERT_EQUAL(1, (int)host.find_view("v1")->generation);
+
+    reduce(s, ev::MediaStatus{"plug", "partial", "install tgk"}, 0);
+    TEST_ASSERT_EQUAL_STRING("partial", s.media_capabilities["plug"].status.c_str());
+    TEST_ASSERT_EQUAL_STRING("install tgk", s.media_capabilities["plug"].hint.c_str());
+    TEST_ASSERT_EQUAL_STRING("partial", s.transcript.back().media->status.c_str());
+
+    reduce(s, ev::MediaClose{"v1", "done"}, 0);
+    TEST_ASSERT_EQUAL(0, (int)host.view_count());
+    /* The block is gone; the reason stays as a notice line. */
+    TEST_ASSERT_EQUAL(1, s.transcript.size());
+    TEST_ASSERT_EQUAL(ItemKind::Notice, s.transcript.back().kind);
+    TEST_ASSERT_EQUAL_STRING("done", s.transcript.back().text.c_str());
+}
+
+static void test_media_frame_goes_to_pending_and_supersedes(void) {
+    MediaNotes notes;
+    FrameHost host(media_host_config(), MediaTransport{.notify = capture_note, .ctx = &notes});
+    AppState s;
+    s.media_host = &host;
+    reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 10, 4}, 0);
+
+    reduce(s, ev::MediaFrame{"v1", 1, png_frame(100, 80), ShmResult::Ok, false, 10, 4}, 0);
+    const MediaView* v = host.find_view("v1");
+    TEST_ASSERT_TRUE(v->has_pending);
+    TEST_ASSERT_EQUAL(1, (int)v->generation);
+    TEST_ASSERT_EQUAL(1, (int)v->pending_frame);
+    /* Ingest sends no ack. */
+    TEST_ASSERT_EQUAL(0, (int)notes.notes.size());
+
+    /* A newer frame supersedes the pending one: it is acked shown:false,
+     * credit:true so the producer can send the next. */
+    reduce(s, ev::MediaFrame{"v1", 2, png_frame(100, 80), ShmResult::Ok, false, 10, 4}, 0);
+    v = host.find_view("v1");
+    TEST_ASSERT_EQUAL(2, (int)v->generation);
+    TEST_ASSERT_EQUAL(2, (int)v->pending_frame);
+    const std::vector<MediaAck> acks = host.take_acks();
+    TEST_ASSERT_EQUAL(1, (int)acks.size());
+    TEST_ASSERT_EQUAL(1, (int)acks[0].frame);
+    TEST_ASSERT_FALSE(acks[0].shown);
+    TEST_ASSERT_TRUE(acks[0].credit);
+}
+
+static void test_media_bad_shm_name_removes_the_item(void) {
+    MediaNotes notes;
+    FrameHost host(media_host_config(), MediaTransport{.notify = capture_note, .ctx = &notes});
+    AppState s;
+    s.media_host = &host;
+    reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 10, 4}, 0);
+    reduce(s, ev::MediaFrame{"v1", 7, ImageBuffer{}, ShmResult::BadName, true, 10, 4}, 0);
+    TEST_ASSERT_EQUAL(0, (int)host.view_count());
+    TEST_ASSERT_EQUAL(0, s.transcript.size());
+    TEST_ASSERT_EQUAL(1, (int)notes.notes.size());
+    TEST_ASSERT_TRUE(notes.notes[0].second.find("\"media/close\"") != std::string::npos);
+    TEST_ASSERT_TRUE(notes.notes[0].second.find("bad shm name") != std::string::npos);
+}
+
+static void test_plain_sink_media_fallback_has_no_escapes(void) {
+    FILE* out = tmpfile();
+    FILE* err = tmpfile();
+    PlainSink sink(out, err, 80);
+    AppState s;
+    reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0);
+    TEST_ASSERT_EQUAL_STRING("Chart", s.transcript.back().media->title.c_str());
+    sink.write(s);
+    reduce(s, ev::MediaClose{"v1", ""}, 0);
+    sink.write(s);
+    reduce(s, ev::Print{false, "after\n"}, 0);
+    sink.write(s);
+    std::string text(1 << 14, '\0');
+    rewind(out);
+    const size_t n = fread(text.data(), 1, text.size(), out);
+    text.resize(n);
+    fclose(out);
+    fclose(err);
+    TEST_ASSERT_EQUAL_STRING("[media: Chart]\ngraphics not supported in this terminal\n\nafter\n", text.c_str());
+    TEST_ASSERT_TRUE(text.find('\x1b') == std::string::npos);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_turn_builds_transcript_and_tokens);
@@ -215,5 +351,9 @@ int main(void) {
     RUN_TEST(test_invalidate_context_forgets_prompt_tokens);
     RUN_TEST(test_plain_sink_routes_err_items);
     RUN_TEST(test_print_keeps_blank_lines);
+    RUN_TEST(test_media_open_layout_frame_close);
+    RUN_TEST(test_media_frame_goes_to_pending_and_supersedes);
+    RUN_TEST(test_media_bad_shm_name_removes_the_item);
+    RUN_TEST(test_plain_sink_media_fallback_has_no_escapes);
     return UNITY_END();
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -10,12 +11,38 @@
 #include "../components/markdown_parse.hpp"
 #include "../components/select_list.hpp"
 #include "../components/table.hpp"
+#include "../media/shm_frame.hpp"
+
+namespace tui {
+class FrameHost;
+}
 
 namespace tui::app {
 
 enum class TurnKind { User, Continue, Unsaved };
 enum class Level { Info, Warn, Error };
-enum class ItemKind { UserMessage, Thinking, Answer, ToolGroup, Notice, Error, CommandOutput, Table };
+enum class ItemKind { UserMessage, Thinking, Answer, ToolGroup, Notice, Error, CommandOutput, Table, Media };
+
+/* One media view's transcript block. The pixels live in the FrameHost; this
+ * is what the view draws and where it goes in the transcript. `status` is the
+ * plugin's capability status as last reported by media/status. */
+struct MediaItem {
+    std::string view_id;
+    std::string plugin;
+    int cols = 1;
+    int rows = 1;
+    std::string title;
+    bool focused = false;
+    std::string status;
+    bool operator==(const MediaItem&) const = default;
+};
+
+/* A plugin's last reported capability, from media/status. */
+struct MediaCapability {
+    std::string status;
+    std::string hint;
+    bool operator==(const MediaCapability&) const = default;
+};
 
 /* A committed piece of the transcript. Answer and Thinking carry blocks;
  * the rest carry text, one or more lines without a trailing newline. */
@@ -26,6 +53,8 @@ struct TranscriptItem {
     Level level = Level::Info;
     bool err = false;  // belongs on stderr
     std::optional<TableProps> table;  // ItemKind::Table
+    std::optional<MediaItem> media;   // ItemKind::Media
+    uint64_t seq = 0;                 // insertion order: a plain sink skips what it wrote
 };
 
 struct ToolActivity {
@@ -74,6 +103,12 @@ struct AppState {
     std::optional<Choice> choice;
     bool busy = false;
     size_t turn_first_item = 0;  // transcript index where the current turn's items begin
+    /* The media frame host the media items belong to; UI thread only, not
+     * owned. NULL under the plain sink without a frame host: blocks then
+     * draw their text fallback and frames are dropped. */
+    tui::FrameHost* media_host = nullptr;
+    std::map<std::string, MediaCapability> media_capabilities;  // by plugin
+    uint64_t next_seq = 1;       // next TranscriptItem::seq
     uint64_t revision = 0;       // bumped by every reduce(); views subscribe to it
 };
 
@@ -103,10 +138,31 @@ struct OpenView { std::string name; std::string args; };
 struct Table { TableProps table; };
 struct OpenChoice { Choice choice; };
 struct CloseChoice {};
+struct MediaOpen {
+    std::string plugin, view, title, kind;
+    int cols = 0, rows = 0;
+};
+struct MediaLayout { std::string view; int cols = 0, rows = 0; };
+/* A frame's pixels: copied from the shared-memory object off the UI thread
+ * (from_shm, with `shm` its copy result) or the validated PNG base64. */
+struct MediaFrame {
+    std::string view;
+    uint64_t frame = 0;
+    ImageBuffer buffer;
+    ShmResult shm = ShmResult::Ok;
+    bool from_shm = false;
+    int cols = 0, rows = 0;
+};
+struct MediaClose { std::string view, reason; };
+struct MediaStatus { std::string plugin, status, hint; };
+/* Focus moved (a click on a block, Esc): the host already changed it; this
+ * keeps the transcript item, and so the next render, in step. */
+struct MediaFocus { std::string view; bool focused = false; };
 }  // namespace ev
 
 using Event = std::variant<ev::TurnStart, ev::TextDelta, ev::ThinkingDelta, ev::RoundEnd, ev::ToolStart, ev::ToolProgress,
-                           ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::Steered, ev::OpenView, ev::Table, ev::OpenChoice, ev::CloseChoice>;
+                           ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::Steered, ev::OpenView, ev::Table, ev::OpenChoice, ev::CloseChoice,
+                           ev::MediaOpen, ev::MediaLayout, ev::MediaFrame, ev::MediaClose, ev::MediaStatus, ev::MediaFocus>;
 
 void reduce(AppState& s, Event e, int64_t now_ms);
 

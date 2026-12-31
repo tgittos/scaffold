@@ -102,6 +102,16 @@ static void test_unsupported_sequence_recorded(void) {
     TEST_ASSERT_EQUAL_UINT(1, s.errors().size());
 }
 
+/* The kitty graphics probe writes its query and a DA1 request; neither is an
+ * error and neither writes to the grid. */
+static void test_da1_request_is_not_an_error(void) {
+    VtScreen s(10, 3);
+    s.feed("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
+    TEST_ASSERT_EQUAL_UINT(0, s.errors().size());
+    TEST_ASSERT_EQUAL_STRING("", s.row(0).c_str());
+    TEST_ASSERT_EQUAL_UINT(1, s.apc_graphics().size());
+}
+
 /* APC graphics strings and DCS strings write nothing to the grid and are
  * not errors; a string split across feeds is still consumed whole. */
 static void test_apc_and_dcs_strings_are_consumed(void) {
@@ -211,6 +221,7 @@ int main(void) {
     RUN_TEST(test_modes);
     RUN_TEST(test_resize_shorter_keeps_cursor_row);
     RUN_TEST(test_unsupported_sequence_recorded);
+    RUN_TEST(test_da1_request_is_not_an_error);
     RUN_TEST(test_apc_and_dcs_strings_are_consumed);
     RUN_TEST(test_apc_graphics_commands_recorded);
     RUN_TEST(test_apc_payload_len_with_split_st);

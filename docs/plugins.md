@@ -154,9 +154,9 @@ At most 8 capabilities are read. Core never prints or interprets a capability na
 
 - A plugin whose first capability that is not `ready` carries a non-empty `hint` has ` — <hint>` appended to its line in the system prompt's plugin list.
 - In an interactive terminal session, scaffold prints `<plugin>: <hint>` once at startup for each such plugin. `--json`, one-shot, subagents and non-terminal runs print nothing.
-- A plugin re-probes at any time and reports the new state with `media/status` (see [Plugin-initiated messages](#plugin-initiated-messages)); the frame host that handles that notification is not part of scaffold yet.
+- A plugin re-probes at any time and reports the new state with `media/status` (see [Plugin-initiated messages](#plugin-initiated-messages)); scaffold's frame host handles that notification and updates the stored status (its entries are in the `ui_media_*` C API declared in `lib/ui/tui/app/ui.h`, which is the contract the `media/*` messages implement).
 
-Core admits `media/*` notifications only from a plugin whose manifest declares a `capabilities.media` object; a `media/*` line from any other plugin is dropped. A media line must be one JSON object on one line with the keys in the order `jsonrpc`, `method`, `params`, so the line starts exactly with `{"jsonrpc":"2.0","method":"media/`: scaffold matches that prefix before parsing JSON. Anything else goes through the normal notification path.
+Core admits `media/*` notifications only from a plugin whose manifest declares a `capabilities.media` object; a `media/*` line from any other plugin is dropped. A media line must be one JSON object on one line with the keys in the order `jsonrpc`, `method`, `params`, so the line starts exactly with `{"jsonrpc":"2.0","method":"media/`: scaffold matches that prefix before parsing JSON. Anything else goes through the normal notification path. The frame host's C API is declared in `lib/ui/tui/app/ui.h` (`ui_media_supported`, `ui_media_open`, `ui_media_layout`, `ui_media_frame_png`, `ui_media_frame_shm`, `ui_media_close`, `ui_media_status`); it is fire-and-forget and receives these messages from the interactive UI only.
 
 ### Commands
 
@@ -281,7 +281,17 @@ The plugin should exit after responding.
 
 A plugin may write these JSON-RPC notifications (no `id`) on stdout at any time, between requests, while a request is in progress, and while scaffold is idle at the prompt. The interactive REPL reads them as they arrive; other modes read them only while a request to that plugin is in progress. Scaffold handles each plugin's messages in the order it wrote them and never replies to them. A line without an `id` that is none of these is discarded.
 
-`media/*` notifications (`media/open`, `media/frame`, `media/layout`, `media/close`, `media/status`) are routed to scaffold's frame host instead of the parser below, and only from a plugin whose manifest declares `capabilities.media`. They must start with `{"jsonrpc":"2.0","method":"media/` (key order `jsonrpc`, `method`, `params`); a line that does not is treated as an ordinary notification and discarded. See [Capabilities](#capabilities). The frame host that receives them is not part of scaffold yet; until it exists, every media line is dropped with one debug log per plugin.
+`media/*` notifications (`media/open`, `media/frame`, `media/layout`, `media/close`, `media/status`) are routed to scaffold's frame host instead of the parser below, and only from a plugin whose manifest declares `capabilities.media`. They must start with `{"jsonrpc":"2.0","method":"media/` (key order `jsonrpc`, `method`, `params`); a line that does not is treated as an ordinary notification and discarded. See [Capabilities](#capabilities). `params` carries the message's fields:
+
+| Method | `params` fields |
+|---|---|
+| `media/open` | `view`, `cols`, `rows`, optional `title`, optional `kind` |
+| `media/layout` | `view`, `cols`, `rows` |
+| `media/frame` | `view`, `frame`, `transport`; for `"shm"`: `name` (the shared-memory suffix, no leading `/`) and `format` (`"rgb"` or `"rgba"`); for `"png"`: `png` (base64); plus `width`, `height`, `cols`, `rows` |
+| `media/close` | `view`, optional `reason` |
+| `media/status` | `status`, optional `hint` |
+
+Scaffold shows media views only in the interactive REPL on a terminal; `--json`, one-shot and non-terminal runs answer `media/open` with `media/close {view, reason:"no terminal graphics"}` and draw nothing. A terminal that reports no graphics support gets `media/ready` with `caps.graphics:"none"`, and a plain (non-terminal) interactive session gets the same with the block shown as text. A `media/frame` line longer than the reader's ceiling is dropped whole: the view it names is closed with `media/close {view, reason:"frame too large"}` and the frame is acknowledged `shown:false`.
 
 ```json
 {"jsonrpc":"2.0","method":"input/submit","params":{"text":"..."}}
@@ -317,7 +327,19 @@ Scaffold sends one notification of its own, on every Ctrl-C press in the interac
 - It never arrives while a request to that plugin is in progress: a press during one is sent when the request ends.
 - Scaffold never blocks on the write: when the plugin's stdin pipe is full, it is dropped with a warning.
 
-Scaffold also prepares id-less notifications for a plugin whose manifest declares the `media` capability (`media/ready`, `media/theme`, `media/ack`, `media/credit`, `media/refresh`, `media/activity`, `media/input`, `media/resize`, `media/close`). The frame host that sends them is not part of scaffold yet, so no plugin receives one in this build. They are queued and written between requests, never as a stamped request, and are never dropped for a full pipe: the head of the queue stays queued until the plugin reads. Two queued lines for the same view and method coalesce to the newest, so a `media/ack` for frame N is superseded by one for frame N+1; a line whose first bytes are already in the pipe is never replaced. A line longer than the pipe buffer is written in parts over several passes and leaves the queue only once its last byte is written. If the write fails for any reason other than a full pipe (the plugin closed its stdin), the queued lines are discarded and no further notifications are sent to it.
+Scaffold also sends id-less notifications to a plugin whose manifest declares the `media` capability (`media/ready`, `media/theme`, `media/ack`, `media/credit`, `media/refresh`, `media/activity`, `media/input`, `media/resize`, `media/close`) from its frame host, once the plugin has opened a view (see [Capabilities](#capabilities)). Each is `{"jsonrpc":"2.0","method":"media/…","params":{…}}`, with `params.view` naming the view on every view-scoped message:
+
+| Method | `params` fields |
+|---|---|
+| `media/theme` | `scheme` (`"dark"` or `"light"`), `background` (`"#rrggbb"` or `null`), `motion` (always `true`); sent once before a plugin's first `media/ready`, again only if it changes |
+| `media/ready` | `view`, `cols`, `rows`, `pixels:{cw,ch}` (cell size), `terminal:{cols,rows}`, `focused`, `caps:{graphics:"kitty"|"none", remote, shm, raw, png}`; sent once per view once the capability probe has resolved |
+| `media/ack` | `view`, `frame`, `shown` (the placement was written to the terminal), `credit` (the producer may send the next frame) |
+| `media/resize` | `view`, `cols`, `rows`, `pixels:{cw,ch}` |
+| `media/activity` | `view`, `activity` (`"hidden"` or `"visible"`) |
+| `media/refresh` | `view` |
+| `media/close` | `view`, `reason` |
+
+They are queued and written between requests, never as a stamped request, and are never dropped for a full pipe: the head of the queue stays queued until the plugin reads. Two queued lines for the same view and method coalesce to the newest, so a `media/ack` for frame N is superseded by one for frame N+1; a line whose first bytes are already in the pipe is never replaced. A line longer than the pipe buffer is written in parts over several passes and leaves the queue only once its last byte is written. If the write fails for any reason other than a full pipe (the plugin closed its stdin), the queued lines are discarded and no further notifications are sent to it.
 
 ## Hooks
 

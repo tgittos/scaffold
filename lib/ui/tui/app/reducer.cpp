@@ -2,11 +2,18 @@
 
 #include <algorithm>
 
+#include "../media/frame_host.hpp"
 #include "../text/text.hpp"
 
 namespace tui::app {
 
 namespace {
+
+TranscriptItem& push_item(AppState& s, TranscriptItem item) {
+    item.seq = s.next_seq++;
+    s.transcript.push_back(std::move(item));
+    return s.transcript.back();
+}
 
 /* Moves newly stable blocks into the turn's item of `kind`, creating it
  * when the transcript's last item is anything else. */
@@ -17,7 +24,7 @@ void commit(AppState& s, MarkdownStream& m, ItemKind kind) {
         auto& dst = s.transcript.back().blocks;
         dst.insert(dst.end(), std::make_move_iterator(blocks.begin()), std::make_move_iterator(blocks.end()));
     } else {
-        s.transcript.push_back({.kind = kind, .blocks = std::move(blocks)});
+        push_item(s, {.kind = kind, .blocks = std::move(blocks)});
     }
 }
 
@@ -32,7 +39,21 @@ void finish_streams(AppState& s) {
 
 void append_text(AppState& s, ItemKind kind, std::string text, Level level = Level::Info) {
     while (!text.empty() && text.back() == '\n') text.pop_back();
-    s.transcript.push_back({.kind = kind, .text = std::move(text), .level = level});
+    push_item(s, {.kind = kind, .text = std::move(text), .level = level});
+}
+
+/* The media item of an open view, or nullptr. */
+TranscriptItem* find_media_item(AppState& s, const std::string& view) {
+    for (auto it = s.transcript.rbegin(); it != s.transcript.rend(); ++it) {
+        if (it->kind == ItemKind::Media && it->media && it->media->view_id == view) return &*it;
+    }
+    return nullptr;
+}
+
+void remove_media_item(AppState& s, const std::string& view) {
+    std::erase_if(s.transcript, [&](const TranscriptItem& it) {
+        return it.kind == ItemKind::Media && it.media && it.media->view_id == view;
+    });
 }
 
 std::string tool_line(const ev::ToolEnd& e, const std::string& args) {
@@ -141,15 +162,65 @@ struct Reducer {
             s.transcript.back().err == e.is_err) {
             s.transcript.back().text += "\n" + text;
         } else {
-            s.transcript.push_back({.kind = ItemKind::CommandOutput, .text = std::move(text), .err = e.is_err});
+            push_item(s, {.kind = ItemKind::CommandOutput, .text = std::move(text), .err = e.is_err});
         }
     }
     void operator()(ev::Queued& e) { (e.steering ? s.steering : s.queued) = std::move(e.pending); }
     void operator()(ev::Steered& e) { append_text(s, ItemKind::UserMessage, std::move(e.text)); }
     void operator()(ev::OpenView& e) { s.open_view = std::move(e.name); }
-    void operator()(ev::Table& e) { s.transcript.push_back({.kind = ItemKind::Table, .table = std::move(e.table)}); }
+    void operator()(ev::Table& e) { push_item(s, {.kind = ItemKind::Table, .table = std::move(e.table)}); }
     void operator()(ev::OpenChoice& e) { s.choice = std::move(e.choice); }
     void operator()(ev::CloseChoice&) { s.choice.reset(); }
+
+    /* Media views: the frame host owns the pixels and the view slot, the
+     * transcript item is the block the app draws. Without a host the item
+     * still exists so a plain sink draws the fallback text. */
+    void operator()(ev::MediaOpen& e) {
+        FrameHost* host = s.media_host;
+        if (host && !host->open_view(e.plugin, e.view, e.title, e.cols, e.rows, e.kind)) return;
+        MediaItem item;
+        item.view_id = e.view;
+        item.plugin = e.plugin;
+        item.title = media_clean_title(e.title);
+        item.cols = std::max(1, e.cols);
+        item.rows = std::max(1, e.rows);
+        const auto cap = s.media_capabilities.find(e.plugin);
+        if (cap != s.media_capabilities.end()) item.status = cap->second.status;
+        push_item(s, {.kind = ItemKind::Media, .media = std::move(item)});
+    }
+    void operator()(ev::MediaLayout& e) {
+        if (s.media_host) s.media_host->layout_view(e.view, e.cols, e.rows);
+        TranscriptItem* it = find_media_item(s, e.view);
+        if (!it) return;
+        it->media->cols = std::max(1, e.cols);
+        it->media->rows = std::max(1, e.rows);
+    }
+    void operator()(ev::MediaFrame& e) {
+        FrameHost* host = s.media_host;
+        if (!host) return;
+        FrameIngestResult result;
+        if (e.from_shm && e.shm != ShmResult::Ok) {
+            result = host->ingest_shm_copy_failure(e.view, e.frame, e.shm);
+        } else {
+            result = host->ingest_image(e.view, e.frame, std::move(e.buffer), e.cols, e.rows);
+        }
+        if (result == FrameIngestResult::DroppedBadName) remove_media_item(s, e.view);
+    }
+    void operator()(ev::MediaClose& e) {
+        if (s.media_host) s.media_host->close_view(e.view);
+        remove_media_item(s, e.view);
+        if (!e.reason.empty()) append_text(s, ItemKind::Notice, e.reason, Level::Warn);
+    }
+    void operator()(ev::MediaStatus& e) {
+        s.media_capabilities[e.plugin] = {e.status, e.hint};
+        for (TranscriptItem& it : s.transcript) {
+            if (it.kind == ItemKind::Media && it.media && it.media->plugin == e.plugin) it.media->status = e.status;
+        }
+    }
+    void operator()(ev::MediaFocus& e) {
+        if (s.media_host) s.media_host->set_focused(e.view, e.focused);
+        if (TranscriptItem* it = find_media_item(s, e.view)) it->media->focused = e.focused;
+    }
 };
 
 }  // namespace

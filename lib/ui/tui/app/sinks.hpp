@@ -27,8 +27,8 @@ private:
     FILE* out_;
     FILE* err_;
     int width_;
-    size_t item_ = 0;     // transcript item being written
-    size_t written_ = 0;  // blocks, or text bytes, of that item already written
+    uint64_t last_seq_ = 0;  // seq of the newest transcript item written
+    size_t written_ = 0;     // blocks, or text bytes, of the item in progress
     bool wrote_out_ = false, wrote_err_ = false;  // a stream needs a separator before its next item
     std::optional<MdBlock> last_block_;
     HighlightState fence_;

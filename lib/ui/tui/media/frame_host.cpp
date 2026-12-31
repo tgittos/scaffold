@@ -50,9 +50,47 @@ bool valid_view_id(std::string_view id) {
     return true;
 }
 
+bool valid_png_base64(std::string_view s) {
+    if (s.empty() || s.size() > kMaxPngBase64Bytes || s.size() % 4 != 0) return false;
+    size_t padding = 0;
+    for (size_t i = 0; i < s.size(); i++) {
+        const char c = s[i];
+        if (c == '=') {
+            padding++;
+            if (i + 1 < s.size() && s[i + 1] != '=') return false;
+            if (padding > 2) return false;
+            continue;
+        }
+        if (padding > 0) return false;
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' ||
+                        c == '/';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string theme_json(const MediaTheme& t) {
+    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/theme\",\"params\":{\"scheme\":\"";
+    out += json_escape(t.scheme);
+    out += "\",\"background\":";
+    if (t.background.empty()) {
+        out += "null";
+    } else {
+        out += "\"";
+        out += json_escape(t.background);
+        out += "\"";
+    }
+    out += ",\"motion\":";
+    out += json_bool(t.motion);
+    out += "}}";
+    return out;
+}
+
+}  // namespace
+
 /* One display line, at most kMaxTitleBytes bytes without splitting a UTF-8
  * sequence; control bytes become spaces and invalid bytes are dropped. */
-std::string sanitize_title(std::string_view title) {
+std::string media_clean_title(std::string_view title) {
     std::string out;
     out.reserve(std::min(title.size(), (size_t)kMaxTitleBytes));
     size_t i = 0;
@@ -88,56 +126,27 @@ std::string sanitize_title(std::string_view title) {
     return out;
 }
 
-bool valid_png_base64(std::string_view s) {
-    if (s.empty() || s.size() > kMaxPngBase64Bytes || s.size() % 4 != 0) return false;
-    size_t padding = 0;
-    for (size_t i = 0; i < s.size(); i++) {
-        const char c = s[i];
-        if (c == '=') {
-            padding++;
-            if (i + 1 < s.size() && s[i + 1] != '=') return false;
-            if (padding > 2) return false;
-            continue;
-        }
-        if (padding > 0) return false;
-        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' ||
-                        c == '/';
-        if (!ok) return false;
-    }
-    return true;
-}
-
-std::string theme_json(const MediaTheme& t) {
-    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/theme\",\"scheme\":\"";
-    out += json_escape(t.scheme);
-    out += "\",\"background\":";
-    if (t.background.empty()) {
-        out += "null";
-    } else {
-        out += "\"";
-        out += json_escape(t.background);
-        out += "\"";
-    }
-    out += ",\"motion\":";
-    out += json_bool(t.motion);
-    out += "}";
+std::string media_close_line(std::string_view view, std::string_view reason) {
+    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/close\",\"params\":{\"view\":\"";
+    out += json_escape(view);
+    out += "\",\"reason\":\"";
+    out += json_escape(reason);
+    out += "\"}}";
     return out;
 }
 
-std::string ack_json(const MediaAck& ack) {
-    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/ack\",\"view\":\"";
-    out += json_escape(ack.view);
+std::string media_ack_line(std::string_view view, uint64_t frame, bool shown, bool credit) {
+    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/ack\",\"params\":{\"view\":\"";
+    out += json_escape(view);
     out += "\",\"frame\":";
-    out += std::to_string(ack.frame);
+    out += std::to_string(frame);
     out += ",\"shown\":";
-    out += json_bool(ack.shown);
+    out += json_bool(shown);
     out += ",\"credit\":";
-    out += json_bool(ack.credit);
-    out += "}";
+    out += json_bool(credit);
+    out += "}}";
     return out;
 }
-
-}  // namespace
 
 const MediaGeometryEntry* MediaGeometrySet::find(const void* tag) const {
     if (!tag) return nullptr;
@@ -174,7 +183,7 @@ void FrameHost::emit_theme(const std::string& plugin, const MediaTheme& theme) c
 }
 
 void FrameHost::emit_ready(const MediaView& view) const {
-    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/ready\",\"view\":\"";
+    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/ready\",\"params\":{\"view\":\"";
     out += json_escape(view.id);
     out += "\",\"cols\":";
     out += std::to_string(view.cols);
@@ -200,12 +209,12 @@ void FrameHost::emit_ready(const MediaView& view) const {
     out += json_bool(caps_.raw);
     out += ",\"png\":";
     out += json_bool(caps_.png);
-    out += "}}";
+    out += "}}}";
     emit(view.plugin, out);
 }
 
 void FrameHost::emit_resize(const MediaView& view) const {
-    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/resize\",\"view\":\"";
+    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/resize\",\"params\":{\"view\":\"";
     out += json_escape(view.id);
     out += "\",\"cols\":";
     out += std::to_string(view.cols);
@@ -215,21 +224,16 @@ void FrameHost::emit_resize(const MediaView& view) const {
     out += std::to_string(cw_);
     out += ",\"ch\":";
     out += std::to_string(ch_);
-    out += "}}";
+    out += "}}}";
     emit(view.plugin, out);
 }
 
 void FrameHost::emit_refresh(const MediaView& view) const {
-    emit(view.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/refresh\",\"view\":\"" + json_escape(view.id) + "\"}");
+    emit(view.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/refresh\",\"params\":{\"view\":\"" + json_escape(view.id) + "\"}}");
 }
 
 void FrameHost::emit_close(const MediaView& view, std::string_view reason) const {
-    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/close\",\"view\":\"";
-    out += json_escape(view.id);
-    out += "\",\"reason\":\"";
-    out += json_escape(reason);
-    out += "\"}";
-    emit(view.plugin, out);
+    emit(view.plugin, media_close_line(view.id, reason));
 }
 
 MediaCaps FrameHost::compute_caps() const {
@@ -330,7 +334,7 @@ bool FrameHost::open_view(std::string_view plugin, std::string_view view, std::s
     auto v = std::make_unique<MediaView>();
     v->plugin = std::string(plugin);
     v->id = std::string(view);
-    v->title = sanitize_title(title);
+    v->title = media_clean_title(title);
     v->kind = std::string(kind);
     v->cols = std::max(1, cols);
     v->rows = std::max(1, rows);
@@ -367,6 +371,34 @@ void FrameHost::set_focused(std::string_view view, bool focused) {
     if (!v || v->focused == focused) return;
     v->focused = focused;
     v->repaint_dirty = true;
+}
+
+std::string FrameHost::focus_view_by_tag(const void* tag) {
+    if (!tag) return {};
+    MediaView* hit = nullptr;
+    for (auto& up : views_) {
+        if (up->tag == tag) hit = up.get();
+    }
+    if (!hit) return {};
+    for (auto& up : views_) up->focused = up.get() == hit;
+    hit->repaint_dirty = true;
+    return hit->id;
+}
+
+std::vector<std::string> FrameHost::clear_focus() {
+    std::vector<std::string> cleared;
+    for (auto& up : views_) {
+        if (!up->focused) continue;
+        up->focused = false;
+        up->repaint_dirty = true;
+        cleared.push_back(up->id);
+    }
+    return cleared;
+}
+
+std::optional<uint64_t> FrameHost::next_deadline_ms() const {
+    if (probe_ != ProbeState::Pending) return std::nullopt;
+    return probe_deadline_ms_;
 }
 
 void FrameHost::mark_repaint(const Rect& region) {
@@ -538,6 +570,19 @@ FrameIngestResult FrameHost::ingest_shm_frame(std::string_view view, uint64_t fr
     return ingest_image(view, frame, std::move(buffer), cols, rows);
 }
 
+FrameIngestResult FrameHost::ingest_shm_copy_failure(std::string_view view, uint64_t frame, ShmResult copy) {
+    MediaView* v = find(view);
+    if (!v) return FrameIngestResult::NoView;
+    ack_queue_.push_back({v->plugin, v->id, frame, false, true});
+    if (copy == ShmResult::BadName) {
+        emit_close(*v, "bad shm name");
+        close_view(view);
+        return FrameIngestResult::DroppedBadName;
+    }
+    emit_refresh(*v);
+    return FrameIngestResult::DroppedShm;
+}
+
 FrameIngestResult FrameHost::ingest_png_frame(std::string_view view, uint64_t frame, std::string_view base64,
                                               int width, int height, int cols, int rows) {
     MediaView* v = find(view);
@@ -591,6 +636,10 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
 
     update_geometry(geometry);
     if (views_.empty()) return;  // dormant: no probe, no bytes, no notifications
+    if (cfg_.probe_shm && !shm_probed_) {
+        cfg_.shm_available = shm_available_probe();
+        shm_probed_ = true;
+    }
 
     if (probe_ == ProbeState::NotStarted) {
         if (cfg_.terminal_graphics && !cfg_.dumb_terminal && !cfg_.tmux) {
@@ -653,12 +702,12 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
             MediaView& v = *up;
             if (!v.ready_sent) continue;
             if (!v.visible && !v.activity_hidden) {
-                emit(v.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"view\":\"" + json_escape(v.id) +
-                                   "\",\"activity\":\"hidden\"}");
+                emit(v.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"" + json_escape(v.id) +
+                                   "\",\"activity\":\"hidden\"}}");
                 v.activity_hidden = true;
             } else if (v.visible && v.activity_hidden) {
-                emit(v.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"view\":\"" + json_escape(v.id) +
-                                   "\",\"activity\":\"visible\"}");
+                emit(v.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"" + json_escape(v.id) +
+                                   "\",\"activity\":\"visible\"}}");
                 v.activity_hidden = false;
             }
         }
@@ -791,7 +840,7 @@ std::vector<MediaAck> FrameHost::take_acks() {
 }
 
 void FrameHost::flush_acks() {
-    for (const MediaAck& ack : take_acks()) emit(ack.plugin, ack_json(ack));
+    for (const MediaAck& ack : take_acks()) emit(ack.plugin, media_ack_line(ack.view, ack.frame, ack.shown, ack.credit));
 }
 
 FrameHostOverlay::FrameHostOverlay(FrameHost& host, const MediaGeometrySet& geometry, const Theme& theme)

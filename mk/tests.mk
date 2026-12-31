@@ -48,11 +48,11 @@ endef
 TUI_TEXT_OBJECTS := $(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o $(LIBDIR)/ui/tui/text/text.o $(LIBDIR)/ui/tui/text/text_c.o $(LIBDIR)/ui/tui/text/ansi.o
 TUI_STYLE_OBJECTS := $(LIBDIR)/ui/tui/style/style.o $(LIBDIR)/ui/tui/style/theme.o
 TUI_RENDER_OBJECTS := $(LIBDIR)/ui/tui/term/tty_backend.o $(LIBDIR)/ui/tui/render/cell_buffer.o $(LIBDIR)/ui/tui/render/writer.o $(LIBDIR)/ui/tui/render/differ.o $(LIBDIR)/ui/tui/render/inline_renderer.o $(LIBDIR)/ui/tui/render/fullscreen_renderer.o
+TUI_MEDIA_OBJECTS := $(LIBDIR)/ui/tui/media/kitty_graphics.o $(LIBDIR)/ui/tui/media/shm_frame.o $(LIBDIR)/ui/tui/media/frame_host.o
 TUI_CORE_OBJECTS := $(LIBDIR)/ui/tui/core/element.o $(LIBDIR)/ui/tui/core/scheduler.o $(LIBDIR)/ui/tui/core/reconciler.o $(LIBDIR)/ui/tui/layout/flex.o $(LIBDIR)/ui/tui/core/root.o $(LIBDIR)/ui/tui/render/painter.o $(LIBDIR)/ui/tui/testing.o \
-    $(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/input/focus.o $(LIBDIR)/ui/tui/input/keymap.o
+    $(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/input/focus.o $(LIBDIR)/ui/tui/input/keymap.o $(TUI_MEDIA_OBJECTS)
 TUI_COMPONENT_OBJECTS := $(LIBDIR)/ui/tui/components/basic.o $(LIBDIR)/ui/tui/components/media_block.o $(LIBDIR)/ui/tui/components/history.o $(LIBDIR)/ui/tui/components/line_editor.o $(LIBDIR)/ui/tui/components/text_input.o $(LIBDIR)/ui/tui/components/scroll_view.o $(LIBDIR)/ui/tui/components/select_list.o $(LIBDIR)/ui/tui/components/confirm.o $(LIBDIR)/ui/tui/components/table.o $(LIBDIR)/ui/tui/components/highlight.o $(LIBDIR)/ui/tui/components/code_block.o $(LIBDIR)/ui/tui/components/markdown_parse.o $(LIBDIR)/ui/tui/components/markdown.o $(HISTORY_LIB)
 TUI_APP_OBJECTS := $(LIBDIR)/ui/tui/app/reducer.o $(LIBDIR)/ui/tui/app/sinks.o $(LIBDIR)/ui/tui/app/view.o
-TUI_MEDIA_OBJECTS := $(LIBDIR)/ui/tui/media/kitty_graphics.o $(LIBDIR)/ui/tui/media/shm_frame.o $(LIBDIR)/ui/tui/media/frame_host.o
 VT_SCREEN := $(TESTDIR)/ui/tui/vt_screen.o
 
 $(eval $(call def_test_cxx,utf8,ui/tui/test_utf8,$(LIBDIR)/ui/tui/text/utf8.o))
@@ -67,7 +67,7 @@ $(eval $(call def_test_cxx,vt_screen,ui/tui/test_vt_screen,$(VT_SCREEN) $(TUI_TE
 $(eval $(call def_test_cxx,raw_mode,ui/tui/test_raw_mode,$(LIBDIR)/ui/tui/term/raw_mode.o))
 $(eval $(call def_test_cxx,cell_buffer,ui/tui/test_cell_buffer,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,differ,ui/tui/test_differ,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
-$(eval $(call def_test_cxx,renderers,ui/tui/test_renderers,$(VT_SCREEN) $(TUI_MEDIA_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,renderers,ui/tui/test_renderers,$(VT_SCREEN) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS) $(TUI_MEDIA_OBJECTS)))
 $(eval $(call def_test_cxx,flex,ui/tui/test_flex,$(LIBDIR)/ui/tui/layout/flex.o))
 $(eval $(call def_test_cxx,element,ui/tui/test_element,$(LIBDIR)/ui/tui/core/element.o))
 $(eval $(call def_test_cxx,reconciler,ui/tui/test_reconciler,$(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
@@ -90,7 +90,7 @@ $(eval $(call def_test_cxx,app_reducer,ui/tui/test_app_reducer,$(TUI_APP_OBJECTS
 $(eval $(call def_test_cxx,app_view,ui/tui/test_app_view,$(VT_SCREEN) $(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,kitty_graphics,ui/tui/test_kitty_graphics,$(LIBDIR)/ui/tui/media/kitty_graphics.o))
 $(eval $(call def_test_cxx,frame_host,ui/tui/test_frame_host,$(TUI_MEDIA_OBJECTS) $(LIBDIR)/ui/tui/render/writer.o $(TUI_STYLE_OBJECTS)))
-$(eval $(call def_test_cxx,media_block,ui/tui/test_media_block,$(TUI_MEDIA_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,media_block,ui/tui/test_media_block,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 
 # C callers of the text module (C test, C++ objects, so linked with cosmoc++)
 $(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))
@@ -604,7 +604,7 @@ VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_scaffold_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
     $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_speak_cancel_TARGET) $(TEST_turn_end_TARGET) \
-    $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)
+    $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET) $(TESTDIR)/test_media_tty
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))
 
@@ -626,4 +626,13 @@ ALL_TEST_TARGETS += $(TEST_repl_tty_TARGET)
 # The voice-capture test starts the built out/plugins/voice-capture, so the plugins target runs first.
 $(TEST_repl_tty_TARGET): $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS) $(PYTHON_DEFAULTS_FILES) | plugins
 	$(CXX) $(LDFLAGS) -o $@ $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
+	$(PYTHON_TEST_EMBED)
+
+# Media views on a real pty (C++: reads the screen and the APC graphics
+# commands through VtScreen); a bash-script harness plugin, no binary plugins.
+TEST_media_tty_OBJECTS := $(TESTDIR)/ui/test_media_tty.o $(TESTDIR)/ui/media_tty_child.o $(VT_SCREEN) $(UNITY:.c=.o)
+TEST_media_tty_TARGET := $(TESTDIR)/test_media_tty
+ALL_TEST_TARGETS += $(TEST_media_tty_TARGET)
+$(TEST_media_tty_TARGET): $(TEST_media_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS) $(PYTHON_DEFAULTS_FILES)
+	$(CXX) $(LDFLAGS) -o $@ $(TEST_media_tty_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
 	$(PYTHON_TEST_EMBED)

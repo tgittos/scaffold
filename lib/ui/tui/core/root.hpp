@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "../input/decoder.hpp"
+#include "../media/frame_host.hpp"
 #include "../render/fullscreen_renderer.hpp"
 #include "../render/inline_renderer.hpp"
 #include "../term/backend.hpp"
@@ -43,6 +44,14 @@ public:
      * without one they are dropped. */
     using ReplySink = std::function<void(const InputEvent&)>;
     void set_reply_sink(ReplySink sink) { reply_sink_ = std::move(sink); }
+    /* The media frame host the fullscreen frames drive: pump(), the overlay's
+     * placements inside the sync block, the acks after the write, and the
+     * pointer hit test. NULL (the default) leaves media out of the frame. */
+    void set_media_host(FrameHost* host);
+    /* Told which view gained or lost focus by a click or Esc, so the app can
+     * repaint the block's border. */
+    using MediaFocusSink = std::function<void(std::string_view view, bool focused)>;
+    void set_media_focus_sink(MediaFocusSink sink) { media_focus_ = std::move(sink); }
 
     /* Terminal input bytes: decoded and dispatched; call pump() to render. */
     void feed_input(std::string_view bytes);
@@ -74,6 +83,10 @@ private:
     std::optional<std::pair<Point, Point>> sel_;
     CellBuffer painted_;
     ReplySink reply_sink_;
+    FrameHost* media_ = nullptr;
+    MediaFocusSink media_focus_;
+    std::unique_ptr<FrameHostOverlay> media_overlay_;  // enter/clear/leave delete-all
+    MediaGeometrySet media_geometry_;                   // this frame's block rects
 };
 
 }  // namespace tui

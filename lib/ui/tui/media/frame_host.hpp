@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -53,6 +54,7 @@ struct MediaHostConfig {
     bool tmux = false;               // TMUX set (implies remote)
     bool remote = false;             // SSH or non-local pty
     bool shm_available = false;      // shm_available_probe() succeeded
+    bool probe_shm = false;          // run shm_available_probe() lazily at the first view
     MediaTransportPreference transport = MediaTransportPreference::Auto;
 };
 
@@ -77,6 +79,15 @@ struct MediaTheme {
 };
 
 MediaTheme media_theme_from(const Theme& theme);
+
+/* A view title on one line: at most 120 bytes without splitting a UTF-8
+ * sequence; control bytes become spaces and invalid bytes are dropped. */
+std::string media_clean_title(std::string_view title);
+
+/* The host-to-plugin notification lines ui.cpp also needs: media/close and
+ * media/ack, in the same shape FrameHost emits them. */
+std::string media_close_line(std::string_view view, std::string_view reason);
+std::string media_ack_line(std::string_view view, uint64_t frame, bool shown, bool credit);
 
 enum class MediaViewState { Pending, Live, Hidden };
 
@@ -174,8 +185,18 @@ public:
                                        std::string_view format, int width, int height, int cols, int rows);
     FrameIngestResult ingest_png_frame(std::string_view view, uint64_t frame, std::string_view base64, int width,
                                        int height, int cols, int rows);
+    /* A shm frame whose pixels ui_media_frame_shm() already tried to copy off
+     * the UI thread. A failed name check closes the view, any other failure
+     * asks for a refresh; both ack the frame shown:false, credit:true. */
+    FrameIngestResult ingest_shm_copy_failure(std::string_view view, uint64_t frame, ShmResult copy);
     /* The renderer wrote cells inside `region` this frame: force a re-place. */
     void mark_repaint(const Rect& region);
+    /* Pointer hit test (a MediaGeometryEntry tag): focus that view and
+     * unfocus every other one. Returns the focused view's id, empty when no
+     * view carries the tag. */
+    std::string focus_view_by_tag(const void* tag);
+    /* Esc: unfocus every view. Returns the ids that were focused. */
+    std::vector<std::string> clear_focus();
 
     // Terminal replies (probe only).
     void on_apc(const ApcEvent& event);
@@ -190,6 +211,8 @@ public:
     // State queries.
     ProbeState probe_state() const { return probe_; }
     MediaCaps caps() const { return caps_; }
+    /* The probe deadline while the probe is pending; nullopt otherwise. */
+    std::optional<uint64_t> next_deadline_ms() const;
     size_t held_bytes() const;
     size_t view_count() const { return views_.size(); }
     const MediaView* find_view(std::string_view view) const;
@@ -219,6 +242,7 @@ private:
     int cw_ = 0;
     int ch_ = 0;
     bool metrics_seen_ = false;
+    bool shm_probed_ = false;
     std::vector<std::unique_ptr<MediaView>> views_;
     std::vector<std::pair<std::string, MediaTheme>> plugin_themes_;
     std::vector<int> pending_deletes_;

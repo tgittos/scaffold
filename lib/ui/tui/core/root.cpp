@@ -42,6 +42,22 @@ void Root::render(Element e) {
     needs_frame_ = true;
 }
 
+void Root::set_media_host(FrameHost* host) {
+    media_ = host;
+    if (media_overlay_) fullscreen_.set_overlay(nullptr);
+    media_overlay_.reset();
+    if (host) {
+        media_overlay_ = std::make_unique<FrameHostOverlay>(*host);
+        fullscreen_.set_overlay(media_overlay_.get());
+        /* Terminal replies (the kitty probe) go to the frame host. */
+        reply_sink_ = [host](const InputEvent& reply) {
+            if (const auto* apc = std::get_if<ApcEvent>(&reply)) host->on_apc(*apc);
+            else if (const auto* da1 = std::get_if<Da1Event>(&reply)) host->on_da1(*da1);
+        };
+    }
+    needs_frame_ = true;
+}
+
 void Root::resize(Size s) {
     if (s == size_) return;
     size_ = s;
@@ -53,6 +69,12 @@ void Root::resize(Size s) {
 
 std::optional<int64_t> Root::next_deadline() const {
     std::optional<int64_t> a = sched_.next_deadline(), b = decoder_.deadline();
+    if (media_) {
+        if (const std::optional<uint64_t> due = media_->next_deadline_ms()) {
+            const int64_t at = static_cast<int64_t>(*due);
+            a = a ? std::min(*a, at) : at;
+        }
+    }
     if (a && b) return std::min(*a, *b);
     return a ? a : b;
 }
@@ -126,10 +148,34 @@ void copy_to_clipboard(Backend& backend, const std::string& text) {
     backend.write("\x1b]52;c;" + base64(text) + "\x07");
 }
 
+/* The view tag whose visible rect (abs_rect ∩ clip) contains `at`, from the
+ * geometry the painter collected this frame; nullptr when none. */
+const void* media_tag_at(const MediaGeometrySet& geometry, Point at) {
+    for (auto it = geometry.entries.rbegin(); it != geometry.entries.rend(); ++it) {
+        if (it->tag == nullptr) continue;
+        const Rect visible = it->abs_rect.intersect(it->clip);
+        if (visible.contains(at)) return it->tag;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 bool Root::select(const InputEvent& e) {
     if (options_.mode != Mode::Fullscreen) return false;
+    /* Media blocks come first: a press on one focuses it instead of starting
+     * a text selection, a press elsewhere drops the focus, and Esc drops it
+     * too (Phase 3: focus and unfocus are the only media interactions). */
+    if (media_) {
+        if (const KeyEvent* k = std::get_if<KeyEvent>(&e); k != nullptr && k->code == KeyCode::Escape) {
+            const std::vector<std::string> cleared = media_->clear_focus();
+            if (cleared.empty()) return false;
+            for (const std::string& id : cleared)
+                if (media_focus_) media_focus_(id, false);
+            needs_frame_ = true;
+            return true;
+        }
+    }
     const MouseEvent* m = std::get_if<MouseEvent>(&e);
     if (m == nullptr || m->kind == MouseEvent::WheelUp || m->kind == MouseEvent::WheelDown ||
         m->kind == MouseEvent::Press) {
@@ -137,7 +183,24 @@ bool Root::select(const InputEvent& e) {
             sel_.reset();
             needs_frame_ = true;
         }
-        if (m && m->kind == MouseEvent::Press) press_ = m->button == 0 ? std::optional(m->at) : std::nullopt;
+        if (m && m->kind == MouseEvent::Press) {
+            if (m->button == 0 && media_) {
+                if (const void* tag = media_tag_at(media_geometry_, m->at)) {
+                    const std::string id = media_->focus_view_by_tag(tag);
+                    if (!id.empty()) {
+                        press_.reset();
+                        if (media_focus_) media_focus_(id, true);
+                        needs_frame_ = true;
+                        return true;
+                    }
+                }
+                const std::vector<std::string> cleared = media_->clear_focus();
+                for (const std::string& id : cleared)
+                    if (media_focus_) media_focus_(id, false);
+                if (!cleared.empty()) needs_frame_ = true;
+            }
+            press_ = m->button == 0 ? std::optional(m->at) : std::nullopt;
+        }
         return false;
     }
     if (m->kind == MouseEvent::Move) {
@@ -160,11 +223,17 @@ void Root::dispatch_events() {
         /* Terminal replies are never keys: they go to the sink, and only a
          * kitty-graphics ('G'-prefixed) APC is a reply worth reporting. */
         if (const ApcEvent* apc = std::get_if<ApcEvent>(&events[i])) {
-            if (!apc->payload.empty() && apc->payload.front() == 'G' && reply_sink_) reply_sink_(events[i]);
+            if (!apc->payload.empty() && apc->payload.front() == 'G' && reply_sink_) {
+                reply_sink_(events[i]);
+                if (media_) needs_frame_ = true;
+            }
             continue;
         }
         if (std::holds_alternative<Da1Event>(events[i])) {
-            if (reply_sink_) reply_sink_(events[i]);
+            if (reply_sink_) {
+                reply_sink_(events[i]);
+                if (media_) needs_frame_ = true;
+            }
             continue;
         }
         if (const int sig = signal_for(events[i])) {
@@ -198,7 +267,9 @@ void Root::pump() {
     sched_.run_due();
     sched_.drain();
     const bool changed = tree_.render();
-    if (!changed && !needs_frame_) return;
+    /* The capability probe deadline runs on our clock, not on an event. */
+    const bool probe_due = media_ != nullptr && media_->probe_state() == ProbeState::Pending;
+    if (!changed && !needs_frame_ && !probe_due) return;
     frame();
     needs_frame_ = false;
     tree_.flush_effects();
@@ -231,7 +302,8 @@ void Root::frame() {
     LayoutNode& layout_root = tree_.layout_root();
     tree_.layout(size_.w, full ? std::optional<int>(size_.h) : std::nullopt);
     CellBuffer live(size_.w, full ? size_.h : layout_root.rect.h);
-    paint(tree_.root_instance(), options_.theme, live);
+    media_geometry_.clear();
+    paint(tree_.root_instance(), options_.theme, live, media_ ? &media_geometry_ : nullptr);
     const std::optional<Point> cursor = tree_.cursor_point();
     const CellBuffer committed = commit_statics(size_.w);
 
@@ -242,7 +314,17 @@ void Root::frame() {
         if (sel_) {
             for_each_selected(live, *sel_, [&](int x, int y) { live.at(x, y).style.inverse = !live.at(x, y).style.inverse; });
         }
-        fullscreen_.frame(live, cursor);
+        if (media_) {
+            /* Probe, caps and notifications first, so the overlay places
+             * against this frame's geometry; the acks go out only after the
+             * frame (with its placements) reached the terminal. */
+            media_->pump(static_cast<uint64_t>(sched_.now()), media_geometry_, options_.theme, metrics());
+            FrameHostOverlay overlay(*media_, media_geometry_, options_.theme);
+            fullscreen_.frame(live, cursor, &overlay);
+            media_->flush_acks();
+        } else {
+            fullscreen_.frame(live, cursor);
+        }
     } else {
         entered_ = true;
         inline_.frame(committed.height() > 0 ? &committed : nullptr, live, cursor);

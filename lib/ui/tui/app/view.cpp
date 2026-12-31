@@ -5,9 +5,11 @@
 
 #include "../components/basic.hpp"
 #include "../components/markdown.hpp"
+#include "../components/media_block.hpp"
 #include "../components/scroll_view.hpp"
 #include "../components/select_list.hpp"
 #include "../components/text_input.hpp"
+#include "../media/frame_host.hpp"
 #include "../text/text.hpp"
 
 namespace tui::app {
@@ -25,6 +27,7 @@ struct Unit {
     size_t item;
     size_t part;
     size_t offset = 0, length = 0;  // a text line's bytes within the item
+    bool operator==(const Unit&) const = default;
 };
 
 void append_units(const TranscriptItem& it, size_t i, std::vector<Unit>& out) {
@@ -33,6 +36,10 @@ void append_units(const TranscriptItem& it, size_t i, std::vector<Unit>& out) {
         return;
     }
     if (it.kind == ItemKind::Table) {
+        out.push_back({i, 0});
+        return;
+    }
+    if (it.kind == ItemKind::Media) {
         out.push_back({i, 0});
         return;
     }
@@ -51,16 +58,25 @@ void append_units(const TranscriptItem& it, size_t i, std::vector<Unit>& out) {
  * last item is scanned again each render. */
 struct UnitCache {
     std::vector<Unit> units;
-    size_t items = 0;   // items whose units are final
-    size_t stable = 0;  // units.size() of those items
+    std::vector<uint64_t> seqs;  // seq of each item whose units are final
+    size_t items = 0;            // items whose units are final
+    size_t stable = 0;           // units.size() of those items
 };
 
 void extend_units(UnitCache& c, const AppState& s) {
     const size_t n = s.transcript.size();
-    if (n <= c.items) c = UnitCache{};
+    /* A media item comes and goes with its view, shifting the items after
+     * it, so the cache only holds while the items it scanned keep their seq
+     * and the transcript has not shrunk. */
+    bool same = n >= c.items && c.seqs.size() == c.items;
+    for (size_t i = 0; same && i < c.items; i++) same = s.transcript[i].seq == c.seqs[i];
+    if (!same) c = UnitCache{};
     c.units.resize(c.stable);
     const size_t last = n > 0 ? n - 1 : 0;
-    for (size_t i = c.items; i < last; i++) append_units(s.transcript[i], i, c.units);
+    for (size_t i = c.items; i < last; i++) {
+        append_units(s.transcript[i], i, c.units);
+        c.seqs.push_back(s.transcript[i].seq);
+    }
     c.items = last;
     c.stable = c.units.size();
     for (size_t i = last; i < n; i++) append_units(s.transcript[i], i, c.units);
@@ -71,13 +87,14 @@ void extend_units(UnitCache& c, const AppState& s) {
 constexpr size_t kChunkRows = 64;
 
 struct RowChunks {
-    std::vector<Element> chunks;  // full chunks, final
-    std::vector<Element> open;    // rows of the chunk still filling
-    size_t rendered = 0;          // units already rendered
+    std::vector<Element> rows;  // one rendered row per unit
+    std::vector<Element> full;  // complete chunk boxes over rows
+    size_t rendered = 0;        // units already rendered
 };
 
-Element chunk_box(const std::vector<Element>& rows) {
-    return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, rows);
+Element chunk_box(const std::vector<Element>& rows, size_t begin, size_t end) {
+    return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)},
+               std::vector<Element>(rows.begin() + begin, rows.begin() + end));
 }
 
 Element user_line(const std::string& line, TextProps props = {}, const std::string& tag = "") {
@@ -99,6 +116,29 @@ Element text_line(const TranscriptItem& it, const std::string& line) {
         }
         default: return Text({}, line);
     }
+}
+
+/* One media block. Its pixels, focus and geometry tag belong to the frame
+ * host; without one (the plain sink) the block shows its text fallback. */
+Element media_element(const AppState& s, const MediaItem& m) {
+    MediaBlockProps p;
+    p.title = m.title;
+    p.cols = m.cols;
+    p.rows = m.rows;
+    p.focused = m.focused;
+    p.graphics_supported = false;
+    const FrameHost* host = s.media_host;
+    if (host != nullptr) {
+        p.tag = host->view_tag(m.view_id);
+        if (const MediaView* v = host->find_view(m.view_id)) {
+            p.focused = v->focused;
+            p.has_frame = v->generation > 0;
+        }
+        /* Pending counts as supported: the probe resolves within 200 ms and
+         * the block shows `loading…` until then. */
+        p.graphics_supported = host->probe_state() != ProbeState::None;
+    }
+    return MediaBlock(std::move(p), "media:" + m.view_id);
 }
 
 int margin_between(const AppState& s, const Unit* prev, const Unit& u) {
@@ -128,6 +168,8 @@ Element render_unit(const AppState& s, const std::vector<Unit>& units, size_t i,
         e = render_block(b, code ? &fences[u.item] : nullptr, token_of(it.kind));
     } else if (it.kind == ItemKind::Table) {
         e = Table(*it.table);
+    } else if (it.kind == ItemKind::Media) {
+        if (it.media) e = media_element(s, *it.media);
     } else {
         e = text_line(it, it.text.substr(u.offset, u.length));
     }
@@ -310,17 +352,32 @@ Element App(const AppProps& p, Hooks& h) {
 
     std::vector<Element> rows;
     if (p.fullscreen) {
-        if (row_chunks.rendered != units.size()) {
-            while (row_chunks.rendered < units.size()) {
-                row_chunks.open.push_back(render_unit(s, units, row_chunks.rendered, *fences));
-                row_chunks.rendered++;
-                if (row_chunks.open.size() == kChunkRows) {
-                    row_chunks.chunks.push_back(chunk_box(row_chunks.open));
-                    row_chunks.open.clear();
-                }
+        bool dirty = false;
+        while (row_chunks.rendered < units.size()) {
+            row_chunks.rows.push_back(render_unit(s, units, row_chunks.rendered, *fences));
+            row_chunks.rendered++;
+            dirty = true;
+        }
+        /* A media item's frame, focus and layout change without its unit
+         * moving, so its row renders again every pass and the chunk holding
+         * it is rebuilt. */
+        for (size_t i = 0; i < units.size(); i++) {
+            if (s.transcript[units[i].item].kind != ItemKind::Media) continue;
+            row_chunks.rows[i] = render_unit(s, units, i, *fences);
+            const size_t chunk = i / kChunkRows;
+            if ((chunk + 1) * kChunkRows <= row_chunks.rendered && chunk < row_chunks.full.size())
+                row_chunks.full[chunk] =
+                    chunk_box(row_chunks.rows, chunk * kChunkRows, (chunk + 1) * kChunkRows);
+            dirty = true;
+        }
+        if (dirty) {
+            while ((row_chunks.full.size() + 1) * kChunkRows <= row_chunks.rendered) {
+                const size_t begin = row_chunks.full.size() * kChunkRows;
+                row_chunks.full.push_back(chunk_box(row_chunks.rows, begin, begin + kChunkRows));
             }
-            std::vector<Element> kids = row_chunks.chunks;
-            if (!row_chunks.open.empty()) kids.push_back(chunk_box(row_chunks.open));
+            std::vector<Element> kids = row_chunks.full;
+            const size_t open = row_chunks.full.size() * kChunkRows;
+            if (open < row_chunks.rendered) kids.push_back(chunk_box(row_chunks.rows, open, row_chunks.rendered));
             transcript_box = Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(kids));
         }
         rows.push_back(transcript_box);

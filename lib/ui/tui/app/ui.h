@@ -33,6 +33,30 @@ UiSinkKind ui_sink(void);
  * be NULL. */
 void ui_terminal_metrics(int *cols, int *rows, int *px_w, int *px_h);
 
+/* --- Media views -----------------------------------------------------------------
+ * Fire-and-forget entry points for media blocks in the transcript. Every one
+ * enqueues a media event for the UI thread and returns at once: no out
+ * parameters, no geometry, any thread. ui_media_supported() is nonzero when a
+ * media block can be shown at all (an active interactive session, not
+ * `--json`, not a child process); otherwise the calls do nothing.
+ *
+ * ui_set_plugin_manager() names the plugin manager the frame host sends its
+ * id-less notifications through (plugin_manager_notify). Call it before
+ * ui_init(); NULL, the default, sends nothing. */
+struct PluginManager;
+void ui_set_plugin_manager(struct PluginManager *mgr);
+int ui_media_supported(void);
+void ui_media_open(const char *plugin, const char *view, int cols, int rows, const char *title, const char *kind);
+void ui_media_layout(const char *view, int cols, int rows);
+void ui_media_frame_png(const char *view, unsigned long long frame, const char *base64, int width, int height,
+                        int cols, int rows);
+/* `name_suffix` is the validated shared-memory suffix (no leading '/');
+ * `format` is "rgb" or "rgba". The copy happens on the calling thread. */
+void ui_media_frame_shm(const char *view, unsigned long long frame, const char *name_suffix, const char *format,
+                        int width, int height, int cols, int rows);
+void ui_media_close(const char *view, const char *reason);
+void ui_media_status(const char *plugin, const char *status, const char *hint);
+
 /* Replaces fd 1 and fd 2 with pipes and shows what arrives on them as
  * transcript lines (stderr's as errors), so a stray write from a tool or
  * library cannot corrupt the screen. The terminal sink starts it in ui_init;

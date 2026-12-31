@@ -1,0 +1,382 @@
+/* The media route on a real terminal: a child process runs the interactive
+ * REPL with a bash-script media plugin; the test types into the pty, plays
+ * the terminal's part in the capability probe, and reads the screen and the
+ * APC graphics commands back through VtScreen. A second child runs the same
+ * plugin with a plain sink (stdout is a pipe) and a third in --json mode. */
+#include "unity.h"
+#include "ui/tui/vt_screen.hpp"
+
+extern "C" int media_tty_child_main(void);
+
+#include <algorithm>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <poll.h>
+#include <pty.h>
+#include <sstream>
+#include <string>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+using tui::test::ApcGraphics;
+using tui::test::VtScreen;
+
+extern "C" void setUp(void) {}
+extern "C" void tearDown(void) {}
+
+namespace {
+
+/* The kitty support probe, byte-exact, and the terminal's OK reply. */
+const char* kProbeQuery = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+const char* kProbeReply = "\x1b_Gi=31;OK\x1b\\";
+/* The PNG payload the harness plugin sends (12 base64 characters). */
+const char* kFramePayload = "iVBORw0KGgo=";
+
+std::string log_path() { return "/tmp/media_tty_log_" + std::to_string(getpid()) + ".log"; }
+
+std::string read_log(const std::string& path) {
+    std::ifstream in(path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+int count_substr(const std::string& hay, const std::string& needle) {
+    int n = 0;
+    for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) n++;
+    return n;
+}
+
+/* A child running media_tty_child_main on a pty of 80x24 cells with 10x20 px
+ * cells. It answers the probe query as a kitty terminal would. */
+struct Pty {
+    pid_t pid = -1;
+    int master = -1;
+    VtScreen vt{80, 24};
+    std::string raw;
+    bool replied = false;
+    std::string log;
+
+    explicit Pty(bool json_mode = false) {
+        log = log_path();
+        remove(log.c_str());
+        winsize ws{24, 80, 800, 480};
+        int slave = -1;
+        TEST_ASSERT_EQUAL(0, openpty(&master, &slave, nullptr, nullptr, &ws));
+        pid = fork();
+        if (pid == 0) {
+            close(master);
+            setsid();
+            ioctl(slave, TIOCSCTTY, 0);
+            dup2(slave, STDIN_FILENO);
+            dup2(slave, STDOUT_FILENO);
+            dup2(slave, STDERR_FILENO);
+            close(slave);
+            setenv("TERM", "xterm-256color", 1);
+            setenv("MEDIA_TTY_LOG", log.c_str(), 1);
+            if (json_mode) setenv("MEDIA_TTY_JSON", "1", 1);
+            _exit(media_tty_child_main());
+        }
+        close(slave);
+    }
+
+    ~Pty() {
+        if (pid > 0) {
+            kill(-pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+        }
+        if (master >= 0) close(master);
+        remove(log.c_str());
+    }
+
+    void pump(int ms) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        char buf[4096];
+        while (std::chrono::steady_clock::now() < end) {
+            pollfd p{master, POLLIN, 0};
+            if (poll(&p, 1, 20) > 0) {
+                const ssize_t n = read(master, buf, sizeof(buf));
+                if (n > 0) {
+                    raw.append(buf, static_cast<size_t>(n));
+                    vt.feed(std::string_view(buf, static_cast<size_t>(n)));
+                }
+            }
+            /* Answer the capability probe once, like a kitty-capable terminal. */
+            if (!replied && raw.find(kProbeQuery) != std::string::npos) {
+                replied = true;
+                const ssize_t w = write(master, kProbeReply, strlen(kProbeReply));
+                (void)w;
+            }
+        }
+    }
+
+    void type(const std::string& s) { TEST_ASSERT_EQUAL((ssize_t)s.size(), write(master, s.data(), s.size())); }
+
+    bool wait_for_screen(const std::string& needle, int timeout_ms = 8000) {
+        for (int waited = 0; waited < timeout_ms; waited += 50) {
+            pump(50);
+            for (int y = 0; y < 24; y++) {
+                if (vt.row(y).find(needle) != std::string::npos) return true;
+            }
+        }
+        return false;
+    }
+
+    template <typename F>
+    bool wait_until(F cond, int timeout_ms = 8000) {
+        for (int waited = 0; waited < timeout_ms; waited += 50) {
+            if (cond()) return true;
+            pump(50);
+        }
+        return cond();
+    }
+
+    std::string screen() const {
+        std::string out;
+        for (int y = 0; y < 24; y++) out += vt.row(y) + "\n";
+        return out;
+    }
+
+    bool wait_log(const std::string& needle, int timeout_ms = 8000) {
+        return wait_until([&] { return read_log(log).find(needle) != std::string::npos; }, timeout_ms);
+    }
+
+    std::vector<ApcGraphics> placements_for(const std::string& image_id, size_t from = 0) const {
+        std::vector<ApcGraphics> out;
+        for (size_t i = from; i < vt.apc_graphics().size(); i++) {
+            const ApcGraphics& g = vt.apc_graphics()[i];
+            if (g.action == "p" && g.param("i") == image_id) out.push_back(g);
+        }
+        return out;
+    }
+
+    const ApcGraphics* last_transmit(const std::string& image_id) const {
+        const ApcGraphics* found = nullptr;
+        for (const ApcGraphics& g : vt.apc_graphics()) {
+            if (g.action == "t" && g.param("i") == image_id) found = &g;
+        }
+        return found;
+    }
+};
+
+/* A child with pipes for stdin and stdout: the plain sink (interactive, no
+ * terminal). */
+struct Plain {
+    pid_t pid = -1;
+    int in_fd = -1;
+    int out_fd = -1;
+    std::string output;
+    std::string log;
+
+    Plain() {
+        log = log_path();
+        remove(log.c_str());
+        int in_pipe[2], out_pipe[2];
+        TEST_ASSERT_EQUAL(0, pipe(in_pipe));
+        TEST_ASSERT_EQUAL(0, pipe(out_pipe));
+        pid = fork();
+        if (pid == 0) {
+            close(in_pipe[1]);
+            close(out_pipe[0]);
+            dup2(in_pipe[0], STDIN_FILENO);
+            dup2(out_pipe[1], STDOUT_FILENO);
+            dup2(out_pipe[1], STDERR_FILENO);
+            close(in_pipe[0]);
+            close(out_pipe[1]);
+            setenv("MEDIA_TTY_LOG", log.c_str(), 1);
+            unsetenv("TERM");
+            _exit(media_tty_child_main());
+        }
+        close(in_pipe[0]);
+        close(out_pipe[1]);
+        in_fd = in_pipe[1];
+        out_fd = out_pipe[0];
+    }
+
+    ~Plain() {
+        if (in_fd >= 0) close(in_fd);
+        if (out_fd >= 0) close(out_fd);
+        if (pid > 0) {
+            kill(-pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+        }
+        remove(log.c_str());
+    }
+
+    void pump(int ms) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        char buf[4096];
+        while (std::chrono::steady_clock::now() < end) {
+            pollfd p{out_fd, POLLIN, 0};
+            if (poll(&p, 1, 20) > 0) {
+                const ssize_t n = read(out_fd, buf, sizeof(buf));
+                if (n > 0) output.append(buf, static_cast<size_t>(n));
+            }
+        }
+    }
+
+    bool wait_for_output(const std::string& needle, int timeout_ms = 8000) {
+        for (int waited = 0; waited < timeout_ms; waited += 50) {
+            if (output.find(needle) != std::string::npos) return true;
+            pump(50);
+        }
+        return output.find(needle) != std::string::npos;
+    }
+};
+
+/* One media block: the probe query, a PNG frame placed with p=1 inside the
+ * sync block, its text never in the grid, and the host's notifications. */
+static void test_media_pty_places_png_frame(void) {
+    Pty t;
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.type("/testmedia\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find(kProbeQuery) != std::string::npos, "the capability probe was not sent");
+    TEST_ASSERT_TRUE_MESSAGE(t.replied, "the probe query never reached the terminal");
+
+    const ApcGraphics* transmit = t.last_transmit("1000");
+    TEST_ASSERT_NOT_NULL(transmit);
+    TEST_ASSERT_EQUAL_STRING("100", transmit->param("f").c_str());
+    TEST_ASSERT_EQUAL_INT((int)strlen(kFramePayload), (int)transmit->payload_len);
+
+    const auto places = t.placements_for("1000");
+    const ApcGraphics& place = places.back();
+    TEST_ASSERT_EQUAL_STRING("1", place.param("p").c_str());
+    TEST_ASSERT_EQUAL_STRING("20", place.param("c").c_str());
+    TEST_ASSERT_EQUAL_STRING("6", place.param("r").c_str());
+    /* The PNG payload is a graphics command, never text in the grid. */
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), kFramePayload), t.screen().c_str());
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "a=p,q=2"), t.screen().c_str());
+    /* The block's title is the block; the fallback went away with the frame. */
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Chart") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "[media: Chart]"), t.screen().c_str());
+
+    /* The plugin saw theme, then the gated ready with kitty caps, then the
+     * ack only after the placement reached the terminal. */
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/theme\""), read_log(t.log).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
+    const std::string log = read_log(t.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\",\"params\":{\"view\":\"v1\",\"cols\":20,\"rows\":6") != std::string::npos,
+                             log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"graphics\":\"kitty\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"pixels\":{\"cw\":10,\"ch\":20}") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"terminal\":{\"cols\":80,\"rows\":24}") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ack\""), log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(read_log(t.log).find("\"frame\":1,\"shown\":true,\"credit\":true") != std::string::npos,
+                             read_log(t.log).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/theme\"") < log.find("\"method\":\"media/ready\""),
+                             "media/theme must precede media/ready");
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
+/* Scrolling the transcript moves a placed block: the overlay re-places it at
+ * its new cells (one placement, p=1, so nothing stacks), and once clipped at
+ * the viewport's edge the placement's c/r shrink with a pixel source rect. */
+static void test_media_pty_scroll_replaces_placement(void) {
+    Pty t;
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    /* A screenful of text first, so the transcript scrolls; it lands above
+     * the two blocks, which are the last things opened. */
+    t.type("/testmedia pad\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen("p14"), t.screen().c_str());
+    t.type("/testmedia two\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] {
+                                 return !t.placements_for("1000").empty() && !t.placements_for("1001").empty();
+                             }),
+                             t.screen().c_str());
+    t.pump(200);
+    int y = t.placements_for("1000").back().cursor.y;
+    const int bottom_y = y;
+
+    /* Wheel up three rows a notch: each notch re-places the block at its new
+     * cells, once, until its bottom rows fall past the viewport edge. */
+    bool clipped = false;
+    for (int notch = 0; notch < 6 && !clipped; notch++) {
+        const size_t before = t.vt.apc_graphics().size();
+        t.type("\x1b[<64;5;3M");
+        TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000", before).empty(); }, 3000),
+                                 t.screen().c_str());
+        const std::vector<ApcGraphics> moved = t.placements_for("1000", before);
+        TEST_ASSERT_EQUAL_MESSAGE(1, (int)moved.size(), "a scroll re-places once; placements must not stack");
+        const ApcGraphics& place = moved.back();
+        TEST_ASSERT_EQUAL_STRING("1", place.param("p").c_str());
+        TEST_ASSERT_EQUAL_STRING("20", place.param("c").c_str());
+        TEST_ASSERT_TRUE_MESSAGE(place.cursor.y >= y, "scrolling back moved the block up");
+        y = place.cursor.y;
+        const int rows = atoi(place.param("r").c_str());
+        if (rows < 6) {
+            /* Clipped: only the visible rows are placed, with the pixel
+             * source rect sized to them. */
+            TEST_ASSERT_TRUE_MESSAGE(rows > 0, t.screen().c_str());
+            TEST_ASSERT_EQUAL_STRING("0", place.param("x").c_str());
+            TEST_ASSERT_EQUAL_STRING("0", place.param("y").c_str());
+            TEST_ASSERT_EQUAL_STRING("200", place.param("w").c_str());
+            TEST_ASSERT_EQUAL_STRING(std::to_string(rows * 20).c_str(), place.param("h").c_str());
+            clipped = true;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(y > bottom_y, "scrolling never moved the block");
+    TEST_ASSERT_TRUE_MESSAGE(clipped, "scrolling to the top never clipped the block");
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), "the terminal model recorded an escape error");
+}
+
+/* Interactive plain sink: the block falls back to text and the plugin is
+ * told graphics:"none", so it never sends a frame. */
+static void test_media_plain_sink_falls_back_to_text(void) {
+    Plain p;
+    const std::string line = "/testmedia\n";
+    TEST_ASSERT_EQUAL((ssize_t)line.size(), write(p.in_fd, line.data(), line.size()));
+    TEST_ASSERT_TRUE_MESSAGE(p.wait_for_output("[media: Chart]"), p.output.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(p.wait_for_output("graphics not supported in this terminal"), p.output.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(p.output.find('\x1b') == std::string::npos, "the plain sink wrote an escape");
+    for (int waited = 0; waited < 8000 && read_log(p.log).find("\"method\":\"media/ready\"") == std::string::npos;
+         waited += 50) {
+        p.pump(50);
+    }
+    const std::string log = read_log(p.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"graphics\":\"none\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/theme\"") < log.find("\"method\":\"media/ready\""),
+                             log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/frame\"") == std::string::npos,
+                             "a graphics:none plugin must not send frames");
+}
+
+/* --json: no block at all. The plugin's media/open is answered with a close,
+ * nothing is printed for it, and no escape reaches stdout. */
+static void test_media_json_run_drops_the_block(void) {
+    Pty t(true);
+    /* --json has no prompt: give the REPL a moment to start, then type. */
+    t.pump(500);
+    t.type("/testmedia\n");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/close\""), read_log(t.log).c_str());
+    t.pump(300);
+    const std::string log = read_log(t.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"reason\":\"no terminal graphics\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\"") == std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/frame\"") == std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b_G") == std::string::npos, "a --json run wrote an APC escape");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("[media:") == std::string::npos, "a --json run printed a media fallback line");
+}
+
+}  // namespace
+
+int main(void) {
+    signal(SIGPIPE, SIG_IGN);
+    /* Handing the pty to the child as its controlling terminal can hang up
+     * this process. */
+    signal(SIGHUP, SIG_IGN);
+    UNITY_BEGIN();
+    RUN_TEST(test_media_pty_places_png_frame);
+    RUN_TEST(test_media_pty_scroll_replaces_placement);
+    RUN_TEST(test_media_plain_sink_falls_back_to_text);
+    RUN_TEST(test_media_json_run_drops_the_block);
+    return UNITY_END();
+}

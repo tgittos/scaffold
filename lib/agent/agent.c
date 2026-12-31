@@ -208,6 +208,7 @@ int agent_oneshot_turn(AgentSession* session, const char* message, bool json_mod
     if (interrupt_init() != 0) {
         ui_notice(UI_WARN, "Failed to initialize interrupt handling");
     }
+    ui_set_plugin_manager(&session->plugin_manager);
     ui_init(UI_SINK_AUTO, json_mode, 0);
     if (ui_sink() == UI_SINK_TTY) ui_start_thread();
     status_line_init();
@@ -410,6 +411,7 @@ int agent_run(Agent* agent) {
             }
 
             slash_commands_init(&agent->session);
+            ui_set_plugin_manager(&agent->session.plugin_manager);
             ui_init(UI_SINK_AUTO, agent->config.json_mode, 0);
             if (!agent->config.json_mode) {
                 ui_printf(UI_OUT, TERM_BOLD "Scaffold" TERM_RESET " - autonomous coding agent\n");

@@ -16,8 +16,11 @@
 #include <thread>
 #include <unistd.h>
 
+#include <cJSON.h>
+
 extern "C" {
 #include "../../../ipc/pipe_notifier.h"
+#include "../../../plugin/plugin_manager.h"
 #include "../../slash_commands.h"
 #include "../../terminal_width.h"
 #include "../../../util/app_home.h"
@@ -29,6 +32,8 @@ extern "C" {
 #include "../components/select_list.hpp"
 #include "../components/table.hpp"
 #include "../core/root.hpp"
+#include "../media/frame_host.hpp"
+#include "../media/shm_frame.hpp"
 #include "../term/raw_mode.hpp"
 #include "../testing.hpp"
 #include "capture.hpp"
@@ -115,6 +120,7 @@ struct Tty {
     std::unique_ptr<tui::TtyBackend> backend;
     std::optional<tui::RawMode> raw;
     std::unique_ptr<tui::Root> root;
+    std::unique_ptr<tui::FrameHost> host;  // the media frame host (fullscreen only)
     std::unique_ptr<tui::Store<AppState>> store;
     PipeNotifier wake{-1, -1};
     void (*on_line)(char*) = nullptr;
@@ -139,9 +145,14 @@ struct Ui {
     bool active = false;
     bool json = false;
     bool child = false;
+    bool interactive = true;
     UiSinkKind kind = UI_SINK_PLAIN;
     AppState state;
     std::unique_ptr<PlainSink> plain;
+    /* Interactive plain sink: media blocks draw their fallback text and the
+     * frame host answers media/ready with graphics:"none". No UI loop pumps
+     * it, so the media route hook pumps it after every media event. */
+    std::unique_ptr<tui::FrameHost> media_plain;
     bool fallback_line_open = false;  // inactive: the last text delta did not end its line
     std::unique_ptr<Tty> tty;
     /* While fd 1 and fd 2 are captured, the UI writes to copies of the
@@ -155,6 +166,128 @@ struct Ui {
 Ui& ui() {
     static Ui& u = *new Ui;
     return u;
+}
+
+/* The plugin manager ui_set_plugin_manager() named: the media frame host
+ * sends its id-less notifications through it, and the media route answers a
+ * plugin whose view has no terminal. Set before ui_init(). */
+std::atomic<PluginManager*> g_plugin_manager{nullptr};
+
+void notify_media_line(void* ctx, const char* plugin, const char* line) {
+    PluginManager* mgr = static_cast<PluginManager*>(ctx);
+    if (mgr != nullptr && plugin != nullptr && line != nullptr) plugin_manager_notify(mgr, plugin, line);
+}
+
+void send_media_line(const char* plugin, const std::string& line) {
+    if (PluginManager* mgr = g_plugin_manager.load()) plugin_manager_notify(mgr, plugin, line.c_str());
+}
+
+/* --- The media route: plugin to core media lines (docs/plugins.md) --- */
+
+struct MediaFields {
+    const cJSON* params = nullptr;
+    std::string str(const char* key) const {
+        const cJSON* it = cJSON_GetObjectItem(params, key);
+        return cJSON_IsString(it) && it->valuestring ? it->valuestring : "";
+    }
+    int integer(const char* key) const {
+        const cJSON* it = cJSON_GetObjectItem(params, key);
+        return cJSON_IsNumber(it) ? it->valueint : 0;
+    }
+    unsigned long long u64(const char* key) const {
+        const cJSON* it = cJSON_GetObjectItem(params, key);
+        return cJSON_IsNumber(it) ? static_cast<unsigned long long>(it->valuedouble) : 0;
+    }
+};
+
+/* The captured prefix of a media line the plugin reader dropped for
+ * exceeding its ceiling: the JSON is cut short, so the view and frame are
+ * scanned out of the text. The view is closed and its frame acked. */
+void route_dropped_media_line(const char* plugin, const char* line) {
+    const std::string text(line);
+    const size_t at = text.find("\"view\":\"");
+    if (at == std::string::npos) return;
+    const size_t start = at + 8;
+    const size_t end = text.find('"', start);
+    if (end == std::string::npos || end == start) return;
+    const std::string view = text.substr(start, end - start);
+    bool has_frame = false;
+    unsigned long long frame = 0;
+    const size_t frame_at = text.find("\"frame\":");
+    if (frame_at != std::string::npos) {
+        size_t i = frame_at + 8;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+            frame = frame * 10 + static_cast<unsigned long long>(text[i] - '0');
+            has_frame = true;
+            i++;
+        }
+    }
+    if (has_frame) send_media_line(plugin, tui::media_ack_line(view, frame, false, true));
+    send_media_line(plugin, tui::media_close_line(view, "frame too large"));
+    ui_media_close(view.c_str(), "frame too large");
+}
+
+void route_media_line(const char* plugin, const char* line) {
+    if (plugin == nullptr || line == nullptr) return;
+    try {
+        cJSON* root = cJSON_Parse(line);
+        if (root == nullptr) {
+            route_dropped_media_line(plugin, line);
+            return;
+        }
+        const cJSON* method = cJSON_GetObjectItem(root, "method");
+        const cJSON* params = cJSON_GetObjectItem(root, "params");
+        const std::string name = cJSON_IsString(method) && method->valuestring ? method->valuestring : "";
+        if (!cJSON_IsObject(params) || name.rfind("media/", 0) != 0) {
+            cJSON_Delete(root);
+            return;
+        }
+        const MediaFields f{params};
+        const std::string view = f.str("view");
+        if (name == "media/open") {
+            if (view.empty()) {
+                cJSON_Delete(root);
+                return;
+            }
+            if (!ui_media_supported()) {
+                /* No terminal for a block: --json, one-shot, a child process. */
+                send_media_line(plugin, tui::media_close_line(view, "no terminal graphics"));
+                cJSON_Delete(root);
+                return;
+            }
+            ui_media_open(plugin, view.c_str(), f.integer("cols"), f.integer("rows"), f.str("title").c_str(),
+                          f.str("kind").c_str());
+        } else if (name == "media/layout") {
+            if (!view.empty()) ui_media_layout(view.c_str(), f.integer("cols"), f.integer("rows"));
+        } else if (name == "media/frame") {
+            const std::string transport = f.str("transport");
+            const unsigned long long frame = f.u64("frame");
+            const int width = f.integer("width"), height = f.integer("height");
+            const int cols = f.integer("cols"), rows = f.integer("rows");
+            if (!view.empty() && transport == "shm") {
+                ui_media_frame_shm(view.c_str(), frame, f.str("name").c_str(), f.str("format").c_str(), width, height,
+                                   cols, rows);
+            } else if (!view.empty() && transport == "png") {
+                ui_media_frame_png(view.c_str(), frame, f.str("png").c_str(), width, height, cols, rows);
+            }
+        } else if (name == "media/close") {
+            if (!view.empty()) ui_media_close(view.c_str(), f.str("reason").c_str());
+        } else if (name == "media/status") {
+            const std::string status = f.str("status");
+            if (!status.empty()) ui_media_status(plugin, status.c_str(), f.str("hint").c_str());
+        }
+        cJSON_Delete(root);
+    } catch (...) {
+    }
+}
+
+/* Interactive plain sink: no UI loop runs the frame host, so each media
+ * event pumps it here (theme, media/ready with graphics:"none", acks). */
+void pump_plain_media(Ui& u, int64_t now_ms) {
+    if (!u.media_plain) return;
+    static const tui::MediaGeometrySet kNoGeometry;
+    u.media_plain->pump(static_cast<uint64_t>(now_ms), kNoGeometry, tui::theme_default(), tui::CellMetrics{});
+    u.media_plain->flush_acks();
 }
 
 /* ui_set_interactive()'s hand-off: read by ui_init() before anything can
@@ -213,12 +346,16 @@ void dispatch(Event e, const char* fallback = nullptr, FILE* fallback_to = stder
             return;
         }
         const bool turn_end = std::holds_alternative<ev::TurnEnd>(e);
+        const bool media_event = std::holds_alternative<ev::MediaOpen>(e) || std::holds_alternative<ev::MediaLayout>(e) ||
+                                 std::holds_alternative<ev::MediaFrame>(e) || std::holds_alternative<ev::MediaClose>(e) ||
+                                 std::holds_alternative<ev::MediaStatus>(e);
         /* The same clock as a Root's default scheduler, so tool start times
          * and the view's elapsed seconds agree. */
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch());
         reduce(u.state, std::move(e), now.count());
         u.plain->write(u.state);
+        if (media_event) pump_plain_media(u, now.count());
         if (turn_end && !u.json && !u.child) {
             fputs(footer_text(u.state.status).c_str(), err_stream(u));
             fflush(err_stream(u));
@@ -297,7 +434,31 @@ std::unique_ptr<Tty> open_tty(bool interactive) {
     if (t->fullscreen) options.mode = tui::Mode::Fullscreen;
     if (theme) options.theme = tui::app::load_theme(theme, home ? home : "");
     t->root = std::make_unique<tui::Root>(*t->backend, std::move(options));
-    t->store = std::make_unique<tui::Store<AppState>>(t->root->scheduler(), AppState{});
+    if (t->fullscreen) {
+        /* The media frame host: dormant until a media block opens (its probe,
+         * shm check and every escape wait for the first view). */
+        tui::MediaHostConfig cfg;
+        cfg.terminal_graphics = true;
+        cfg.tmux = getenv("TMUX") != nullptr;
+        cfg.remote = getenv("SSH_CONNECTION") != nullptr || getenv("SSH_TTY") != nullptr;
+        cfg.probe_shm = true;
+        if (const char* transport = config_get_string("media_transport")) {
+            if (strcmp(transport, "png") == 0) cfg.transport = tui::MediaTransportPreference::Png;
+            else if (strcmp(transport, "raw") == 0) cfg.transport = tui::MediaTransportPreference::Raw;
+        }
+        t->host = std::make_unique<tui::FrameHost>(
+            cfg, tui::MediaTransport{.notify = notify_media_line, .ctx = g_plugin_manager.load()});
+        t->root->set_media_host(t->host.get());
+    }
+    AppState initial;
+    initial.media_host = t->host.get();
+    t->store = std::make_unique<tui::Store<AppState>>(t->root->scheduler(), std::move(initial));
+    if (t->host) {
+        /* A click on a block or Esc moves focus: repaint through the store. */
+        t->root->set_media_focus_sink([](std::string_view view, bool focused) {
+            dispatch(ev::MediaFocus{std::string(view), focused});
+        });
+    }
     tui::register_text_input_bindings(t->root->keymap());
     tui::register_select_bindings(t->root->keymap());
     tui::app::register_transcript_bindings(t->root->keymap());
@@ -385,15 +546,27 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
         std::lock_guard<std::mutex> lock(u.mu);
         u.json = json_mode != 0;
         u.child = child_process != 0;
+        u.interactive = interactive;
         u.state = AppState();
         u.plain = std::make_unique<PlainSink>(u.json ? err_stream(u) : out_stream(u), err_stream(u), terminal_width());
+        u.media_plain.reset();
         u.kind = UI_SINK_PLAIN;
         u.tty = std::move(tty);
         if (u.tty) {
             u.kind = UI_SINK_TTY;
             terminal_set_columns_fd(u.tty->backend->fd());
             start_capture(u);
+        } else if (interactive && !u.json && !u.child) {
+            /* Interactive plain sink: blocks show their text fallback and the
+             * frame host tells each plugin graphics:"none". */
+            tui::MediaHostConfig cfg;
+            cfg.tmux = getenv("TMUX") != nullptr;
+            cfg.remote = getenv("SSH_CONNECTION") != nullptr || getenv("SSH_TTY") != nullptr;
+            u.media_plain = std::make_unique<tui::FrameHost>(
+                cfg, tui::MediaTransport{.notify = notify_media_line, .ctx = g_plugin_manager.load()});
+            u.state.media_host = u.media_plain.get();
         }
+        plugin_manager_set_media_route(route_media_line);
         u.active = true;
         return 0;
     } catch (...) {
@@ -412,6 +585,8 @@ void ui_shutdown(void) {
         std::lock_guard<std::mutex> lock(u.mu);
         terminal_set_columns_fd(-1);
         u.tty.reset();
+        u.media_plain.reset();
+        plugin_manager_set_media_route(nullptr);
         fflush(stdout);
         fflush(stderr);
         u.plain.reset();
@@ -430,6 +605,81 @@ void ui_terminal_metrics(int* cols, int* rows, int* px_w, int* px_h) {
     if (rows) *rows = m.rows;
     if (px_w) *px_w = m.px_w;
     if (px_h) *px_h = m.px_h;
+}
+
+void ui_set_plugin_manager(struct PluginManager* mgr) { g_plugin_manager.store(mgr); }
+
+int ui_media_supported(void) {
+    const Ui& u = ui();
+    if (!u.active || u.json || u.child) return 0;
+    if (const Tty* t = u.tty.get()) return t->fullscreen ? 1 : 0;
+    return u.media_plain ? 1 : 0;
+}
+
+void ui_media_open(const char* plugin, const char* view, int cols, int rows, const char* title, const char* kind) {
+    if (!ui_media_supported() || view == nullptr) return;
+    dispatch(ev::MediaOpen{str(plugin), str(view), str(title), str(kind), cols, rows});
+}
+
+void ui_media_layout(const char* view, int cols, int rows) {
+    if (!ui_media_supported() || view == nullptr) return;
+    dispatch(ev::MediaLayout{str(view), cols, rows});
+}
+
+void ui_media_frame_png(const char* view, unsigned long long frame, const char* base64, int width, int height,
+                        int cols, int rows) {
+    if (!ui_media_supported() || view == nullptr) return;
+    try {
+        ev::MediaFrame e;
+        e.view = str(view);
+        e.frame = frame;
+        e.buffer.format = tui::ImageFormat::Png;
+        e.buffer.base64 = str(base64);
+        e.buffer.width = width;
+        e.buffer.height = height;
+        e.cols = cols;
+        e.rows = rows;
+        dispatch(std::move(e));
+    } catch (...) {
+    }
+}
+
+void ui_media_frame_shm(const char* view, unsigned long long frame, const char* name_suffix, const char* format,
+                        int width, int height, int cols, int rows) {
+    if (!ui_media_supported() || view == nullptr) return;
+    try {
+        ev::MediaFrame e;
+        e.view = str(view);
+        e.frame = frame;
+        e.from_shm = true;
+        e.cols = cols;
+        e.rows = rows;
+        e.buffer.width = width;
+        e.buffer.height = height;
+        const std::string fmt = str(format);
+        if (fmt == "rgb" || fmt == "rgba") {
+            e.buffer.format = fmt == "rgba" ? tui::ImageFormat::Rgba : tui::ImageFormat::Rgb;
+            const size_t expected =
+                static_cast<size_t>(width) * static_cast<size_t>(height) * static_cast<size_t>(tui::image_bpp(e.buffer.format));
+            /* A bad format or pixel size leaves the buffer empty: the host
+             * acks it shown:false, credit:false as a bad frame. */
+            if (width > 0 && height > 0 && expected <= tui::kMaxShmBytes) {
+                e.shm = tui::shm_open_and_copy(str(name_suffix), expected, &e.buffer);
+            }
+        }
+        dispatch(std::move(e));
+    } catch (...) {
+    }
+}
+
+void ui_media_close(const char* view, const char* reason) {
+    if (!ui_media_supported() || view == nullptr) return;
+    dispatch(ev::MediaClose{str(view), str(reason)});
+}
+
+void ui_media_status(const char* plugin, const char* status, const char* hint) {
+    if (!ui_media_supported() || status == nullptr) return;
+    dispatch(ev::MediaStatus{str(plugin), str(status), str(hint)});
 }
 
 int ui_capture_start(void) {

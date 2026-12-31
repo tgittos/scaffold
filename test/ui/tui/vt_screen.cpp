@@ -239,6 +239,9 @@ void VtScreen::csi(std::string_view params, char final) {
             ingest_ansi(seq, style_);
             break;
         }
+        /* A primary device attributes request (the kitty probe sends one
+         * after its dummy-image query): the terminal answers, writes nothing. */
+        case 'c': break;
         default:
             errors_.push_back("unsupported CSI " + std::string(params) + final);
     }

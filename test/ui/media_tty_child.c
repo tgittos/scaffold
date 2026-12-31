@@ -1,0 +1,107 @@
+/* The child side of test_media_tty: a configured session running the REPL on
+ * whatever terminal stdin/stdout are, with one bash-script plugin that
+ * declares the media capability and opens media views on /testmedia. */
+#include "agent/agent.h"
+#include "agent/repl.h"
+#include "agent/session.h"
+#include "services/services.h"
+#include "ui/slash_commands.h"
+#include "ui/status_line.h"
+#include "ui/tui/app/ui.h"
+#include "util/app_home.h"
+#include "util/config.h"
+
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+/* The harness plugin: answers initialize with protocol 3 and a ready media
+ * capability, and on /testmedia opens one view v1 (title "Chart") or, with
+ * the argument "two", two views (v1 "One", v2 "Two") after a screenful of
+ * padding lines. Every line it receives is appended to the log named by
+ * $MEDIA_TTY_LOG. On media/ready it sends one small PNG frame per view
+ * (200x120 px for 20x6 cells of a 10x20 px cell). */
+static void write_media_plugin(const char* home) {
+    const char* log = getenv("MEDIA_TTY_LOG");
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/plugins/mediaharness", home);
+    FILE* f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f,
+            "#!/bin/bash\n"
+            "log='%s'\n"
+            "reply() { echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":'\"$1\"'}'; }\n"
+            "send() { printf '%%s\\n' \"$1\"; }\n"
+            "while IFS= read -r line; do\n"
+            "  if [ -n \"$log\" ]; then printf '%%s\\n' \"$line\" >> \"$log\"; fi\n"
+            "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*) reply '{\"name\":\"mediaharness\",\"version\":\"1.0.0\",\"hooks\":[],"
+            "\"protocol_version\":3,\"tools\":[],\"commands\":[{\"name\":\"testmedia\"}],"
+            "\"capabilities\":{\"media\":{\"status\":\"ready\"}}}' ;;\n"
+            "    *'\"method\":\"command/execute\"'*)\n"
+            "      if printf '%%s' \"$line\" | grep -q '\"args\":\"two\"'; then\n"
+            "        reply '{\"output\":\"opening two\"}'\n"
+            "        send '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v1\",\"cols\":20,"
+            "\"rows\":6,\"title\":\"One\",\"kind\":\"image\"}}'\n"
+            "        send '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v2\",\"cols\":20,"
+            "\"rows\":6,\"title\":\"Two\",\"kind\":\"image\"}}'\n"
+            "      elif printf '%%s' \"$line\" | grep -q '\"args\":\"pad\"'; then\n"
+            "        reply '{\"output\":\"pad0\\np1\\np2\\np3\\np4\\np5\\np6\\np7\\np8\\np9\\np10\\np11\\np12\\np13\\np14\"}'\n"
+            "      else\n"
+            "        reply '{\"output\":\"opening one\"}'\n"
+            "        send '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v1\",\"cols\":20,"
+            "\"rows\":6,\"title\":\"Chart\",\"kind\":\"image\"}}'\n"
+            "      fi ;;\n"
+            "    *'\"method\":\"media/ready\"'*)\n"
+            "      case \"$line\" in\n"
+            "        *'\"graphics\":\"kitty\"'*)\n"
+            "          view=$(printf '%%s' \"$line\" | sed -n 's/.*\"view\":\"\\([^\"]*\\)\".*/\\1/p')\n"
+            "          send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":"
+            "\\\"$view\\\",\\\"frame\\\":1,\\\"transport\\\":\\\"png\\\",\\\"png\\\":\\\"iVBORw0KGgo=\\\","
+            "\\\"width\\\":200,\\\"height\\\":120,\\\"cols\\\":20,\\\"rows\\\":6}}\" ;;\n"
+            "      esac ;;\n"
+            "    *'\"method\":\"shutdown\"'*) reply '{}'; exit 0 ;;\n"
+            "  esac\n"
+            "done\n",
+            log != NULL ? log : "");
+    fclose(f);
+    chmod(path, 0755);
+}
+
+static void setup_session(AgentSession* session) {
+    char home[] = "/tmp/media_tty_home_XXXXXX";
+    app_home_init(mkdtemp(home));
+    write_media_plugin(home);
+    session->services = services_create_default();
+    session_init(session);
+    session_load_config(session);
+    session_wire_services(session);
+    free(session->session_data.config.api_url);
+    session->session_data.config.api_url = strdup("http://127.0.0.1:1/v1/chat/completions");
+    free(session->session_data.config.api_key);
+    session->session_data.config.api_key = strdup("test-key");
+    free(session->session_data.config.model);
+    session->session_data.config.model = strdup("test-model");
+    config_set("api_max_retries", "0");
+}
+
+int media_tty_child_main(void) {
+    const int json_mode = getenv("MEDIA_TTY_JSON") != NULL;
+    AgentSession session = {0};
+    setup_session(&session);
+    slash_commands_init(&session);
+    ui_set_plugin_manager(&session.plugin_manager);
+    ui_init(UI_SINK_AUTO, json_mode, 0);
+    status_line_init();
+    status_line_set_model(session.session_data.config.model, session.session_data.config.context_window);
+    session_start_message_polling(&session);
+    repl_run_session(&session, json_mode);
+    session_stop_message_polling(&session);
+    ui_shutdown();
+    return 0;
+}

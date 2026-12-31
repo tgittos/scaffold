@@ -39,8 +39,12 @@ void PlainSink::block(const MdBlock& b) {
 }
 
 void PlainSink::write(const AppState& s) {
-    for (; item_ < s.transcript.size(); item_++, written_ = 0) {
-        const TranscriptItem& it = s.transcript[item_];
+    /* Transcript items are written once, in seq order: an item closed and
+     * removed shifts the ones after it, and seq skips what was written. */
+    for (size_t item = 0; item < s.transcript.size(); item++) {
+        const TranscriptItem& it = s.transcript[item];
+        if (it.seq < last_seq_) continue;   // written by an earlier call
+        if (it.seq > last_seq_) written_ = 0;  // a new item
         if (has_blocks(it.kind)) {
             if (written_ == 0) last_block_.reset();
             for (; written_ < it.blocks.size(); written_++) block(it.blocks[written_]);
@@ -49,6 +53,17 @@ void PlainSink::write(const AppState& s) {
                 separate(out_, 1);
                 fputs(render_to_string(Table(*it.table), width_).c_str(), out_);
                 fputc('\n', out_);
+                written_ = 1;
+            }
+        } else if (it.kind == ItemKind::Media) {
+            /* The plain sink has no graphics: the block's text fallback. */
+            if (written_ == 0 && it.media) {
+                separate(out_, 1);
+                for (const std::string& line : {"[media: " + it.media->title + "]",
+                                                std::string("graphics not supported in this terminal")}) {
+                    fputs(render_to_string(Text({}, line), width_).c_str(), out_);
+                    fputc('\n', out_);
+                }
                 written_ = 1;
             }
         } else if (it.kind != ItemKind::UserMessage && written_ <= it.text.size()) {
@@ -73,7 +88,7 @@ void PlainSink::write(const AppState& s) {
             }
             written_ = it.text.size() + 1;
         }
-        if (item_ + 1 == s.transcript.size()) break;
+        last_seq_ = it.seq;
     }
     fflush(out_);
     fflush(err_);
