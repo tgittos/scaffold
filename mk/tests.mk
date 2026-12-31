@@ -618,7 +618,7 @@ check-goal-checks-owner:
 # Excluded: HTTP (network), Python (embedded stdlib/init), subagent and background_task (fork/exec),
 # threads (message_poller, async_executor), tools_system/scaffold (python_interpreter_init),
 # recap (uses timeout + SIGPIPE), speak_cancel (forks the plugin, runs a listening socket thread),
-# media_plugin (starts the plugin, which spawns fake_tg on a pty)
+# media_plugin (starts the plugin, which spawns fake_tg on a pty), media_tty and repl_tty (pty child processes)
 VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_python_tool_TARGET) $(TEST_python_integration_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
@@ -626,7 +626,7 @@ VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
     $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_speak_cancel_TARGET) $(TEST_turn_end_TARGET) \
     $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET) $(TESTDIR)/test_media_tty \
-    $(TEST_media_plugin_TARGET)
+    $(TEST_media_plugin_TARGET) $(TESTDIR)/test_repl_tty
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))
 
