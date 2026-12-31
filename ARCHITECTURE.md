@@ -1175,7 +1175,7 @@ On init, default tools are extracted from the embedded zip into `~/.local/scaffo
 - **`list_dir`**: List directory contents with ISO timestamps
 - **`search_files`**: Search for patterns in files with optional context lines, returns matched_files and total_matches_found
 - **`apply_patch`**: Apply text patches using Codex-compatible block find-and-replace format (supports freeform invocation); appends "run the relevant tests" hint to success details
-- **`shell`**: Execute shell commands
+- **`shell`**: Execute shell commands; runs each command in its own session with no controlling terminal, so prompts that open `/dev/tty` fail with `ENXIO` instead of hanging until the timeout
 - **`web_fetch`**: Fetch web content
 - **`pip`**: Package management (action: "install" or "list") — install pure-Python packages from PyPI or list installed packages
 - **`search_history`**: Search git history with structured output (operations: log, pickaxe, blame, diff)

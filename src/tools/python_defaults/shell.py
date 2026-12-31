@@ -18,8 +18,11 @@ def _shell_kill_tree(proc):
     if os.name == "posix":
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            proc.kill()
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
     else:
         proc.kill()
     proc.wait()
@@ -27,7 +30,7 @@ def _shell_kill_tree(proc):
 
 def shell(command: str, working_dir: str = None, timeout: int = 30,
           capture_stderr: bool = True, run_in_background: bool = False) -> dict:
-    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
+    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. Commands run in their own session with no controlling terminal, so prompts that open /dev/tty (ssh, sudo, git credential helpers) fail with ENXIO instead of hanging. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
     Args:
         command: Shell command to execute
@@ -120,20 +123,30 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
     # Convert happens in C; guard so shell.py still works if unavailable.
     _progress = getattr(_scaffold_sys, "progress", None)
     _cancelled = getattr(_scaffold_sys, "cancelled", None)
+    stop_readers = threading.Event()
 
     def _drain(stream, chunks):
         """Read a text stream line by line, buffering and reporting each line.
 
         stdout and stderr each get their own thread so neither pipe can fill
         and deadlock the child while we read the other.
+        Once stop_readers is set after a join timeout, later lines are dropped
+        instead of being reported to a later tool's progress sink.
         """
         try:
             for line in iter(stream.readline, ''):
+                if stop_readers.is_set():
+                    break
                 chunks.append(line)
                 if _progress is not None:
                     _progress(line.rstrip('\n').replace('\0', ''))
+        except (OSError, ValueError):
+            pass
         finally:
-            stream.close()
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
 
     proc = None
     stdout_chunks = []
@@ -176,7 +189,11 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
         # final chunk flushed when the pipes close. A background process that
         # left its own group can hold a pipe open; don't wait on it forever.
         t_out.join(timeout=2)
+        if t_out.is_alive():
+            stop_readers.set()
         t_err.join(timeout=2)
+        if t_err.is_alive():
+            stop_readers.set()
 
         stdout = ''.join(stdout_chunks)
         stderr = ''.join(stderr_chunks) if capture_stderr else ""

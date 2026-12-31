@@ -524,12 +524,54 @@ static void signal_progress_ready(const char *line) {
     (void)!write(g_progress_ready_fd, "r", 1);
 }
 
+/* Creates a unique path that does not exist yet, for a command to create. */
+static void make_sentinel_path(const char *prefix, char *path, size_t size) {
+    snprintf(path, size, "/tmp/%s_XXXXXX", prefix);
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE_MESSAGE(fd >= 0, "mkstemp failed for sentinel path");
+    close(fd);
+    unlink(path);
+}
+
+/* A background process that still holds the pipes past the join timeout must
+ * not feed its later output into a progress sink or the captured result. */
+void test_shell_orphaned_reader_stops_after_join_timeout(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    g_progress_count = 0;
+    sys_python_set_progress_sink_for_test(capture_progress);
+
+    ToolCall call = {
+        .id = "sf-orphan",
+        .name = "shell",
+        .arguments = "{\"command\": \"(sleep 3; echo orphan_line) & echo start\"}"
+    };
+    ToolResult result = {0};
+    TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+    sys_python_set_progress_sink_for_test(NULL);
+
+    TEST_ASSERT_NOT_NULL(result.result);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, g_progress_count,
+        "late output from an orphaned reader must not reach the progress sink");
+    TEST_ASSERT_EQUAL_STRING("start", g_progress_lines[0]);
+    TEST_ASSERT_NULL_MESSAGE(strstr(result.result, "orphan_line"),
+        "late output from an orphaned reader must be dropped from the result");
+
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+}
+
 /* The pipeline's subshell outlives a direct kill of sh and touches the
  * sentinel when its sleep ends; only a process-group kill prevents that. */
 void test_shell_tool_cancel_kills_process_group(void) {
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
-    unlink("/tmp/sf_cancel");
+    char sentinel[64];
+    make_sentinel_path("sf_cancel", sentinel, sizeof(sentinel));
+    char args[512];
+    snprintf(args, sizeof(args),
+             "{\"command\": \"(echo start; sleep 2; touch %s; echo end) | cat\"}", sentinel);
 
     int ready[2];
     TEST_ASSERT_EQUAL_INT(0, pipe(ready));
@@ -540,7 +582,7 @@ void test_shell_tool_cancel_kills_process_group(void) {
         .call = {
             .id = "sf-cancel",
             .name = "shell",
-            .arguments = "{\"command\": \"(echo start; sleep 5; touch /tmp/sf_cancel; echo end) | cat\"}"
+            .arguments = args
         },
     };
     cancel_running_tool(&w, ready[0], 1);
@@ -551,9 +593,10 @@ void test_shell_tool_cancel_kills_process_group(void) {
     TEST_ASSERT_NOT_NULL(w.result.result);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(w.result.result, "\"cancelled\": true"),
         "cancelled tool result must carry the cancelled marker");
-    sleep(6);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access("/tmp/sf_cancel", F_OK),
+    sleep(3);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access(sentinel, F_OK),
         "cancel must kill the whole process group");
+    unlink(sentinel);
 
     free(w.result.tool_call_id);
     free(w.result.result);
@@ -573,6 +616,31 @@ static void run_python_or_fail(const char *code) {
     cleanup_python_result(&result);
 }
 
+/* killpg can fail with an OSError other than lookup/permission (e.g. a
+ * platform where setsid/killpg misbehaves); the fallback must still kill the
+ * process instead of escaping to the shell tool's error handler. */
+void test_shell_kill_tree_falls_back_on_killpg_error(void) {
+    TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
+    TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    run_python_or_fail(
+        "import os\n"
+        "import subprocess\n"
+        "proc = subprocess.Popen(['sleep', '30'], start_new_session=True)\n"
+        "real_killpg = os.killpg\n"
+        "def _fail_killpg(pgid, sig):\n"
+        "    raise OSError('killpg unsupported')\n"
+        "os.killpg = _fail_killpg\n"
+        "try:\n"
+        "    _shell_kill_tree(proc)\n"
+        "finally:\n"
+        "    os.killpg = real_killpg\n"
+        "    if proc.poll() is None:\n"
+        "        proc.kill()\n"
+        "        proc.wait()\n"
+        "assert proc.returncode is not None, 'fallback kill did not stop the process'\n");
+    python_cleanup_tool_files();
+}
+
 /* Further Ctrl+C presses can interrupt the kill itself; the stub raises
  * KeyboardInterrupt on its first two calls, as such presses would, and the
  * group must still die. */
@@ -587,7 +655,11 @@ void test_shell_cancel_kills_group_when_kill_is_interrupted(void) {
         "        _shell_kill_tree_raises[0] -= 1\n"
         "        raise KeyboardInterrupt\n"
         "    _shell_kill_tree_real(proc)\n");
-    unlink("/tmp/sf_cancel_retry");
+    char sentinel[64];
+    make_sentinel_path("sf_cancel_retry", sentinel, sizeof(sentinel));
+    char args[512];
+    snprintf(args, sizeof(args),
+             "{\"command\": \"(echo start; sleep 2; touch %s) | cat\"}", sentinel);
 
     int ready[2];
     TEST_ASSERT_EQUAL_INT(0, pipe(ready));
@@ -598,7 +670,7 @@ void test_shell_cancel_kills_group_when_kill_is_interrupted(void) {
         .call = {
             .id = "sf-cancel-retry",
             .name = "shell",
-            .arguments = "{\"command\": \"(echo start; sleep 5; touch /tmp/sf_cancel_retry) | cat\"}"
+            .arguments = args
         },
     };
     cancel_running_tool(&w, ready[0], 1);
@@ -611,9 +683,10 @@ void test_shell_cancel_kills_group_when_kill_is_interrupted(void) {
 
     TEST_ASSERT_NOT_NULL(w.result.result);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(w.result.result, "\"cancelled\": true"), w.result.result);
-    sleep(6);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access("/tmp/sf_cancel_retry", F_OK),
+    sleep(3);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access(sentinel, F_OK),
         "an interrupted kill must still kill the whole process group");
+    unlink(sentinel);
 
     free(w.result.tool_call_id);
     free(w.result.result);
@@ -771,14 +844,18 @@ void test_cancel_stops_python_tool_script(void) {
 void test_shell_tool_timeout_kills_process_group(void) {
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
-    unlink("/tmp/sf_timeout");
+    char sentinel[64];
+    make_sentinel_path("sf_timeout", sentinel, sizeof(sentinel));
+    char args[512];
+    snprintf(args, sizeof(args),
+             "{\"command\": \"(sleep 2; touch %s) | cat\", \"timeout\": 1}", sentinel);
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     ToolCall call = {
         .id = "sf-timeout",
         .name = "shell",
-        .arguments = "{\"command\": \"(sleep 5; touch /tmp/sf_timeout) | cat\", \"timeout\": 1}"
+        .arguments = args
     };
     ToolResult result = {0};
     TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
@@ -787,9 +864,10 @@ void test_shell_tool_timeout_kills_process_group(void) {
     TEST_ASSERT_LESS_THAN_INT(3000, elapsed_ms(&t0, &t1));
     TEST_ASSERT_NOT_NULL(result.result);
     TEST_ASSERT_NOT_NULL(strstr(result.result, "\"timed_out\": true"));
-    sleep(6);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access("/tmp/sf_timeout", F_OK),
+    sleep(3);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access(sentinel, F_OK),
         "timeout must kill the whole process group");
+    unlink(sentinel);
 
     free(result.tool_call_id);
     free(result.result);
@@ -2472,6 +2550,8 @@ int main(void) {
     RUN_TEST(test_shell_background_returns_task_id);
     RUN_TEST(test_shell_reports_progress_lines);
     RUN_TEST(test_shell_progress_survives_nul_byte);
+    RUN_TEST(test_shell_kill_tree_falls_back_on_killpg_error);
+    RUN_TEST(test_shell_orphaned_reader_stops_after_join_timeout);
     RUN_TEST(test_shell_tool_cancel_kills_process_group);
     RUN_TEST(test_shell_cancel_kills_group_when_kill_is_interrupted);
     RUN_TEST(test_shell_tool_timeout_kills_process_group);
