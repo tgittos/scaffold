@@ -130,16 +130,44 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
 
         stdout and stderr each get their own thread so neither pipe can fill
         and deadlock the child while we read the other.
-        Once stop_readers is set after a join timeout, later lines are dropped
-        instead of being reported to a later tool's progress sink.
+        The readers are daemon threads that poll the pipe with a short timeout
+        and check stop_readers each iteration, so one still blocked on a pipe
+        held open by a process that left the command's process group exits and
+        drops later lines instead of reporting them to a later tool.
         """
+        def _emit(line):
+            chunks.append(line)
+            if _progress is not None:
+                _progress(line.rstrip('\n').replace('\0', ''))
+
         try:
-            for line in iter(stream.readline, ''):
-                if stop_readers.is_set():
+            if os.name != "posix":
+                for line in iter(stream.readline, ''):
+                    if stop_readers.is_set():
+                        break
+                    _emit(line)
+                return
+            import codecs
+            import select
+            decoder = codecs.getincrementaldecoder(stream.encoding or "utf-8")(
+                errors="replace")
+            fd = stream.fileno()
+            pending = ""
+            while not stop_readers.is_set():
+                if not select.select([fd], [], [], 0.1)[0]:
+                    continue
+                data = os.read(fd, 65536)
+                if not data:
+                    pending += decoder.decode(b"", final=True)
                     break
-                chunks.append(line)
-                if _progress is not None:
-                    _progress(line.rstrip('\n').replace('\0', ''))
+                pending += decoder.decode(data)
+                while "\n" in pending:
+                    line, pending = pending.split("\n", 1)
+                    if stop_readers.is_set():
+                        return
+                    _emit(line + "\n")
+            if pending and not stop_readers.is_set():
+                _emit(pending)
         except (OSError, ValueError):
             pass
         finally:
@@ -148,7 +176,36 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             except (OSError, ValueError):
                 pass
 
+    def _stop_and_join_readers():
+        """Join the readers, stopping any that outlive the join timeout.
+
+        A background process that left the command's process group can hold
+        its pipes open, so don't wait on its reader forever: after the join
+        timeout, set stop_readers so the reader exits and drops later output,
+        then give it a moment to finish. Used on the normal, cancel and error
+        paths so no reader survives into the next tool call.
+        """
+        for t in (t_out, t_err):
+            if t is None or not t.is_alive():
+                continue
+            try:
+                t.join(timeout=2)
+            except KeyboardInterrupt:
+                pass
+            if t.is_alive():
+                stop_readers.set()
+        stop_readers.set()
+        for t in (t_out, t_err):
+            if t is None or not t.is_alive():
+                continue
+            try:
+                t.join(timeout=1)
+            except KeyboardInterrupt:
+                pass
+
     proc = None
+    t_out = None
+    t_err = None
     stdout_chunks = []
     stderr_chunks = []
     try:
@@ -164,8 +221,10 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             start_new_session=(os.name == "posix"),
         )
 
-        t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks))
-        t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks))
+        t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks),
+                                 daemon=True)
+        t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks),
+                                 daemon=True)
         t_out.start()
         t_err.start()
 
@@ -186,14 +245,8 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
                     break
 
         # Join the readers so all buffered output is captured, including the
-        # final chunk flushed when the pipes close. A background process that
-        # left its own group can hold a pipe open; don't wait on it forever.
-        t_out.join(timeout=2)
-        if t_out.is_alive():
-            stop_readers.set()
-        t_err.join(timeout=2)
-        if t_err.is_alive():
-            stop_readers.set()
+        # final chunk flushed when the pipes close.
+        _stop_and_join_readers()
 
         stdout = ''.join(stdout_chunks)
         stderr = ''.join(stderr_chunks) if capture_stderr else ""
@@ -209,10 +262,12 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
                 break
             except KeyboardInterrupt:
                 continue
+        _stop_and_join_readers()
         stdout = ''.join(stdout_chunks)
         stderr = ''.join(stderr_chunks) if capture_stderr else ""
         exit_code = -1
     except Exception as e:
+        _stop_and_join_readers()
         stdout = ""
         stderr = str(e)
         exit_code = -1

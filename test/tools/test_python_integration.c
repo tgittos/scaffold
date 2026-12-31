@@ -35,6 +35,9 @@ void tearDown(void) {
      * python_init_tool_files() a no-op. */
     python_cleanup_tool_files();
     app_home_cleanup();
+    /* A failed assertion between interrupt_handler_trigger() and
+     * interrupt_clear() longjmps past the clear; don't leak the flag. */
+    interrupt_clear();
 }
 
 // Test that the Python interpreter initializes correctly
@@ -525,12 +528,15 @@ static void signal_progress_ready(const char *line) {
 }
 
 /* Creates a unique path that does not exist yet, for a command to create. */
-static void make_sentinel_path(const char *prefix, char *path, size_t size) {
+static int make_sentinel_path(const char *prefix, char *path, size_t size) {
     snprintf(path, size, "/tmp/%s_XXXXXX", prefix);
     int fd = mkstemp(path);
-    TEST_ASSERT_TRUE_MESSAGE(fd >= 0, "mkstemp failed for sentinel path");
+    if (fd < 0) {
+        return -1;
+    }
     close(fd);
     unlink(path);
+    return 0;
 }
 
 /* A background process that still holds the pipes past the join timeout must
@@ -544,10 +550,14 @@ void test_shell_orphaned_reader_stops_after_join_timeout(void) {
     ToolCall call = {
         .id = "sf-orphan",
         .name = "shell",
-        .arguments = "{\"command\": \"(sleep 3; echo orphan_line) & echo start\"}"
+        .arguments = "{\"command\": \"(sleep 6; echo orphan_line) & echo start\"}"
     };
     ToolResult result = {0};
     TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
+
+    /* The tool returns at the 2s join timeout, well before the orphan writes;
+     * wait past its write time with the capture sink still installed. */
+    sleep(5);
     sys_python_set_progress_sink_for_test(NULL);
 
     TEST_ASSERT_NOT_NULL(result.result);
@@ -568,10 +578,10 @@ void test_shell_tool_cancel_kills_process_group(void) {
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
     char sentinel[64];
-    make_sentinel_path("sf_cancel", sentinel, sizeof(sentinel));
+    TEST_ASSERT_EQUAL_INT(0, make_sentinel_path("sf_cancel", sentinel, sizeof(sentinel)));
     char args[512];
     snprintf(args, sizeof(args),
-             "{\"command\": \"(echo start; sleep 2; touch %s; echo end) | cat\"}", sentinel);
+             "{\"command\": \"(echo start; sleep 4; touch %s; echo end) | cat\"}", sentinel);
 
     int ready[2];
     TEST_ASSERT_EQUAL_INT(0, pipe(ready));
@@ -593,7 +603,7 @@ void test_shell_tool_cancel_kills_process_group(void) {
     TEST_ASSERT_NOT_NULL(w.result.result);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(w.result.result, "\"cancelled\": true"),
         "cancelled tool result must carry the cancelled marker");
-    sleep(3);
+    sleep(5);
     TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access(sentinel, F_OK),
         "cancel must kill the whole process group");
     unlink(sentinel);
@@ -656,10 +666,10 @@ void test_shell_cancel_kills_group_when_kill_is_interrupted(void) {
         "        raise KeyboardInterrupt\n"
         "    _shell_kill_tree_real(proc)\n");
     char sentinel[64];
-    make_sentinel_path("sf_cancel_retry", sentinel, sizeof(sentinel));
+    TEST_ASSERT_EQUAL_INT(0, make_sentinel_path("sf_cancel_retry", sentinel, sizeof(sentinel)));
     char args[512];
     snprintf(args, sizeof(args),
-             "{\"command\": \"(echo start; sleep 2; touch %s) | cat\"}", sentinel);
+             "{\"command\": \"(echo start; sleep 4; touch %s) | cat\"}", sentinel);
 
     int ready[2];
     TEST_ASSERT_EQUAL_INT(0, pipe(ready));
@@ -683,7 +693,7 @@ void test_shell_cancel_kills_group_when_kill_is_interrupted(void) {
 
     TEST_ASSERT_NOT_NULL(w.result.result);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(w.result.result, "\"cancelled\": true"), w.result.result);
-    sleep(3);
+    sleep(5);
     TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access(sentinel, F_OK),
         "an interrupted kill must still kill the whole process group");
     unlink(sentinel);
@@ -845,10 +855,10 @@ void test_shell_tool_timeout_kills_process_group(void) {
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
     char sentinel[64];
-    make_sentinel_path("sf_timeout", sentinel, sizeof(sentinel));
+    TEST_ASSERT_EQUAL_INT(0, make_sentinel_path("sf_timeout", sentinel, sizeof(sentinel)));
     char args[512];
     snprintf(args, sizeof(args),
-             "{\"command\": \"(sleep 2; touch %s) | cat\", \"timeout\": 1}", sentinel);
+             "{\"command\": \"(sleep 4; touch %s) | cat\", \"timeout\": 1}", sentinel);
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -864,7 +874,7 @@ void test_shell_tool_timeout_kills_process_group(void) {
     TEST_ASSERT_LESS_THAN_INT(3000, elapsed_ms(&t0, &t1));
     TEST_ASSERT_NOT_NULL(result.result);
     TEST_ASSERT_NOT_NULL(strstr(result.result, "\"timed_out\": true"));
-    sleep(3);
+    sleep(5);
     TEST_ASSERT_EQUAL_INT_MESSAGE(-1, access(sentinel, F_OK),
         "timeout must kill the whole process group");
     unlink(sentinel);
