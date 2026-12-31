@@ -325,6 +325,8 @@ Use cases: prompt modification, request logging, analytics.
 
 Fires after each LLM round completes, before tool execution. Streamed text is already on screen; `text` is the visible text only, never reasoning. A returned `text` replaces the stored text, and the displayed text when the round was not streamed; it is ignored when the round had no visible text.
 
+A `/recap` reply fires this hook too, once, with the full reply as `text` and an empty `tool_calls`: a recap is not an agent round, so nothing is executed after it and no `turn_end` comes from it beyond the one for the command's own turn. A stream that errors or is interrupted delivers nothing. Unlike a round, a `/recap` is not stored in conversation history, though a plugin that records `post_llm_response` text (such as session-transcript) sees it like any assistant reply.
+
 Request params: `{"text":"response text","tool_calls":[{"name":"...","arguments":"..."}]}`
 
 Response fields: `{"action":"...","text":"transformed text"}`
@@ -443,7 +445,7 @@ Reads the agent's final answers aloud through an OpenAI-compatible `/v1/audio/sp
 
 - `/speak` turns speech on: it plays "Speech on." and prints `Speech on. Answers will be read aloud.`, or prints `speech failed: <reason>` and stays off. `/speak` again turns it off. `/speak stop` silences the current answer and leaves speech on. Speech starts off in every session.
 - The model can switch speech itself with the `speak_mode` tool (`{"on": boolean}`; result `{"speak_mode":"on"}` or `{"speak_mode":"off"}`). On does what `/speak` does, but checks the endpoint with a 2 s connect only (the tool call has 5 s), reporting `speech failed: <reason>` when it cannot connect, and plays no "Speech on."; on while on and off while off succeed unchanged; off stops playback. Every `context_enhance` call appends one line to the dynamic context saying whether speak mode is on (with a request to keep answers short and free of tables, code blocks and long lists) or off.
-- A final answer is a round with visible text and no tool calls; text in rounds that call tools is not spoken. Code blocks are announced as "code block" and bare URLs as "link"; markdown punctuation is dropped. Each paragraph is synthesized and played in turn while the agent carries on.
+- A final answer is a round with visible text and no tool calls, and a `/recap` reply is spoken the same way; text in rounds that call tools is not spoken. Code blocks are announced as "code block" and bare URLs as "link"; markdown punctuation is dropped. Each paragraph is synthesized and played in turn while the agent carries on.
 - A new answer replaces one still playing. A new user message, an interrupted turn, `/speak` off and scaffold exiting stop playback.
 - Failures after `/speak` is on are appended to `~/.local/scaffold/logs/speak.log`, one line each starting with a local `YYYY-MM-DD HH:MM:SS` timestamp. A connection failure names the endpoint, for example `Couldn't connect to server (http://127.0.0.1:17801/v1/audio/speech)`; a player failure names the player and the first line of its stderr, for example `paplay failed: exit 1: Connection failure: Connection refused`. Scaffold never prints the `api_key` value, and everything in `endpoint` up to its last `@`, and its query string and fragment, are removed from messages and the log; a server's error body is shown as returned. The most recent failed answer also shows on screen with the next hook reply (the next message or round) as `speak: last answer wasn't spoken: <reason>`, once; a later success shows nothing.
 

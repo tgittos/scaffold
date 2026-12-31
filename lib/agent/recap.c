@@ -329,8 +329,6 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         return -1;
     }
 
-    /* A recap is not part of the conversation: its usage reaches only the
-     * unsaved turn, never the context-window figures. */
     /* A finished recap reply reaches plugins as a post_llm_response round with
      * no tool calls, the way an assistant reply does; a stream that errored
      * delivers nothing. turn_end belongs to the turn the command runs in (the
@@ -340,6 +338,8 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
                                    &sse_user_data.text, NULL, 0);
     }
     free(sse_user_data.text);
+    /* A recap is not part of the conversation: its usage reaches only the
+     * unsaved turn, never the context-window figures. */
     ui_round_end(ctx->input_tokens, ctx->output_tokens);
     streaming_context_free(ctx);
 

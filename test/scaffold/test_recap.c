@@ -452,18 +452,21 @@ static void write_hook_plugin(void) {
     chmod(path, 0755);
 }
 
-static void start_hook_plugin(AgentSession* s) {
+static int start_hook_plugin(AgentSession* s) {
     plugin_manager_init(&s->plugin_manager);
     plugin_manager_set_context(&s->plugin_manager, "repl", "recap-test");
     plugin_manager_discover(&s->plugin_manager);
     plugin_manager_start_all(&s->plugin_manager, NULL);
-    TEST_ASSERT_EQUAL_INT(1, s->plugin_manager.count);
-    TEST_ASSERT_EQUAL_INT(1, s->plugin_manager.plugins[0].initialized);
+    return s->plugin_manager.count == 1 && s->plugin_manager.plugins[0].initialized;
 }
 
 static char* read_hook_log(void) {
     FILE* f = fopen(g_plugin_log, "r");
     char* buf = calloc(1, 65536);
+    if (buf == NULL) {
+        if (f != NULL) fclose(f);
+        return NULL;
+    }
     if (f != NULL) {
         size_t n = fread(buf, 1, 65535, f);
         buf[n] = '\0';
@@ -501,7 +504,7 @@ static char* run_recap_with_hooks(const char* response_body) {
     session.session_data.config.api_key = strdup("test-key");
     session.session_data.config.model = strdup("gpt-4o");
     session.session_data.config.max_tokens_param = "max_tokens";
-    start_hook_plugin(&session);
+    int plugin_started = start_hook_plugin(&session);
 
     int devnull = open("/dev/null", O_WRONLY);
     int saved_out = dup(STDOUT_FILENO);
@@ -511,7 +514,6 @@ static char* run_recap_with_hooks(const char* response_body) {
     fflush(stdout);
     dup2(saved_out, STDOUT_FILENO);
     close(saved_out);
-    TEST_ASSERT_EQUAL_INT(0, result);
 
     mock_api_server_stop(&server);
     plugin_manager_shutdown_all(&session.plugin_manager);
@@ -521,6 +523,8 @@ static char* run_recap_with_hooks(const char* response_body) {
     app_home_cleanup();
     nftw(g_plugin_dir, remove_tree_cb, 8, FTW_DEPTH | FTW_PHYS);
     g_plugin_dir[0] = '\0';
+    TEST_ASSERT_EQUAL_INT(1, plugin_started);
+    TEST_ASSERT_EQUAL_INT(0, result);
     return log;
 }
 
@@ -555,6 +559,7 @@ static char* copy_log_line(const char* log, const char* needle) {
 
 static int count_log_occurrences(const char* log, const char* needle) {
     int n = 0;
+    if (log == NULL) return 0;
     for (const char* p = strstr(log, needle); p != NULL; p = strstr(p + 1, needle)) n++;
     return n;
 }
@@ -573,9 +578,13 @@ void test_recap_streams_reply_to_post_llm_response_hook(void) {
     cJSON* request = cJSON_Parse(line);
     TEST_ASSERT_NOT_NULL(request);
     cJSON* params = cJSON_GetObjectItem(request, "params");
-    TEST_ASSERT_EQUAL_STRING("The work left off here.",
-        cJSON_GetObjectItem(params, "text")->valuestring);
-    TEST_ASSERT_EQUAL_INT(0, cJSON_GetArraySize(cJSON_GetObjectItem(params, "tool_calls")));
+    TEST_ASSERT_NOT_NULL(params);
+    cJSON* text = cJSON_GetObjectItem(params, "text");
+    TEST_ASSERT_TRUE(cJSON_IsString(text));
+    TEST_ASSERT_EQUAL_STRING("The work left off here.", text->valuestring);
+    cJSON* tool_calls = cJSON_GetObjectItem(params, "tool_calls");
+    TEST_ASSERT_TRUE(cJSON_IsArray(tool_calls));
+    TEST_ASSERT_EQUAL_INT(0, cJSON_GetArraySize(tool_calls));
 
     cJSON_Delete(request);
     free(line);
