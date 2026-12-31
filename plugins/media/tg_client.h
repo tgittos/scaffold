@@ -12,6 +12,15 @@
  * Frames are PNG only (D5): `frames {as:"png", limit:2097152}` is sent once,
  * before the first `open`, and a frame event's `png` field is forwarded to
  * core untouched. There is no shm path anywhere in this plugin.
+ *
+ * Live views are driven by core's notifications: `media/activity` becomes
+ * tg's `activity` op (focused 60, visible 30, background 4, hidden 4 fps),
+ * `media/credit` becomes `credit` (restores tg's publish credit without an
+ * ack), `media/refresh` becomes `refresh` (resets tg's `shown` so the same
+ * frame number is published again after a scroll back into view) and
+ * `media/resize` becomes `resize {cols, rows}`. tg's `layout` event is
+ * forwarded to core; its `cell` event is only noted in the log because core
+ * already owns the pixel geometry.
  */
 #ifndef TG_CLIENT_H
 #define TG_CLIENT_H
@@ -63,11 +72,15 @@ void tg_client_resize_pty(TgClient *c, int cols, int rows, int cw, int ch);
 /* Requests. Each returns 0 when written, -1 when the child is gone. */
 int tg_client_send_theme(TgClient *c, const char *scheme, const char *background, int motion);
 int tg_client_send_frames_png(TgClient *c, long limit);
-/* `activity` is tg's activity for the new view ("visible" or "hidden"); NULL
- * means "visible". */
+/* `activity` is tg's activity for the new view (one of focused, visible,
+ * background or hidden; the plugin validates it); NULL means "visible". */
 int tg_client_send_open(TgClient *c, const char *view, const char *spec_json, int cols, int rows,
                         const char *activity);
 int tg_client_send_ack(TgClient *c, const char *view, unsigned long long frame, int shown, int credit);
+/* tg's `credit` op: re-enable publishing for `view` without acknowledging a
+ * frame (core sends `media/credit` when a view comes back into view with credits
+ * withheld while it was hidden). */
+int tg_client_send_credit(TgClient *c, const char *view);
 int tg_client_send_resize(TgClient *c, const char *view, int cols, int rows);
 int tg_client_send_activity(TgClient *c, const char *view, const char *activity);
 int tg_client_send_refresh(TgClient *c, const char *view);

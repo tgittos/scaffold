@@ -47,9 +47,16 @@ typedef struct {
     bool headless;  /* non-repl snapshot view: no core block, no media/open */
     bool wants_snapshot;  /* the tool call asked for snapshot: true */
     bool hidden_activity; /* open tg with activity:"hidden" (plain-sink snapshot) */
+    /* The last media/activity core sent for this view, "" until the first one.
+     * Only tg's four activity words are kept (anything else is dropped); the
+     * view's tg `open` carries it, so an activity core sends before the open
+     * has gone out is still honoured. */
+    char activity[16];
 
     /* The newest tg `frame` PNG held for this view, the snapshot deadline
-     * fallback. */
+     * fallback. `frame_no` is that frame's tg sequence number, which is also
+     * the last frame number forwarded to core: a `media/ack` without a `frame`
+     * field echoes it verbatim to tg. */
     char *frame_png; /* base64 */
     int frame_width; /* source pixels, from the frame event */
     int frame_height;

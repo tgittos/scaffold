@@ -14,6 +14,10 @@
  *     tty and emits cell + layout; close -> closed; a second theme op -> theme
  *     event. The poster proves the plugin ignores posters for the model's
  *     image.
+ *   - refresh -> republishes the view's last frame with the same frame number
+ *     (tg's refresh resets `shown`, so the same sequence is published again);
+ *     activity, ack, credit and refresh are logged verbatim with their exact
+ *     field names, like every other received op.
  *   - snapshot -> a snapshot event carrying `view`, `request` (echoed) and the
  *     base64 of a tiny 8x6 PNG, with `width`/`height` set to the source
  *     picture's pixels (1024x768) — not the PNG's. FAKE_TG_NO_SNAPSHOT=1 in
@@ -26,6 +30,10 @@
  *     TG_LINE_START, so the line-buffer growth path carries it. FAKE_TG_FRAME=
  *     WxH in the environment picks another size (the tests ask for one whose
  *     base64 is over the plugin's 4 MiB line cap).
+ *     FAKE_TG_HELLO_DELAY_MS=N sleeps N milliseconds before the startup
+ *     events, so a test can deliver core notifications to the plugin while
+ *     tg has not said hello yet (the pid, winsize and args files are written
+ *     before the sleep).
  *
  * Every received op is logged verbatim and parsed to $FAKE_TG_LOG; the startup
  * winsize is written to $FAKE_TG_ARGS_FILE and the pid to $FAKE_TG_PID_FILE.
@@ -63,6 +71,17 @@ typedef struct {
     int cell_w, cell_h;
     double ratio;
 } Geom;
+
+/* The last frame published per view, so a `refresh` op can republish it with
+ * the same frame number the way tg does. */
+typedef struct {
+    char id[64];
+    unsigned long long frame;
+    int cols, rows;
+} ViewFrame;
+
+#define FAKE_TG_VIEWS 8
+static ViewFrame g_views[FAKE_TG_VIEWS];
 
 static volatile sig_atomic_t g_stop;
 static int g_scale_set;
@@ -387,6 +406,19 @@ static int json_int(const cJSON *obj, const char *key, int fallback) {
     return v > 0 ? v : fallback;
 }
 
+static ViewFrame *view_slot(const char *id, int create) {
+    for (int i = 0; i < FAKE_TG_VIEWS; i++) {
+        if (g_views[i].id[0] != '\0' && strcmp(g_views[i].id, id) == 0) return &g_views[i];
+    }
+    if (!create) return NULL;
+    for (int i = 0; i < FAKE_TG_VIEWS; i++) {
+        if (g_views[i].id[0] != '\0') continue;
+        snprintf(g_views[i].id, sizeof(g_views[i].id), "%s", id);
+        return &g_views[i];
+    }
+    return NULL;
+}
+
 static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned long long *frame_no,
                         const Frame *png, const char *snap_b64) {
     cJSON *parsed = cJSON_Parse(line);
@@ -416,15 +448,37 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
         const int cols = json_int(parsed, "cols", 1);
         const int rows = json_int(parsed, "rows", 1);
         emit_layout(view, cols, rows);
-        if (getenv("FAKE_TG_NO_FRAME") == NULL) emit_frame(view, ++(*frame_no), cols, rows, png);
+        if (getenv("FAKE_TG_NO_FRAME") == NULL) {
+            const unsigned long long no = ++(*frame_no);
+            emit_frame(view, no, cols, rows, png);
+            ViewFrame *slot = view_slot(view, 1);
+            if (slot != NULL) {
+                slot->frame = no;
+                slot->cols = cols;
+                slot->rows = rows;
+            }
+        }
         emit_poster(view, snap_b64, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+    } else if (strcmp(op, "refresh") == 0) {
+        /* Like tg: refresh resets `shown` (and `failed`), so the same frame
+         * number is published again on the next tick. */
+        const char *view = json_string(parsed, "view", "v1");
+        ViewFrame *slot = view_slot(view, 0);
+        if (slot != NULL && slot->frame > 0) emit_frame(view, slot->frame, slot->cols, slot->rows, png);
     } else if (strcmp(op, "resize") == 0) {
         const char *view = json_string(parsed, "view", "v1");
         *geom = compute_geom();
         log_winsize(geom, "resize");
         write_args_file(geom);
         emit_cell(geom);
-        emit_layout(view, json_int(parsed, "cols", 1), json_int(parsed, "rows", 1));
+        const int cols = json_int(parsed, "cols", 1);
+        const int rows = json_int(parsed, "rows", 1);
+        emit_layout(view, cols, rows);
+        ViewFrame *slot = view_slot(view, 0);
+        if (slot != NULL) {
+            slot->cols = cols;
+            slot->rows = rows;
+        }
     } else if (strcmp(op, "close") == 0) {
         emit_closed(json_string(parsed, "view", "v1"));
     } else if (strcmp(op, "snapshot") == 0) {
@@ -433,7 +487,8 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
                           snap_b64, FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT);
         }
     }
-    /* frames, ack, activity, refresh: logged above, nothing else to do. */
+    /* frames, ack, activity, credit: logged above (with their parsed field
+     * names), nothing else to do. */
     cJSON_Delete(parsed);
 }
 
@@ -476,6 +531,14 @@ int main(int argc, char **argv) {
     Geom geom = compute_geom();
     log_winsize(&geom, "start");
     write_args_file(&geom);
+
+    /* FAKE_TG_HELLO_DELAY_MS: stall before hello so a test can deliver core
+     * notifications while tg is still starting. */
+    const char *hello_delay = getenv("FAKE_TG_HELLO_DELAY_MS");
+    if (hello_delay != NULL) {
+        const long ms = atol(hello_delay);
+        if (ms > 0 && ms <= 30000) usleep((useconds_t)(ms * 1000));
+    }
     emit_startup(&geom);
 
     size_t frame_w = 0, frame_h = 0;
