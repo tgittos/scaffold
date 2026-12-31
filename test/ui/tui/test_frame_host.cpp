@@ -719,10 +719,13 @@ static void test_terminal_resize_emits_media_resize(void) {
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"method\":\"media/resize\""));
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"view\":\"v1\",\"cols\":40,\"rows\":20"));
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"pixels\":{\"cw\":10,\"ch\":20}"));
+    // D1: media/resize carries the terminal geometry alongside the block budget.
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"pixels\":{\"cw\":10,\"ch\":20},\"terminal\":{\"cols\":100,\"rows\":30}"));
 
     pump_once(host, 70, geo, CellMetrics{100, 30, 2000, 900});  // cells become 20x30 px
     TEST_ASSERT_EQUAL_INT(4, (int)cap.notes.size());
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"pixels\":{\"cw\":20,\"ch\":30}"));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"terminal\":{\"cols\":100,\"rows\":30}"));
 }
 
 /* PNG passthrough is the only transport: a frame with any other transport is

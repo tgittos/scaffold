@@ -32,13 +32,31 @@ struct TgClient {
     int skipping; /* discarding the rest of an over-long line */
 };
 
-static void log_note(const char *fmt, ...) {
+/* Core discards the plugin's stderr, so the plugin's own notes are appended
+ * to the same log file tg serve's stderr goes to. */
+static void log_note(TgClient *c, const char *fmt, ...) {
+    char text[512];
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    const int n = vsnprintf(text, sizeof(text), fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
-    fflush(stderr);
+    if (n <= 0 || c == NULL || c->log_path == NULL || c->log_path[0] == '\0') return;
+    size_t len = (size_t)n;
+    if (len >= sizeof(text) - 1) len = sizeof(text) - 2;
+    text[len++] = '\n';
+    const int fd = open(c->log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t w = write(fd, text + sent, len - sent);
+        if (w > 0) {
+            sent += (size_t)w;
+            continue;
+        }
+        if (w < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(fd);
 }
 
 static char *dup_text(const char *text) {
@@ -117,7 +135,7 @@ static int write_line(TgClient *c, const char *text) {
         break;
     }
     free(line);
-    if (rc != 0) log_note("media: writing to tg serve failed: %s", strerror(errno));
+    if (rc != 0) log_note(c, "media: writing to tg serve failed: %s", strerror(errno));
     return rc;
 }
 
@@ -249,7 +267,7 @@ static unsigned long long u64_field(const cJSON *obj, const char *key) {
 static void handle_event(TgClient *c, const char *line) {
     cJSON *event = cJSON_Parse(line);
     if (event == NULL) {
-        log_note("media: tg serve sent an unparseable line");
+        log_note(c, "media: tg serve sent an unparseable line");
         return;
     }
     const char *name = str_field(event, "event");
@@ -293,15 +311,18 @@ static void handle_event(TgClient *c, const char *line) {
         /* theme, cell, title, url, page, loading, hover, selection, clipboard,
          * console, poster, loaded, settled: nothing core can show (no
          * media/event stream), so they are only noted for the log. */
-        log_note("media: tg serve event %s ignored", name);
+        log_note(c, "media: tg serve event %s ignored", name);
     }
     cJSON_Delete(event);
 }
 
 static void drain_lines(TgClient *c) {
+    /* A hook may stop the client (protocol mismatch), which resets c->len;
+     * the lines still to scan are bounded by the length read before them. */
+    const size_t total = c->len;
     size_t start = 0;
     for (;;) {
-        char *nl = memchr(c->buf + start, '\n', c->len - start);
+        char *nl = memchr(c->buf + start, '\n', total - start);
         if (nl == NULL) break;
         const size_t line_len = (size_t)(nl - (c->buf + start));
         const size_t next = (size_t)(nl - c->buf) + 1;
@@ -317,6 +338,7 @@ static void drain_lines(TgClient *c) {
             if (line_len > 0) handle_event(c, line);
             free(line);
         }
+        if (!c->running) return;
         start = next;
     }
     if (start > 0) {
@@ -337,7 +359,7 @@ void tg_client_pump(TgClient *c) {
     for (;;) {
         if (c->len + 1 >= c->cap && !c->skipping) {
             if (c->cap >= TG_LINE_CAP) {
-                log_note("media: tg serve sent a line over %u bytes; dropped", (unsigned)TG_LINE_CAP);
+                log_note(c, "media: tg serve sent a line over %u bytes; dropped", (unsigned)TG_LINE_CAP);
                 c->skipping = 1;
                 c->len = 0;
             } else {
@@ -358,6 +380,7 @@ void tg_client_pump(TgClient *c) {
             c->len += (size_t)n;
             c->buf[c->len] = '\0';
             drain_lines(c);
+            if (!c->running) return; /* a hook stopped the client */
             continue;
         }
         if (n == 0) {

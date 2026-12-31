@@ -56,10 +56,14 @@ static char g_log_path[4096];
 static TgClient *g_tg;
 static int g_hello;        /* hello received and its protocol accepted */
 static int g_frames_sent;  /* the one frames op has been sent */
-static int g_term_cols;    /* the terminal geometry from media/ready */
+static int g_term_cols;    /* the terminal geometry from media/ready / media/resize */
 static int g_term_rows;
-static int g_cw;
+static int g_cw;           /* the terminal's cell pixel size */
 static int g_ch;
+static int g_pty_cols;     /* the winsize last applied to tg serve's pty */
+static int g_pty_rows;
+static int g_pty_cw;
+static int g_pty_ch;
 static char g_scheme[16] = "dark";
 static char g_background[32];
 static int g_motion = 1;
@@ -303,12 +307,14 @@ static int capability(const char **status, const char **hint) {
     return 1;
 }
 
-/* Tell core when the capability state changed since the last report. */
+/* Tell core whenever the capability state changed since the last report.
+ * core's ui_media_status needs no view, so a change seen before any
+ * media/open (e.g. tg installed mid-session, then /web) still reaches it. */
 static void report_capability(const char *status, const char *hint) {
     if (strcmp(status, g_cap_status) == 0 && strcmp(hint, g_cap_hint) == 0) return;
     snprintf(g_cap_status, sizeof(g_cap_status), "%s", status);
     snprintf(g_cap_hint, sizeof(g_cap_hint), "%s", hint);
-    if (g_hello) emit_status(status, hint); /* core only knows us once a view exists */
+    emit_status(status, hint);
 }
 
 /* --- tg client --- */
@@ -333,7 +339,26 @@ static int start_tg_serve(char *err, size_t errlen) {
     g_hello = 0;
     g_frames_sent = 0;
     if (tg_client_start(g_tg, g_term_cols, g_term_rows, g_cw, g_ch, err, errlen) != 0) return -1;
+    /* pty_spawn set this winsize on the slave before fork. */
+    g_pty_cols = g_term_cols;
+    g_pty_rows = g_term_rows;
+    g_pty_cw = g_cw;
+    g_pty_ch = g_ch;
     return 0;
+}
+
+/* D1: the pty winsize carries the terminal geometry only, and is set only
+ * when that geometry changed, so a block-only resize never touches tg's cell
+ * size. Call before sending tg a resize: tg re-reads /dev/tty on the resize
+ * op. */
+static void apply_pty_winsize(void) {
+    if (!tg_client_running(g_tg) || g_term_cols <= 0 || g_term_rows <= 0) return;
+    if (g_term_cols == g_pty_cols && g_term_rows == g_pty_rows && g_cw == g_pty_cw && g_ch == g_pty_ch) return;
+    tg_client_resize_pty(g_tg, g_term_cols, g_term_rows, g_cw, g_ch);
+    g_pty_cols = g_term_cols;
+    g_pty_rows = g_term_rows;
+    g_pty_cw = g_cw;
+    g_pty_ch = g_ch;
 }
 
 static void send_view_open(MediaView *view) {
@@ -351,21 +376,32 @@ static void close_all_views(const char *reason) {
     }
 }
 
+/* D15: a tg serve that speaks another protocol fails every view; close them
+ * and report the capability as partial so core shows why, and the next
+ * command re-probes tg from PATH. */
+static void protocol_failed(const char *message) {
+    send_notice("%s", message);
+    report_capability("partial", message);
+    close_all_views("tg protocol mismatch");
+    tg_client_stop(g_tg);
+}
+
 static void on_hello(void *ctx, const char *protocol, const char *version) {
     (void)ctx;
     (void)version;
     int major = 0, minor = 0;
+    char message[256];
     if (protocol == NULL || sscanf(protocol, "%d.%d", &major, &minor) != 2) {
-        send_notice("tg serve sent an unreadable protocol version");
-        close_all_views("tg protocol mismatch");
-        tg_client_stop(g_tg);
+        snprintf(message, sizeof(message),
+                 "tg serve sent an unreadable protocol version; media views need %d.%d (tgk %s)", TG_PROTOCOL_MAJOR,
+                 TG_PROTOCOL_MINOR, TG_PINNED_VERSION);
+        protocol_failed(message);
         return;
     }
     if (major != TG_PROTOCOL_MAJOR || minor < TG_PROTOCOL_MINOR) {
-        send_notice("tg serve speaks protocol %s; media views need %d.%d — update tgk to %s", protocol,
-                    TG_PROTOCOL_MAJOR, TG_PROTOCOL_MINOR, TG_PINNED_VERSION);
-        close_all_views("tg protocol mismatch");
-        tg_client_stop(g_tg);
+        snprintf(message, sizeof(message), "tg serve speaks protocol %.20s; media views need %d.%d — update tgk to %s",
+                 protocol, TG_PROTOCOL_MAJOR, TG_PROTOCOL_MINOR, TG_PINNED_VERSION);
+        protocol_failed(message);
         return;
     }
     g_hello = 1;
@@ -494,8 +530,12 @@ static void on_media_ready(const cJSON *params) {
         g_term_cols = term_cols;
         g_term_rows = term_rows;
     }
-    g_cw = cw;
-    g_ch = ch;
+    /* An unreported cell size (0) leaves the last known one alone: writing 0
+     * would force tg's 16x34 fallback. */
+    if (cw > 0 && ch > 0) {
+        g_cw = cw;
+        g_ch = ch;
+    }
     const char *graphics = str_of(caps, "graphics");
     view->graphics = graphics != NULL && strcmp(graphics, "kitty") == 0 && bool_of(caps, "png");
     if (!view->graphics) return; /* no tg serve: the block stays a text fallback */
@@ -511,12 +551,19 @@ static void on_media_ready(const cJSON *params) {
             return;
         }
     }
-    tg_client_resize_pty(g_tg, g_term_cols, g_term_rows, g_cw, g_ch);
+    apply_pty_winsize();
     send_view_open(view);
 }
 
 static void on_media_resize(const cJSON *params) {
     MediaView *view = media_views_find(str_of(params, "view"));
+    const cJSON *terminal = cJSON_GetObjectItem(params, "terminal");
+    const int term_cols = int_of(terminal, "cols");
+    const int term_rows = int_of(terminal, "rows");
+    if (term_cols > 0 && term_rows > 0) {
+        g_term_cols = term_cols;
+        g_term_rows = term_rows;
+    }
     const cJSON *pixels = cJSON_GetObjectItem(params, "pixels");
     if (pixels != NULL) {
         const int cw = int_of(pixels, "cw");
@@ -526,11 +573,10 @@ static void on_media_resize(const cJSON *params) {
             g_ch = ch;
         }
     }
-    /* The pty winsize first, then the resize: tg re-reads /dev/tty for the
-     * resize op, so it sees the new size. */
-    if (tg_client_running(g_tg) && g_term_cols > 0 && g_term_rows > 0) {
-        tg_client_resize_pty(g_tg, g_term_cols, g_term_rows, g_cw, g_ch);
-    }
+    /* The pty winsize first (only when the terminal geometry changed), then
+     * the resize: tg re-reads /dev/tty for the resize op, so it sees the new
+     * size. A block-only resize sends tg the resize alone. */
+    apply_pty_winsize();
     if (view == NULL) return;
     view->cols = int_of(params, "cols");
     view->rows = int_of(params, "rows");

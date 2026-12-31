@@ -224,6 +224,12 @@ void FrameHost::emit_resize(const MediaView& view) const {
     out += std::to_string(cw_);
     out += ",\"ch\":";
     out += std::to_string(ch_);
+    /* D1: the terminal geometry rides along, distinct from the block budget
+     * in cols/rows, so the plugin knows whether the pty winsize changed. */
+    out += "},\"terminal\":{\"cols\":";
+    out += std::to_string(metrics_.cols);
+    out += ",\"rows\":";
+    out += std::to_string(metrics_.rows);
     out += "}}}";
     emit(view.plugin, out);
 }

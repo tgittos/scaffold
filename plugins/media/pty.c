@@ -147,7 +147,9 @@ void pty_terminate(PtyProcess *p) {
             nanosleep(&ts, NULL);
         }
         if (!reaped) {
-            kill(p->pid, SIGKILL);
+            /* The child called setsid(), so it leads its own process group:
+             * the negative pid reaches any children tg serve spawned too. */
+            if (kill(-p->pid, SIGKILL) != 0) kill(p->pid, SIGKILL);
             waitpid(p->pid, &status, 0);
         }
         p->pid = -1;
