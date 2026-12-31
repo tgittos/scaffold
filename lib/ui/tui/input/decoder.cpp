@@ -256,6 +256,27 @@ size_t Decoder::parse_one(size_t pos, bool flush) {
     const std::string_view s(buf_);
     const unsigned char b = static_cast<unsigned char>(s[pos]);
 
+    /* A string dropped as incomplete at the flush timeout still has its
+     * terminator on the way: swallow it instead of decoding it as a key. */
+    if (swallow_ != Swallow::None) {
+        if (b == 0x1B) {
+            if (pos + 1 >= s.size()) {
+                if (!flush) return 0;  // this ESC may start the ST
+                swallow_ = Swallow::None;  // timed out: not a terminator
+            } else if (s[pos + 1] == '\\') {
+                swallow_ = Swallow::None;
+                return 2;
+            } else {
+                swallow_ = Swallow::None;
+            }
+        } else if (b == 0x07 && swallow_ == Swallow::Apc) {
+            swallow_ = Swallow::None;
+            return 1;
+        } else {
+            swallow_ = Swallow::None;
+        }
+    }
+
     if (b == 0x1B) {
         if (pos + 1 >= s.size()) {
             if (!flush) return 0;
@@ -296,6 +317,7 @@ size_t Decoder::parse_one(size_t pos, bool flush) {
             const size_t end = string_end(s, pos + 2, apc);
             if (end == std::string_view::npos) {
                 if (!flush) return 0;
+                swallow_ = apc ? Swallow::Apc : Swallow::Dcs;
                 return s.size() - pos;  // never completed: drop it
             }
             if (apc) {

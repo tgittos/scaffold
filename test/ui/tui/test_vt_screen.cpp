@@ -115,6 +115,37 @@ static void test_apc_and_dcs_strings_are_consumed(void) {
     assert_clean(s);
 }
 
+/* A chunk that ends inside the introducer or the terminator still leaves the
+ * payload out of the grid and records no error. */
+static void test_apc_and_dcs_split_at_the_esc(void) {
+    VtScreen s(10, 3);
+    s.feed("\x1b");
+    s.feed("_Gi=31;OK\x1b\\a");
+    TEST_ASSERT_EQUAL_STRING("a", s.row(0).c_str());
+    assert_clean(s);
+
+    s.feed("\x1b");
+    s.feed("P1+r544e\x1b\\b");
+    TEST_ASSERT_EQUAL_STRING("ab", s.row(0).c_str());
+    assert_clean(s);
+
+    /* The ST split between its two bytes. */
+    s.feed("\x1b_Gi=31;OK\x1b");
+    s.feed("\\c");
+    TEST_ASSERT_EQUAL_STRING("abc", s.row(0).c_str());
+    assert_clean(s);
+
+    s.feed("\x1bP1+r544e\x1b");
+    s.feed("\\d");
+    TEST_ASSERT_EQUAL_STRING("abcd", s.row(0).c_str());
+    assert_clean(s);
+
+    /* An APC ended by BEL, split inside the payload. */
+    s.feed("\x1b_Ga=t\x07" "e");
+    TEST_ASSERT_EQUAL_STRING("abcde", s.row(0).c_str());
+    assert_clean(s);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_text_and_crlf);
@@ -129,5 +160,6 @@ int main(void) {
     RUN_TEST(test_resize_shorter_keeps_cursor_row);
     RUN_TEST(test_unsupported_sequence_recorded);
     RUN_TEST(test_apc_and_dcs_strings_are_consumed);
+    RUN_TEST(test_apc_and_dcs_split_at_the_esc);
     return UNITY_END();
 }

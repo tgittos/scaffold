@@ -62,6 +62,20 @@ static void test_root_drops_replies_without_a_sink(void) {
     TEST_ASSERT_EQUAL_STRING("", r.screen().c_str());
 }
 
+/* Only a kitty-graphics ('G'-prefixed) APC is a reply worth reporting. */
+static void test_root_forwards_only_graphics_apc(void) {
+    test::Replay r(Text({}, ""), {40, 4});
+    std::vector<InputEvent> got;
+    r.root().set_reply_sink([&](const InputEvent& e) { got.push_back(e); });
+    r.keys("\x1b_NotGraphics\x1b\\\x1b_\x1b\\\x1b_Ga=t\x1b\\\x1b[?62;22c");
+    TEST_ASSERT_EQUAL_UINT(2, got.size());
+    TEST_ASSERT_TRUE(std::holds_alternative<ApcEvent>(got[0]));
+    TEST_ASSERT_EQUAL_STRING("Ga=t", std::get<ApcEvent>(got[0]).payload.c_str());
+    TEST_ASSERT_TRUE(std::holds_alternative<Da1Event>(got[1]));
+    TEST_ASSERT_EQUAL_UINT(0, r.vt().errors().size());
+    TEST_ASSERT_EQUAL_STRING("", r.screen().c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_memory_backend_metrics_follows_its_size);
@@ -69,5 +83,6 @@ int main(void) {
     RUN_TEST(test_replay_root_metrics_reflect_backend);
     RUN_TEST(test_root_forwards_replies_to_the_sink);
     RUN_TEST(test_root_drops_replies_without_a_sink);
+    RUN_TEST(test_root_forwards_only_graphics_apc);
     return UNITY_END();
 }

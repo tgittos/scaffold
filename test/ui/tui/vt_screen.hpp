@@ -63,6 +63,7 @@ private:
     int main_kitty_ = 0;
     int alt_kitty_ = 0;
     char string_kind_ = 0;  // inside an APC ('_') or DCS ('P') string
+    bool pending_esc_ = false;  // a chunk ended on an undecided ESC
 };
 
 }  // namespace tui::test
