@@ -280,6 +280,22 @@ independent changes.
    helpers) now fail immediately with `ENXIO` instead of hanging until the
    timeout. Intended, but undocumented in the `shell` tool description.
 
+**Fixed:** `_shell_kill_tree()` catches any `OSError` from `killpg()` and
+falls back to `proc.kill()`; the shell tool's reader threads are daemon
+threads that on POSIX wait on their pipe fd with `selectors.DefaultSelector`
+and a 0.1s timeout (non-POSIX keeps a blocking `readline` reader that checks
+its stop event after each line), decode UTF-8 incrementally, normalise
+`\r\n` and `\r` to `\n` like universal newlines, and after the 2s join
+timeout each reader's own stop event makes a still-blocked reader exit,
+dropping later output so it never reaches a later tool's `progress()` sink,
+on the normal, cancel and error paths alike (a Ctrl+C during the join still
+returns `cancelled: true`); `test_python_integration.c` clears the interrupt
+flag in `tearDown()`, uses unique `mkstemp`-based sentinel paths with 4s
+fixture sleeps and 5s post-cancel waits, and covers the kill fallback,
+orphaned-reader and CRLF normalisation cases; the `shell` tool description
+documents the missing controlling terminal (`/dev/tty` prompts fail with
+`ENXIO`).
+
 ---
 
 _Add new items above this line. Keep each entry self-contained: a

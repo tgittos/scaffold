@@ -18,8 +18,11 @@ def _shell_kill_tree(proc):
     if os.name == "posix":
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            proc.kill()
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
     else:
         proc.kill()
     proc.wait()
@@ -27,7 +30,7 @@ def _shell_kill_tree(proc):
 
 def shell(command: str, working_dir: str = None, timeout: int = 30,
           capture_stderr: bool = True, run_in_background: bool = False) -> dict:
-    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
+    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. Commands run in their own session with no controlling terminal, so prompts that open /dev/tty (ssh, sudo, git credential helpers) fail with ENXIO instead of hanging. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
     Args:
         command: Shell command to execute
@@ -120,22 +123,129 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
     # Convert happens in C; guard so shell.py still works if unavailable.
     _progress = getattr(_scaffold_sys, "progress", None)
     _cancelled = getattr(_scaffold_sys, "cancelled", None)
+    out_stop = threading.Event()
+    err_stop = threading.Event()
 
-    def _drain(stream, chunks):
-        """Read a text stream line by line, buffering and reporting each line.
+    def _drain(stream, chunks, stop):
+        r"""Read a text stream line by line, buffering and reporting each line.
 
         stdout and stderr each get their own thread so neither pipe can fill
         and deadlock the child while we read the other.
+
+        On POSIX the readers are daemon threads that wait on their pipe with
+        selectors.DefaultSelector (0.1s timeout) and check their own stop
+        event each iteration; output is decoded incrementally and split on
+        \r\n, \n or \r like Python's universal newlines. A reader still
+        blocked on a pipe held open by a process that left the command's
+        process group exits when its stop event is set, dropping later lines
+        instead of reporting them to a later tool. Non-POSIX keeps a blocking
+        readline reader that checks its stop event after each line.
         """
+        def _emit(line):
+            chunks.append(line)
+            if _progress is not None:
+                _progress(line.rstrip('\n').replace('\0', ''))
+
+        def _split_lines(text, final):
+            lines = []
+            start = 0
+            i = 0
+            while i < len(text):
+                ch = text[i]
+                if ch == "\n":
+                    lines.append(text[start:i])
+                    start = i + 1
+                elif ch == "\r":
+                    if i + 1 >= len(text) and not final:
+                        break
+                    lines.append(text[start:i])
+                    if i + 1 < len(text) and text[i + 1] == "\n":
+                        i += 1
+                    start = i + 1
+                i += 1
+            return lines, text[start:]
+
         try:
-            for line in iter(stream.readline, ''):
-                chunks.append(line)
-                if _progress is not None:
-                    _progress(line.rstrip('\n').replace('\0', ''))
+            if os.name != "posix":
+                for line in iter(stream.readline, ''):
+                    if stop.is_set():
+                        break
+                    _emit(line)
+                return
+            import codecs
+            import selectors
+            decoder = codecs.getincrementaldecoder(stream.encoding or "utf-8")(
+                errors="replace")
+            fd = stream.fileno()
+            selector = selectors.DefaultSelector()
+            try:
+                selector.register(fd, selectors.EVENT_READ)
+                pending = ""
+                while not stop.is_set():
+                    if not selector.select(0.1):
+                        continue
+                    data = os.read(fd, 65536)
+                    if not data:
+                        pending += decoder.decode(b"", final=True)
+                    else:
+                        pending += decoder.decode(data)
+                    lines, pending = _split_lines(pending, not data)
+                    for line in lines:
+                        if stop.is_set():
+                            return
+                        _emit(line + "\n")
+                    if not data:
+                        break
+            finally:
+                selector.close()
+            if pending and not stop.is_set():
+                _emit(pending)
+        except (OSError, ValueError):
+            pass
         finally:
-            stream.close()
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+
+    def _stop_and_join_readers():
+        """Join the readers, stopping any that outlive the join timeout.
+
+        A background process that left the command's process group can hold
+        its pipes open, so don't wait on its reader forever: after the join
+        timeout, set that reader's stop event so it exits and drops later
+        output, then give it a moment to finish. Used on the normal, cancel
+        and error paths so no reader survives into the next tool call.
+        Returns True if a KeyboardInterrupt arrived while joining.
+        """
+        interrupted = False
+        readers = ((t_out, out_stop), (t_err, err_stop))
+        try:
+            for t, stop in readers:
+                if t is None or not t.is_alive():
+                    continue
+                try:
+                    t.join(timeout=2)
+                except KeyboardInterrupt:
+                    interrupted = True
+                if t.is_alive():
+                    stop.set()
+            for t, stop in readers:
+                if t is None or not t.is_alive():
+                    continue
+                try:
+                    t.join(timeout=1)
+                except KeyboardInterrupt:
+                    interrupted = True
+        except KeyboardInterrupt:
+            interrupted = True
+            out_stop.set()
+            err_stop.set()
+        return interrupted
 
     proc = None
+    t_out = None
+    t_err = None
     stdout_chunks = []
     stderr_chunks = []
     try:
@@ -151,8 +261,12 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             start_new_session=(os.name == "posix"),
         )
 
-        t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks))
-        t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks))
+        t_out = threading.Thread(target=_drain,
+                                 args=(proc.stdout, stdout_chunks, out_stop),
+                                 daemon=True)
+        t_err = threading.Thread(target=_drain,
+                                 args=(proc.stderr, stderr_chunks, err_stop),
+                                 daemon=True)
         t_out.start()
         t_err.start()
 
@@ -173,10 +287,9 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
                     break
 
         # Join the readers so all buffered output is captured, including the
-        # final chunk flushed when the pipes close. A background process that
-        # left its own group can hold a pipe open; don't wait on it forever.
-        t_out.join(timeout=2)
-        t_err.join(timeout=2)
+        # final chunk flushed when the pipes close.
+        if _stop_and_join_readers():
+            cancelled = True
 
         stdout = ''.join(stdout_chunks)
         stderr = ''.join(stderr_chunks) if capture_stderr else ""
@@ -192,10 +305,12 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
                 break
             except KeyboardInterrupt:
                 continue
+        _stop_and_join_readers()
         stdout = ''.join(stdout_chunks)
         stderr = ''.join(stderr_chunks) if capture_stderr else ""
         exit_code = -1
     except Exception as e:
+        _stop_and_join_readers()
         stdout = ""
         stderr = str(e)
         exit_code = -1
