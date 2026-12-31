@@ -4,14 +4,18 @@
 #include "session/conversation_tracker.h"
 #include "agent/recap.h"
 #include "agent/repl.h"
+#include "plugin/plugin_manager.h"
 #include "ui/status_line.h"
 #include "mock_api_server.h"
 #include "util/app_home.h"
 #include "llm/llm_client.h"
 
+#include <cJSON.h>
+#include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -406,10 +410,191 @@ void test_recap_uses_the_turn_response_budget(void) {
     free(body);
 }
 
+/* --- plugin hooks --- */
+
+static char g_plugin_dir[256];
+static char g_plugin_log[320];
+
+static int remove_tree_cb(const char* path, const struct stat* sb, int type, struct FTW* ftw) {
+    (void)sb; (void)type; (void)ftw;
+    return remove(path);
+}
+
+/* A shell-script plugin logging every request to g_plugin_log; it subscribes
+ * to post_llm_response and turn_end. */
+static void write_hook_plugin(void) {
+    snprintf(g_plugin_dir, sizeof(g_plugin_dir), "/tmp/scaffold_recap_hooks_XXXXXX");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_plugin_dir));
+    app_home_init(g_plugin_dir);
+    snprintf(g_plugin_log, sizeof(g_plugin_log), "%s/hooks.log", g_plugin_dir);
+    char plugins[300], path[330];
+    snprintf(plugins, sizeof(plugins), "%s/plugins", g_plugin_dir);
+    mkdir(plugins, 0755);
+    snprintf(path, sizeof(path), "%s/hook-log", plugins);
+    FILE* f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fprintf(f,
+        "#!/bin/bash\n"
+        "D='%s'\n"
+        "while IFS= read -r line; do\n"
+        "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+        "  echo \"$line\" >> \"$D/hooks.log\"\n"
+        "  case \"$line\" in\n"
+        "    *'\"method\":\"initialize\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"hook-log\",\"version\":\"1.0.0\",\"description\":\"t\",\"priority\":500,\"hooks\":[\"post_llm_response\",\"turn_end\"],\"tools\":[]}}' ;;\n"
+        "    *'\"method\":\"shutdown\"'*)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+        "    *)\n"
+        "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"action\":\"continue\"}}' ;;\n"
+        "  esac\n"
+        "done\n", g_plugin_dir);
+    fclose(f);
+    chmod(path, 0755);
+}
+
+static void start_hook_plugin(AgentSession* s) {
+    plugin_manager_init(&s->plugin_manager);
+    plugin_manager_set_context(&s->plugin_manager, "repl", "recap-test");
+    plugin_manager_discover(&s->plugin_manager);
+    plugin_manager_start_all(&s->plugin_manager, NULL);
+    TEST_ASSERT_EQUAL_INT(1, s->plugin_manager.count);
+    TEST_ASSERT_EQUAL_INT(1, s->plugin_manager.plugins[0].initialized);
+}
+
+static char* read_hook_log(void) {
+    FILE* f = fopen(g_plugin_log, "r");
+    char* buf = calloc(1, 65536);
+    if (f != NULL) {
+        size_t n = fread(buf, 1, 65535, f);
+        buf[n] = '\0';
+        fclose(f);
+    }
+    return buf;
+}
+
+/* Runs a recap against the mock server with the hook-log plugin loaded and
+ * returns the plugin's log. */
+static char* run_recap_with_hooks(const char* response_body) {
+    write_hook_plugin();
+    llm_client_init();
+
+    MockAPIResponse responses[1];
+    memset(responses, 0, sizeof(responses));
+    responses[0].endpoint = "/v1/chat/completions";
+    responses[0].method = "POST";
+    responses[0].response_body = response_body;
+    responses[0].response_code = 200;
+
+    MockAPIServer server;
+    memset(&server, 0, sizeof(server));
+    server.port = MOCK_SERVER_DEFAULT_PORT;
+    server.responses = responses;
+    server.response_count = 1;
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
+
+    AgentSession session;
+    init_bare_session(&session);
+    append_conversation_message(&session.session_data.conversation, "user", "Hello");
+    append_conversation_message(&session.session_data.conversation, "assistant", "Hi there");
+    session.session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
+    session.session_data.config.api_key = strdup("test-key");
+    session.session_data.config.model = strdup("gpt-4o");
+    session.session_data.config.max_tokens_param = "max_tokens";
+    start_hook_plugin(&session);
+
+    int devnull = open("/dev/null", O_WRONLY);
+    int saved_out = dup(STDOUT_FILENO);
+    dup2(devnull, STDOUT_FILENO);
+    close(devnull);
+    int result = session_generate_recap(&session, 5);
+    fflush(stdout);
+    dup2(saved_out, STDOUT_FILENO);
+    close(saved_out);
+    TEST_ASSERT_EQUAL_INT(0, result);
+
+    mock_api_server_stop(&server);
+    plugin_manager_shutdown_all(&session.plugin_manager);
+    cleanup_bare_session(&session);
+    llm_client_cleanup();
+    char* log = read_hook_log();
+    app_home_cleanup();
+    nftw(g_plugin_dir, remove_tree_cb, 8, FTW_DEPTH | FTW_PHYS);
+    g_plugin_dir[0] = '\0';
+    return log;
+}
+
+static const char RECAP_HOOK_SSE_BODY[] =
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"The work \"}}]}\n\n"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"left off here.\"}}]}\n\n"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+    "data: [DONE]\n\n";
+
+static const char RECAP_HOOK_SSE_ERROR_BODY[] =
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Partial\"}}]}\n\n"
+    "data: {\"error\":{\"message\":\"boom\"}}\n\n"
+    "data: [DONE]\n\n";
+
+/* The first log line containing needle, as a NUL-terminated copy. */
+static char* copy_log_line(const char* log, const char* needle) {
+    const char* p = log;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        const char* hit = strstr(p, needle);
+        if (hit != NULL && (size_t)(hit - p) < len) {
+            char* line = calloc(1, len + 1);
+            memcpy(line, p, len);
+            return line;
+        }
+        if (nl == NULL) break;
+        p = nl + 1;
+    }
+    return NULL;
+}
+
+static int count_log_occurrences(const char* log, const char* needle) {
+    int n = 0;
+    for (const char* p = strstr(log, needle); p != NULL; p = strstr(p + 1, needle)) n++;
+    return n;
+}
+
+/* A finished recap reply reaches plugins as one post_llm_response with the
+ * full streamed text and no tool calls; turn_end belongs to the command's
+ * turn, not the recap itself. */
+void test_recap_streams_reply_to_post_llm_response_hook(void) {
+    char* log = run_recap_with_hooks(RECAP_HOOK_SSE_BODY);
+
+    TEST_ASSERT_EQUAL_INT(1, count_log_occurrences(log, "\"method\":\"hook/post_llm_response\""));
+    TEST_ASSERT_EQUAL_INT(0, count_log_occurrences(log, "\"method\":\"hook/turn_end\""));
+
+    char* line = copy_log_line(log, "\"method\":\"hook/post_llm_response\"");
+    TEST_ASSERT_NOT_NULL_MESSAGE(line, log);
+    cJSON* request = cJSON_Parse(line);
+    TEST_ASSERT_NOT_NULL(request);
+    cJSON* params = cJSON_GetObjectItem(request, "params");
+    TEST_ASSERT_EQUAL_STRING("The work left off here.",
+        cJSON_GetObjectItem(params, "text")->valuestring);
+    TEST_ASSERT_EQUAL_INT(0, cJSON_GetArraySize(cJSON_GetObjectItem(params, "tool_calls")));
+
+    cJSON_Delete(request);
+    free(line);
+    free(log);
+}
+
+/* A stream that errors in band after partial text delivers nothing to plugins. */
+void test_recap_stream_error_fires_no_hook(void) {
+    char* log = run_recap_with_hooks(RECAP_HOOK_SSE_ERROR_BODY);
+    TEST_ASSERT_EQUAL_INT(0, count_log_occurrences(log, "\"method\":\"hook/post_llm_response\""));
+    free(log);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_recap_omits_session_system_prompt);
     RUN_TEST(test_recap_uses_the_turn_response_budget);
+    RUN_TEST(test_recap_streams_reply_to_post_llm_response_hook);
+    RUN_TEST(test_recap_stream_error_fires_no_hook);
 
     RUN_TEST(test_recap_null_session);
     RUN_TEST(test_recap_empty_conversation);
