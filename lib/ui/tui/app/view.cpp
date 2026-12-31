@@ -152,10 +152,10 @@ Element activity_row(const AppState& s) {
     return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line);
 }
 
-/* The running subagents and background tasks. Idle only; the blank row is
- * added by the caller, so the line rests directly on the row below it. */
+/* The running subagents and background tasks, shown whether a turn is busy
+ * or the prompt is idle. The blank row is added by the caller, so the line
+ * rests directly on the row below it. */
 Element agents_row(const AppState& s) {
-    if (s.busy) return nullptr;
     const std::string line = footer_agents(s.status);
     if (line.empty()) return nullptr;
     return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line);

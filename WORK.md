@@ -23,6 +23,17 @@ and running tool rows, with elapsed times ticking live.
 **Where:** `lib/ui/tui/app/view.cpp` (`agents_row`, `footer_agents`, the
 activity/agents layout in the transcript view).
 
+**Fixed:** `agents_row()` in `lib/ui/tui/app/view.cpp` no longer returns
+null while `s.busy` is set: the agents/tasks line renders whenever any
+subagent or background task is running, busy or idle, sitting a blank row
+below the `● Working...` activity row or the running-tool rows that stand
+in for it, and resting directly on the prompt when the turn is idle.
+Elapsed times tick live because the REPL loop passes the running subagents
+and background tasks to `status_line_update_agents()` on every pass, busy
+or idle. Covered by `test_agents_row_while_busy` in
+`test/ui/tui/test_app_view.cpp` and `test_agents_row_while_turn_busy` in
+`test/ui/test_repl_tty.cpp`.
+
 ## 11. Ctrl-C cancellation is inconsistent across turns, subagents and background tasks
 
 **Priority: high** — pressing Ctrl-C does something different depending on
