@@ -709,6 +709,37 @@ void test_config_cleanup_frees_model_configs(void) {
     TEST_ASSERT_NULL(config_find_model_config("local-qwen"));
 }
 
+void test_config_subagent_timeout(void) {
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(3600, config_get_int("subagent_timeout", -1));
+
+    /* 0 disables the timeout and must be honoured from the config file. */
+    write_test_config_file("{\"subagent_timeout\": 0}");
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(0, config_get_int("subagent_timeout", -1));
+
+    /* A positive value is used as given, past the old 1h cap too. */
+    write_test_config_file("{\"subagent_timeout\": 7200}");
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+
+    /* Negative values are ignored, keeping the current value. */
+    write_test_config_file("{\"subagent_timeout\": -5}");
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+
+    /* From a fresh default, a negative value leaves the default in place. */
+    config_cleanup();
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(3600, config_get_int("subagent_timeout", -1));
+
+    /* Fractional values are ignored rather than truncating to 0 or 5. */
+    write_test_config_file("{\"subagent_timeout\": 0.5}");
+    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
+    TEST_ASSERT_EQUAL(3600, config_get_int("subagent_timeout", -1));
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -745,6 +776,7 @@ int main(void) {
     RUN_TEST(test_config_model_configs_save_round_trip);
     RUN_TEST(test_config_model_configs_resolve_named_before_raw);
     RUN_TEST(test_config_cleanup_frees_model_configs);
+    RUN_TEST(test_config_subagent_timeout);
 
     return UNITY_END();
 }

@@ -7,6 +7,7 @@
 #include "../ui/tui/app/ui.h"
 #include <defaults.h>
 #include <cJSON.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -393,8 +394,10 @@ int config_load_from_file(const char *filepath)
     }
 
     item = cJSON_GetObjectItem(json, "subagent_timeout");
-    if (cJSON_IsNumber(item) && item->valueint > 0) {
-        g_config->subagent_timeout = item->valueint;
+    if (cJSON_IsNumber(item) && item->valuedouble >= 0 &&
+        item->valuedouble <= (double)INT_MAX &&
+        item->valuedouble == (double)(int)item->valuedouble) {
+        g_config->subagent_timeout = (int)item->valuedouble;
     }
 
     item = cJSON_GetObjectItem(json, "max_workers_per_goal");

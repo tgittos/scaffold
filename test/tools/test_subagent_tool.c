@@ -1209,6 +1209,36 @@ void test_execute_subagent_tool_call_timeout_param(void) {
     free(result.tool_call_id);
     free(result.result);
 
+    /* Fractions are rejected, not truncated: 0.5 would otherwise read as
+     * "no timeout" and -0.5 as a valid 0. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": 0.5}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": -0.5}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* JSON null is an absent optional parameter, like the sibling extractors. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": null}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_EQUAL_INT(4, manager.subagents.count);
+    TEST_ASSERT_EQUAL_INT(1800, manager.subagents.data[3].timeout_seconds);
+    free(result.tool_call_id);
+    free(result.result);
+
     usleep(200000);  // Let spawned processes complete
     cleanup_tool_registry(&registry);
     subagent_manager_cleanup(&manager);

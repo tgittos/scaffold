@@ -579,7 +579,9 @@ static int extract_json_boolean_value(const char *json, const char *key, int def
  * Extract an optional non-negative number from JSON by key using cJSON.
  * Sets *found to 0 when the key is absent, otherwise 1 and writes the value
  * to *value_out. Returns -1 when the key is present but is not a non-negative
- * number. Unparseable JSON is treated as absent.
+ * integer. JSON null is treated like an absent key, matching the sibling
+ * extractors, so an optional parameter emitted as null never fails a spawn.
+ * Unparseable JSON is treated as absent.
  */
 static int extract_json_timeout_value(const char *json, const char *key,
                                        int *found, int *value_out) {
@@ -595,10 +597,14 @@ static int extract_json_timeout_value(const char *json, const char *key,
 
     int rc = 0;
     cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
-    if (item != NULL) {
-        if (cJSON_IsNumber(item) && item->valueint >= 0) {
+    if (item != NULL && !cJSON_IsNull(item)) {
+        /* Validate the double, not the truncated valueint: 0.5 and -0.5 both
+         * truncate to 0 and would otherwise pass as "no timeout". */
+        if (cJSON_IsNumber(item) && item->valuedouble >= 0 &&
+            item->valuedouble <= (double)INT_MAX &&
+            item->valuedouble == (double)(int)item->valuedouble) {
             *found = 1;
-            *value_out = item->valueint;
+            *value_out = (int)item->valuedouble;
         } else {
             rc = -1;
         }
@@ -728,7 +734,10 @@ int register_subagent_status_tool(ToolRegistry *registry, SubagentManager *manag
 
     parameters[1].name = strdup("wait");
     parameters[1].type = strdup("boolean");
-    parameters[1].description = strdup("If true, block until the subagent completes (default: false)");
+    parameters[1].description = strdup(
+        "If true, block until the subagent completes (default: false). "
+        "Avoid on a subagent spawned with no timeout (timeout: 0): the wait "
+        "has no deadline and only an interrupt ends it.");
     parameters[1].enum_values = NULL;
     parameters[1].enum_count = 0;
     parameters[1].required = 0;
