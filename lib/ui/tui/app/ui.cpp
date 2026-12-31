@@ -676,6 +676,22 @@ void ui_media_status(const char* plugin, const char* status, const char* hint) {
     dispatch(ev::MediaStatus{str(plugin), str(status), str(hint)});
 }
 
+void ui_media_close_all(const char* reason) {
+    std::vector<std::string> ids;
+    {
+        Ui& u = ui();
+        std::lock_guard<std::mutex> lock(u.mu);
+        if (!u.active || u.json || u.child) return;
+        tui::FrameHost* host = u.tty ? u.tty->host.get() : u.media_plain.get();
+        if (host == nullptr) return;
+        ids = host->close_all_views(reason != nullptr ? reason : "");
+    }
+    /* Outside the lock: dispatch() takes it again. The frame host already
+     * sent media/close; each event drops the block from the transcript, and
+     * close_view() on an already-closed view is a no-op. */
+    for (const std::string& id : ids) dispatch(ev::MediaClose{id, ""});
+}
+
 int ui_capture_start(void) {
     try {
         Ui& u = ui();

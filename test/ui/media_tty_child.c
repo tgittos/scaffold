@@ -120,7 +120,11 @@ static void setup_session(AgentSession* session) {
     session_load_config(session);
     session_wire_services(session);
     free(session->session_data.config.api_url);
-    session->session_data.config.api_url = strdup("http://127.0.0.1:1/v1/chat/completions");
+    /* $MEDIA_TTY_API_URL points a test at a mock server; without it the URL
+     * refuses connections so a turn fails at once. */
+    const char* api_url = getenv("MEDIA_TTY_API_URL");
+    if (api_url == NULL || api_url[0] == '\0') api_url = "http://127.0.0.1:1/v1/chat/completions";
+    session->session_data.config.api_url = strdup(api_url);
     free(session->session_data.config.api_key);
     session->session_data.config.api_key = strdup("test-key");
     free(session->session_data.config.model);

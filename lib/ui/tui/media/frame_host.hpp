@@ -99,6 +99,39 @@ std::string media_clean_title(std::string_view title);
 std::string media_close_line(std::string_view view, std::string_view reason);
 std::string media_ack_line(std::string_view view, uint64_t frame, bool shown, bool credit);
 
+/* --- Input translation (Phase 6): terminal events to media/input lines ---
+ *
+ * Every line is {"jsonrpc":"2.0","method":"media/input","params":{"view":…,
+ * "kind":…, …}}. Coordinates (`x`, `y`, and the wheel's `dx`/`dy`) are in
+ * view cells, fractional: (col - visible.x) + 0.5, (row - visible.y) + 0.5,
+ * clamped to the visible rect, so a clipped block counts from its visible
+ * top. `pointer` carries the sub-kind in `action` (press/release/move),
+ * because `params.kind` already names the media input kind. `meta` mirrors
+ * `alt`: tg serve cannot tell them apart. `zoom` clamps level to 0.3–5.0. */
+std::string media_pointer_line(std::string_view view, std::string_view action, double x, double y,
+                               std::string_view button, Mods mods);
+std::string media_wheel_line(std::string_view view, double x, double y, double dx, double dy, Mods mods);
+std::string media_key_line(std::string_view view, std::string_view key, Mods mods);
+std::string media_text_line(std::string_view view, std::string_view text);
+std::string media_focus_line(std::string_view view, bool focused);
+std::string media_navigate_line(std::string_view view, std::string_view url);
+std::string media_history_line(std::string_view view, int delta);
+std::string media_reload_line(std::string_view view);
+std::string media_stop_line(std::string_view view);
+std::string media_zoom_line(std::string_view view, double level);
+
+/* The tg named key for a key event: a `KeyCode` name (return, escape, tab,
+ * backspace, delete, insert, up, down, left, right, pageup, pagedown, home,
+ * end, f1..f12), "space" for a space, or the single UTF-8 character a Char
+ * inserts. */
+std::string media_key_name(const KeyEvent& key);
+
+/* Translate one terminal event for a view whose visible rect is `visible`:
+ * the media/input line, or "" when the event stays local (Escape, Ctrl+C,
+ * Ctrl+Z, Ctrl+\, a mouse event outside `visible`, or anything else with no
+ * media meaning). Pure: nothing is sent. */
+std::string media_input_event_line(std::string_view view, const Rect& visible, const InputEvent& event);
+
 enum class MediaViewState { Pending, Live, Hidden };
 
 /* How active a view is on screen; `media/activity` is emitted only when this
@@ -225,6 +258,16 @@ public:
     std::vector<std::string> focus_view_by_tag(const void* tag);
     /* Esc: unfocus every view. Returns the ids that were focused. */
     std::vector<std::string> clear_focus();
+    /* The view holding focus, or nullptr when none does. Focus is exclusive. */
+    const MediaView* focused_view() const;
+    /* Terminal input routing: when a view is focused and `e` belongs to it (a
+     * mouse event inside its visible rect, a paste, or a key media_input_event_line
+     * does not reserve), emit the media/input line to the view's plugin and
+     * return true. Returns false when the event stays with the prompt/tree. */
+    bool route_input(const InputEvent& e);
+    /* Send media/close for every live view (reason `reason`) and close them,
+     * queuing their images for deletion. Returns the ids that were closed. */
+    std::vector<std::string> close_all_views(std::string_view reason);
 
     // Terminal replies (probe only).
     void on_apc(const ApcEvent& event);
@@ -261,6 +304,8 @@ private:
     MediaCaps compute_caps() const;
     void update_geometry(const MediaGeometrySet& geometry);
     void emit(const std::string& plugin, const std::string& line) const;
+    /* Move one view's focus and tell its plugin (media/input focus). */
+    void set_view_focus(MediaView& view, bool focused);
     void emit_activity(const MediaView& view, MediaActivity activity) const;
     void emit_credit(const MediaView& view) const;
     void emit_resize(const MediaView& view) const;

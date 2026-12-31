@@ -249,12 +249,19 @@ void Root::dispatch_events() {
         /* Escape is the tree's first: an open list, Confirm or completion
          * popup binds it to its dismiss action, and only when nothing there
          * consumed it does select() drop the media focus. Every other event
-         * goes to the media layer first (a press on a block focuses it
-         * instead of starting a text selection). */
+         * goes to the media layer first: while a view is focused, a key (not
+         * one reserved for the prompt: Ctrl+C/Z/\\ go to raise() above, and a
+         * chord the keymap binds in "global", like tab), a paste or a mouse
+         * event inside the view's visible rect becomes a media/input
+         * notification; then select() (a press on a block focuses it instead
+         * of starting a text selection) and the tree. */
         const KeyEvent* key = std::get_if<KeyEvent>(&events[i]);
         const bool escape = key != nullptr && key->code == KeyCode::Escape;
         if (escape && media_) {
             if (!tree_.dispatch(events[i])) select(events[i]);
+        } else if (media_ && !(key != nullptr && tree_.keymap().lookup("global", *key)) &&
+                   media_->route_input(events[i])) {
+            /* the focused media view consumed it */
         } else if (!select(events[i])) {
             tree_.dispatch(events[i]);
         }

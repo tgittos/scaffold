@@ -587,6 +587,12 @@ int plugin_manager_notify(PluginManager *mgr, const char *plugin_name, const cha
     const char *view = cJSON_GetStringValue(
         cJSON_GetObjectItem(cJSON_GetObjectItem(root, "params"), "view"));
     int has_key = method && method[0] && view && view[0];
+    /* media/input carries ordered user events (keys, pointer, wheel): two
+     * queued lines for the same view are two distinct events and must both be
+     * delivered, never superseded. Every other same-view-and-method line
+     * coalesces to the newest (a later ack, activity or close supersedes an
+     * earlier one). */
+    const int coalesce = has_key && strcmp(method, "media/input") != 0;
 
     int rc = 0;
     /* events_lock holds off a concurrent shutdown_plugin(), which frees the
@@ -601,7 +607,7 @@ int plugin_manager_notify(PluginManager *mgr, const char *plugin_name, const cha
         if (plugin->channel_dead || plugin->stdin_fd < 0) {
             rc = -1;
         } else {
-            for (int i = 0; has_key && i < plugin->outbox_count; i++) {
+            for (int i = 0; coalesce && i < plugin->outbox_count; i++) {
                 PluginOutboxLine *e = &plugin->outbox[i];
                 /* A line already partly in the pipe cannot be replaced. */
                 if (e->written > 0) continue;

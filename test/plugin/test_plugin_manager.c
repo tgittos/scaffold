@@ -880,6 +880,48 @@ static void test_outbox_coalesces_and_keeps_order(void) {
     stop_staller(&mgr);
 }
 
+/* media/input lines are ordered user events: two keys for the same view are
+ * both delivered (never coalesced), while an ack still supersedes a queued
+ * ack for that view. */
+static void test_outbox_keeps_every_media_input(void) {
+    PluginManager mgr;
+    start_staller(&mgr);
+    char line[256];
+    static const char *keys[] = {"a", "b", "return"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(line, sizeof(line),
+                 "{\"jsonrpc\":\"2.0\",\"method\":\"media/input\",\"params\":{\"view\":\"v1\",\"kind\":\"key\","
+                 "\"key\":\"%s\",\"shift\":false,\"alt\":false,\"ctrl\":false,\"meta\":false}}",
+                 keys[i]);
+        TEST_ASSERT_EQUAL(0, plugin_manager_notify(&mgr, "staller", line));
+    }
+    for (int frame = 1; frame <= 3; frame++) {
+        snprintf(line, sizeof(line),
+                 "{\"jsonrpc\":\"2.0\",\"method\":\"media/ack\",\"params\":{\"view\":\"v1\",\"frame\":%d,"
+                 "\"shown\":true,\"credit\":true}}",
+                 frame);
+        TEST_ASSERT_EQUAL(0, plugin_manager_notify(&mgr, "staller", line));
+    }
+    touch_sentinel();
+    TEST_ASSERT_TRUE(pump_until_lines(&mgr, 4));
+    TEST_ASSERT_EQUAL(4, outbox_log_lines());
+    static const char *expected[] = {
+        "\"kind\":\"key\",\"key\":\"a\"",
+        "\"kind\":\"key\",\"key\":\"b\"",
+        "\"kind\":\"key\",\"key\":\"return\"",
+        "\"method\":\"media/ack\",\"params\":{\"view\":\"v1\",\"frame\":3,",
+    };
+    FILE *f = fopen(g_outbox_log, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    char buf[1024];
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_NOT_NULL(fgets(buf, sizeof(buf), f));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, expected[i]), buf);
+    }
+    fclose(f);
+    stop_staller(&mgr);
+}
+
 /* A full pipe keeps the head queued; once the plugin reads, every line is
  * delivered in order. */
 static void test_outbox_retries_full_pipe(void) {
@@ -1195,6 +1237,7 @@ int main(void) {
     RUN_TEST(test_overlong_media_line_reported_with_view);
     RUN_TEST(test_overlong_plain_line_resyncs);
     RUN_TEST(test_outbox_coalesces_and_keeps_order);
+    RUN_TEST(test_outbox_keeps_every_media_input);
     RUN_TEST(test_outbox_retries_full_pipe);
     RUN_TEST(test_outbox_dead_channel_on_epipe);
     RUN_TEST(test_outbox_partial_write_completes_line);

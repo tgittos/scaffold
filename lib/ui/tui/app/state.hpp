@@ -104,6 +104,10 @@ struct AppState {
      * draw their text fallback and frames are dropped. */
     tui::FrameHost* media_host = nullptr;
     std::map<std::string, MediaCapability> media_capabilities;  // by plugin
+    /* The media view holding input focus (exclusive), as last reported by
+     * ev::MediaFocus: key, paste and mouse events inside its rect go to its
+     * plugin as media/input. Empty when no view is focused. */
+    std::optional<std::string> focused_view;
     uint64_t next_seq = 1;       // next TranscriptItem::seq
     uint64_t revision = 0;       // bumped by every reduce(); views subscribe to it
 };

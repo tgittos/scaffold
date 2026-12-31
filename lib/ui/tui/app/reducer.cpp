@@ -206,6 +206,7 @@ struct Reducer {
     void operator()(ev::MediaClose& e) {
         if (s.media_host) s.media_host->close_view(e.view);
         remove_media_item(s, e.view);
+        if (s.focused_view == e.view) s.focused_view.reset();
         if (!e.reason.empty()) append_text(s, ItemKind::Notice, e.reason, Level::Warn);
     }
     void operator()(ev::MediaStatus& e) {
@@ -217,6 +218,11 @@ struct Reducer {
     void operator()(ev::MediaFocus& e) {
         if (s.media_host) s.media_host->set_focused(e.view, e.focused);
         if (TranscriptItem* it = find_media_item(s, e.view)) it->media->focused = e.focused;
+        if (e.focused) {
+            s.focused_view = e.view;
+        } else if (s.focused_view == e.view) {
+            s.focused_view.reset();
+        }
     }
 };
 

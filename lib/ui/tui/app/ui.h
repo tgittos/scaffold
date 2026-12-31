@@ -62,6 +62,10 @@ void ui_media_frame_png(const char *view, unsigned long long frame, const char *
 void ui_media_frame_rejected(const char *view, unsigned long long frame);
 void ui_media_close(const char *view, const char *reason);
 void ui_media_status(const char *plugin, const char *status, const char *hint);
+/* Closes every live media view: each plugin gets media/close {view, reason},
+ * the images are deleted and the blocks leave the transcript. `/clear` calls
+ * this so a new session starts with no views. Any thread. */
+void ui_media_close_all(const char *reason);
 
 /* Replaces fd 1 and fd 2 with pipes and shows what arrives on them as
  * transcript lines (stderr's as errors), so a stray write from a tool or

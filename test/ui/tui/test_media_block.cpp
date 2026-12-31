@@ -55,6 +55,17 @@ static void test_focus_border_uses_accent(void) {
     TEST_ASSERT_FALSE(on.at(0, 0).style.dim);
     TEST_ASSERT_EQUAL_STRING("┌────────┐", on.row_text(0).c_str());
     TEST_ASSERT_EQUAL_STRING("└────────┘", on.row_text(3).c_str());
+    /* The title row is the second focus cue: accent, bold, inverse. A block
+     * tall enough to show the title beside the fallback lines (6 rows: title,
+     * [media: …], loading…, one blank). */
+    const CellBuffer title_on = render_to_cells(MediaBlock({.title = "T", .cols = 10, .rows = 6, .focused = true}), 10);
+    const CellBuffer title_off = render_to_cells(MediaBlock({.title = "T", .cols = 10, .rows = 6}), 10);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("│T       │", title_on.row_text(1).c_str(), title_on.row_text(1).c_str());
+    TEST_ASSERT_TRUE(title_on.at(1, 1).style.inverse);
+    TEST_ASSERT_TRUE(title_on.at(1, 1).style.bold);
+    TEST_ASSERT_TRUE(title_on.at(1, 1).style.fg == Color::ansi(6));
+    TEST_ASSERT_FALSE(title_off.at(1, 1).style.inverse);
+    TEST_ASSERT_FALSE(title_off.at(1, 1).style.bold);
 }
 
 static void test_block_size_is_cols_by_rows(void) {

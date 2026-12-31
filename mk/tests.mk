@@ -91,6 +91,7 @@ $(eval $(call def_test_cxx,app_view,ui/tui/test_app_view,$(VT_SCREEN) $(TUI_APP_
 $(eval $(call def_test_cxx,kitty_graphics,ui/tui/test_kitty_graphics,$(LIBDIR)/ui/tui/media/kitty_graphics.o))
 $(eval $(call def_test_cxx,frame_host,ui/tui/test_frame_host,$(TUI_MEDIA_OBJECTS) $(LIBDIR)/ui/tui/render/writer.o $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,media_block,ui/tui/test_media_block,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,frame_host_input,ui/tui/test_frame_host_input,$(VT_SCREEN) $(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 
 # C callers of the text module (C test, C++ objects, so linked with cosmoc++)
 $(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))
@@ -651,7 +652,7 @@ $(TEST_repl_tty_TARGET): $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS) $(PYTH
 
 # Media views on a real pty (C++: reads the screen and the APC graphics
 # commands through VtScreen); a bash-script harness plugin, no binary plugins.
-TEST_media_tty_OBJECTS := $(TESTDIR)/ui/test_media_tty.o $(TESTDIR)/ui/media_tty_child.o $(VT_SCREEN) $(UNITY:.c=.o)
+TEST_media_tty_OBJECTS := $(TESTDIR)/ui/test_media_tty.o $(TESTDIR)/ui/media_tty_child.o $(VT_SCREEN) $(TESTDIR)/mock_api_server.o $(UNITY:.c=.o)
 TEST_media_tty_TARGET := $(TESTDIR)/test_media_tty
 ALL_TEST_TARGETS += $(TEST_media_tty_TARGET)
 $(TEST_media_tty_TARGET): $(TEST_media_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS) $(PYTHON_DEFAULTS_FILES)

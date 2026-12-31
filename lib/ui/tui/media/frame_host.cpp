@@ -1,6 +1,7 @@
 #include "frame_host.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -39,6 +40,73 @@ std::string json_escape(std::string_view s) {
 }
 
 const char* json_bool(bool v) { return v ? "true" : "false"; }
+
+/* A JSON number without trailing zeros: 0, -1, 1.5, 0.5. */
+std::string json_number(double v) {
+    if (v == 0) return "0";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.3f", v);
+    std::string s = buf;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+}
+
+void append_utf8(std::string& out, char32_t cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+/* The pointer/wheel/key modifier fields; meta mirrors alt (tg serve maps both
+ * to the same modifier). */
+std::string mods_json(Mods m) {
+    std::string out = "\"shift\":";
+    out += json_bool(m.shift);
+    out += ",\"alt\":";
+    out += json_bool(m.alt);
+    out += ",\"ctrl\":";
+    out += json_bool(m.ctrl);
+    out += ",\"meta\":";
+    out += json_bool(m.alt);
+    return out;
+}
+
+/* The start of a media/input line with `kind`, view first. */
+std::string input_head(std::string_view view, std::string_view kind) {
+    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/input\",\"params\":{\"view\":\"";
+    out += json_escape(view);
+    out += "\",\"kind\":\"";
+    out += kind;
+    out += "\"";
+    return out;
+}
+
+/* A cell coordinate in view cells: 0.5 for the visible rect's first cell. */
+double axis_coordinate(int cell, int origin, int size) {
+    const int clamped = size > 0 ? std::clamp(cell, origin, origin + size - 1) : origin;
+    return static_cast<double>(clamped - origin) + 0.5;
+}
+
+const char* button_name(int button) {
+    switch (button) {
+        case 1: return "middle";
+        case 2: return "right";
+        default: return "left";
+    }
+}
 
 bool valid_view_id(std::string_view id) {
     if (id.empty() || id.size() > kMaxViewIdLength) return false;
@@ -146,6 +214,149 @@ std::string media_ack_line(std::string_view view, uint64_t frame, bool shown, bo
     out += json_bool(credit);
     out += "}}";
     return out;
+}
+
+std::string media_pointer_line(std::string_view view, std::string_view action, double x, double y,
+                               std::string_view button, Mods mods) {
+    std::string out = input_head(view, "pointer");
+    out += ",\"action\":\"";
+    out += action;
+    out += "\",\"x\":";
+    out += json_number(x);
+    out += ",\"y\":";
+    out += json_number(y);
+    out += ",\"button\":\"";
+    out += button;
+    out += "\",";
+    out += mods_json(mods);
+    out += "}}";
+    return out;
+}
+
+std::string media_wheel_line(std::string_view view, double x, double y, double dx, double dy, Mods mods) {
+    std::string out = input_head(view, "wheel");
+    out += ",\"x\":";
+    out += json_number(x);
+    out += ",\"y\":";
+    out += json_number(y);
+    out += ",\"dx\":";
+    out += json_number(dx);
+    out += ",\"dy\":";
+    out += json_number(dy);
+    out += ",";
+    out += mods_json(mods);
+    out += "}}";
+    return out;
+}
+
+std::string media_key_line(std::string_view view, std::string_view key, Mods mods) {
+    std::string out = input_head(view, "key");
+    out += ",\"key\":\"";
+    out += json_escape(key);
+    out += "\",";
+    out += mods_json(mods);
+    out += "}}";
+    return out;
+}
+
+std::string media_text_line(std::string_view view, std::string_view text) {
+    return input_head(view, "text") + ",\"text\":\"" + json_escape(text) + "\"}}";
+}
+
+std::string media_focus_line(std::string_view view, bool focused) {
+    return input_head(view, "focus") + ",\"focused\":" + json_bool(focused) + "}}";
+}
+
+std::string media_navigate_line(std::string_view view, std::string_view url) {
+    return input_head(view, "navigate") + ",\"url\":\"" + json_escape(url) + "\"}}";
+}
+
+std::string media_history_line(std::string_view view, int delta) {
+    return input_head(view, "history") + ",\"delta\":" + std::to_string(delta) + "}}";
+}
+
+std::string media_reload_line(std::string_view view) { return input_head(view, "reload") + "}}"; }
+
+std::string media_stop_line(std::string_view view) { return input_head(view, "stop") + "}}"; }
+
+std::string media_zoom_line(std::string_view view, double level) {
+    const double clamped = std::clamp(level, 0.3, 5.0);
+    return input_head(view, "zoom") + ",\"level\":" + json_number(clamped) + "}}";
+}
+
+std::string media_key_name(const KeyEvent& key) {
+    switch (key.code) {
+        case KeyCode::Char: {
+            if (key.ch == U' ' && !key.mods.ctrl) return "space";
+            if (!key.text.empty()) return key.text;
+            std::string out;
+            append_utf8(out, key.ch);
+            return out;
+        }
+        case KeyCode::Enter: return "return";
+        case KeyCode::Tab: return "tab";
+        case KeyCode::Backspace: return "backspace";
+        case KeyCode::Escape: return "escape";
+        case KeyCode::Up: return "up";
+        case KeyCode::Down: return "down";
+        case KeyCode::Left: return "left";
+        case KeyCode::Right: return "right";
+        case KeyCode::Home: return "home";
+        case KeyCode::End: return "end";
+        case KeyCode::PageUp: return "pageup";
+        case KeyCode::PageDown: return "pagedown";
+        case KeyCode::Insert: return "insert";
+        case KeyCode::Delete: return "delete";
+        case KeyCode::F1: return "f1";
+        case KeyCode::F2: return "f2";
+        case KeyCode::F3: return "f3";
+        case KeyCode::F4: return "f4";
+        case KeyCode::F5: return "f5";
+        case KeyCode::F6: return "f6";
+        case KeyCode::F7: return "f7";
+        case KeyCode::F8: return "f8";
+        case KeyCode::F9: return "f9";
+        case KeyCode::F10: return "f10";
+        case KeyCode::F11: return "f11";
+        case KeyCode::F12: return "f12";
+    }
+    return {};
+}
+
+namespace {
+
+/* Keys the prompt keeps: Ctrl+C (SIGINT), Ctrl+Z (SIGTSTP), Ctrl+\ (SIGQUIT)
+ * and Escape (Root unfocuses the view). Global keymap chords are reserved by
+ * Root, which owns the keymap. */
+bool reserved_key(const KeyEvent& key) {
+    if (key.code == KeyCode::Escape) return true;
+    if (key.code != KeyCode::Char || !key.mods.ctrl || key.mods.alt || key.mods.shift) return false;
+    return key.ch == U'c' || key.ch == U'z' || key.ch == U'\\';
+}
+
+}  // namespace
+
+std::string media_input_event_line(std::string_view view, const Rect& visible, const InputEvent& event) {
+    if (const KeyEvent* key = std::get_if<KeyEvent>(&event)) {
+        if (reserved_key(*key)) return "";
+        return media_key_line(view, media_key_name(*key), key->mods);
+    }
+    if (const PasteEvent* paste = std::get_if<PasteEvent>(&event)) {
+        if (paste->text.empty()) return "";
+        return media_text_line(view, paste->text);
+    }
+    const MouseEvent* m = std::get_if<MouseEvent>(&event);
+    if (m == nullptr || !visible.contains(m->at)) return "";
+    const double x = axis_coordinate(m->at.x, visible.x, visible.w);
+    const double y = axis_coordinate(m->at.y, visible.y, visible.h);
+    switch (m->kind) {
+        case MouseEvent::WheelUp: return media_wheel_line(view, x, y, 0, -1, m->mods);
+        case MouseEvent::WheelDown: return media_wheel_line(view, x, y, 0, 1, m->mods);
+        case MouseEvent::Press: return media_pointer_line(view, "press", x, y, button_name(m->button), m->mods);
+        case MouseEvent::Release: return media_pointer_line(view, "release", x, y, button_name(m->button), m->mods);
+        case MouseEvent::Move: return media_pointer_line(view, "move", x, y, button_name(m->button), m->mods);
+    }
+    return "";
 }
 
 const MediaGeometryEntry* MediaGeometrySet::find(const void* tag) const {
@@ -342,8 +553,7 @@ void FrameHost::update_geometry(const MediaGeometrySet& geometry) {
         /* A view the transcript scrolled out of the viewport cannot keep the
          * focus: the app's focus mirror is drained from take_unfocused(). */
         if (v.focused && !v.visible) {
-            v.focused = false;
-            v.repaint_dirty = true;
+            set_view_focus(v, false);
             unfocused_.push_back(v.id);
         }
     }
@@ -417,9 +627,15 @@ void FrameHost::close_view(std::string_view view) {
 
 void FrameHost::set_focused(std::string_view view, bool focused) {
     MediaView* v = find(view);
-    if (!v || v->focused == focused) return;
-    v->focused = focused;
-    v->repaint_dirty = true;
+    if (!v) return;
+    set_view_focus(*v, focused);
+}
+
+void FrameHost::set_view_focus(MediaView& v, bool focused) {
+    if (v.focused == focused) return;
+    v.focused = focused;
+    v.repaint_dirty = true;
+    emit(v.plugin, media_focus_line(v.id, focused));
 }
 
 std::vector<std::string> FrameHost::focus_view_by_tag(const void* tag) {
@@ -432,13 +648,11 @@ std::vector<std::string> FrameHost::focus_view_by_tag(const void* tag) {
     std::vector<std::string> changed;
     for (auto& up : views_) {
         if (up.get() == hit || !up->focused) continue;
-        up->focused = false;
-        up->repaint_dirty = true;
+        set_view_focus(*up, false);
         changed.push_back(up->id);
     }
     if (!hit->focused) {
-        hit->focused = true;
-        hit->repaint_dirty = true;
+        set_view_focus(*hit, true);
     }
     changed.push_back(hit->id);
     return changed;
@@ -448,11 +662,41 @@ std::vector<std::string> FrameHost::clear_focus() {
     std::vector<std::string> cleared;
     for (auto& up : views_) {
         if (!up->focused) continue;
-        up->focused = false;
-        up->repaint_dirty = true;
+        set_view_focus(*up, false);
         cleared.push_back(up->id);
     }
     return cleared;
+}
+
+const MediaView* FrameHost::focused_view() const {
+    for (const auto& up : views_) {
+        if (up->focused) return up.get();
+    }
+    return nullptr;
+}
+
+bool FrameHost::route_input(const InputEvent& e) {
+    const MediaView* v = focused_view();
+    if (v == nullptr || !v->visible) return false;
+    const std::string line = media_input_event_line(v->id, v->visible_rect, e);
+    if (line.empty()) return false;
+    emit(v->plugin, line);
+    return true;
+}
+
+std::vector<std::string> FrameHost::close_all_views(std::string_view reason) {
+    std::vector<std::string> ids;
+    for (auto& up : views_) {
+        MediaView& v = *up;
+        emit_close(v, reason);
+        ids.push_back(v.id);
+        if (v.image_present && std::find(pending_deletes_.begin(), pending_deletes_.end(), v.image_id) ==
+                                   pending_deletes_.end())
+            pending_deletes_.push_back(v.image_id);
+        if (v.has_pending) closed_acks_.push_back({v.plugin, v.id, v.pending_frame, false, false});
+    }
+    views_.clear();
+    return ids;
 }
 
 std::vector<std::string> FrameHost::take_unfocused() {

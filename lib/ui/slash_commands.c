@@ -213,6 +213,9 @@ static int handle_clear(const char *args, AgentSession *session) {
     rolling_summary_init(&data->rolling_summary);
     session->first_turn_context_injected = 0;
     status_line_invalidate_context();
+    /* A new session starts with no media views: every plugin is told to close
+     * its view (their images are deleted) and the blocks leave the screen. */
+    ui_media_close_all("session cleared");
 
     ui_printf(UI_OUT, TERM_SEP_LIGHT_40 "\n");
     ui_printf(UI_OUT, "Started a new session (%s); dropped %zu messages.\n", id, dropped);

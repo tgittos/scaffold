@@ -21,7 +21,12 @@ Element media_block_render(const MediaBlockProps& p, Hooks&) {
     const int rows = std::max(1, p.rows);
     std::vector<Element> lines;
     TextProps title_style{.color = p.focused ? "accent" : "text", .wrap = TextWrap::TruncateEnd};
-    if (p.focused) title_style.bold = true;
+    /* Focus shows on the border token and on the title row (accent, bold,
+     * inverse) so a focused block reads as one while the transcript scrolls. */
+    if (p.focused) {
+        title_style.bold = true;
+        title_style.inverse = true;
+    }
     lines.push_back(Text(title_style, p.title));
     if (!p.graphics_supported || !p.has_frame) {
         lines.push_back(fallback_line("[media: " + p.title + "]"));
