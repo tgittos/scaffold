@@ -1148,6 +1148,114 @@ static void test_empty_and_non_string_notices_ignored(void) {
     cleanup_test_env();
 }
 
+/* --- Media notification route --- */
+
+static int g_route_calls;
+static int g_route_dropped;
+static char g_route_plugin[64];
+static char g_route_line[512];
+
+static void reset_route_hook(void) {
+    g_route_calls = 0;
+    g_route_dropped = 0;
+    g_route_plugin[0] = '\0';
+    g_route_line[0] = '\0';
+}
+
+static void route_hook(const char *plugin_name, const char *line, int dropped) {
+    g_route_calls++;
+    g_route_dropped = dropped;
+    snprintf(g_route_plugin, sizeof(g_route_plugin), "%s", plugin_name ? plugin_name : "");
+    snprintf(g_route_line, sizeof(g_route_line), "%s", line ? line : "");
+}
+
+/* Both scripts write a media/open notification before answering ping; only the
+ * one whose manifest declares capabilities.media has its line routed. */
+static const char *MEDIA_SENDER_SCRIPT =
+    "#!/bin/bash\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"mediasender\",\"version\":\"1.0.0\",\"capabilities\":{\"media\":{\"status\":\"ready\"}},\"hooks\":[],\"tools\":[]}}' ;;\n"
+    "    *'\"method\":\"ping\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v1\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"pong\":true}}' ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+    "  esac\n"
+    "done\n";
+
+static const char *MEDIA_PLAIN_SCRIPT =
+    "#!/bin/bash\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"plain\",\"version\":\"1.0.0\",\"hooks\":[],\"tools\":[]}}' ;;\n"
+    "    *'\"method\":\"ping\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v9\"}}'\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"pong\":true}}' ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+    "  esac\n"
+    "done\n";
+
+static void test_media_route_gated_by_capability(void) {
+    const char *PING = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{},\"id\":0}";
+    config_cleanup();
+    setup_named_plugin_env("mediasender", MEDIA_SENDER_SCRIPT);
+    char plain_path[400];
+    snprintf(plain_path, sizeof(plain_path), "%s/plain", plugins_path);
+    FILE *f = fopen(plain_path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs(MEDIA_PLAIN_SCRIPT, f);
+    fclose(f);
+    chmod(plain_path, 0755);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    TEST_ASSERT_EQUAL(2, plugin_manager_discover(&mgr));
+    plugin_manager_set_media_route(route_hook);
+    reset_route_hook();
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+
+    int sender = -1, plain = -1;
+    for (int i = 0; i < mgr.count; i++) {
+        const char *name = mgr.plugins[i].manifest.name;
+        if (name != NULL && strcmp(name, "mediasender") == 0) sender = i;
+        if (name != NULL && strcmp(name, "plain") == 0) plain = i;
+    }
+    TEST_ASSERT_TRUE(sender >= 0);
+    TEST_ASSERT_TRUE(plain >= 0);
+    TEST_ASSERT_EQUAL(1, plugin_manager_media_capable(&mgr, "mediasender"));
+    TEST_ASSERT_EQUAL(0, plugin_manager_media_capable(&mgr, "plain"));
+
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(0, plugin_send_stamped_request(&mgr.plugins[plain], PING, 0, 0, &response));
+    TEST_ASSERT_NOT_NULL(response);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"pong\":true"));
+    free(response);
+    response = NULL;
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_route_calls, "a plugin without capabilities.media reached the route");
+
+    TEST_ASSERT_EQUAL(0, plugin_send_stamped_request(&mgr.plugins[sender], PING, 0, 0, &response));
+    TEST_ASSERT_NOT_NULL(response);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"pong\":true"));
+    free(response);
+    TEST_ASSERT_EQUAL(1, g_route_calls);
+    TEST_ASSERT_EQUAL(0, g_route_dropped);
+    TEST_ASSERT_EQUAL_STRING("mediasender", g_route_plugin);
+    TEST_ASSERT_EQUAL(0, strncmp(g_route_line, PLUGIN_MEDIA_NOTIFY_PREFIX,
+                                 strlen(PLUGIN_MEDIA_NOTIFY_PREFIX)));
+    TEST_ASSERT_NOT_NULL(strstr(g_route_line, "\"view\":\"v1\""));
+
+    plugin_manager_set_media_route(NULL);
+    plugin_manager_shutdown_all(&mgr);
+    unlink(plain_path);
+    cleanup_test_env();
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -1181,6 +1289,7 @@ int main(void) {
     RUN_TEST(test_notice_drops_c1_and_replaces_invalid_utf8);
     RUN_TEST(test_notice_capped_on_utf8_boundary);
     RUN_TEST(test_notice_on_turn_end);
+    RUN_TEST(test_media_route_gated_by_capability);
 
     return UNITY_END();
 }

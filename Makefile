@@ -114,6 +114,7 @@ clean:
 	@$(MAKE) -C plugins/voice-capture clean 2>/dev/null || true
 	@$(MAKE) -C plugins/speak clean 2>/dev/null || true
 	rm -f $(OBJECTS) $(ALL_TEST_TARGETS)
+	rm -f test/plugin/fixtures/media/fake_tg test/plugin/fixtures/media/fake_tg.aarch64.elf test/plugin/fixtures/media/fake_tg.com.dbg
 	rm -f src/*.o src/*/*.o src/*/*/*.o test/*.o test/*/*.o test/unity/*.o
 	rm -f src/*.o.d src/*/*.o.d src/*/*/*.o.d test/*.o.d test/*/*.o.d test/unity/*.o.d lib/*.o.d lib/*/*.o.d lib/*/*/*.o.d
 	rm -f plugins/*/*.o plugins/*/*.o.d plugins/*/.aarch64/*.o plugins/*/.aarch64/*.o.d

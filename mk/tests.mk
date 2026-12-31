@@ -488,6 +488,22 @@ $(eval $(call def_test,speaker,plugin/test_speaker,plugins/speak/speaker.c plugi
 $(TEST_speaker_TARGET): $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
 	$(CC) -o $@ $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) -lpthread
 
+# fake_tg stands in for tgk's `tg serve` (protocol 1.3, PNG frames); the media
+# plugin test copies it onto a temp PATH as `tg`.
+FAKE_TG_FIXTURE := $(TESTDIR)/plugin/fixtures/media/fake_tg
+$(FAKE_TG_FIXTURE): $(TESTDIR)/plugin/fixtures/media/fake_tg.c | $(CJSON_LIB)
+	$(CC) $(CFLAGS) $(TEST_INCLUDES) -o $@ $< $(CJSON_LIB)
+
+# Drives the built out/plugins/media binary against fake_tg, so the plugins
+# target runs first. tg_probe.c is compiled in so the per-platform hint table
+# is testable directly.
+$(eval $(call def_test,media_plugin,plugin/test_media_plugin,))
+TEST_media_plugin_OBJECTS += $(TESTDIR)/plugin/media_tg_probe.o
+$(TESTDIR)/plugin/media_tg_probe.o: plugins/media/tg_probe.c plugins/media/tg_probe.h | $(CJSON_LIB)
+	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
+$(TEST_media_plugin_TARGET): $(TEST_media_plugin_OBJECTS) $(CJSON_LIB) $(FAKE_TG_FIXTURE) | plugins
+	$(CC) -o $@ $(TEST_media_plugin_OBJECTS) $(CJSON_LIB) -lpthread
+
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
@@ -597,14 +613,16 @@ check-goal-checks-owner:
 
 # Excluded: HTTP (network), Python (embedded stdlib/init), subagent and background_task (fork/exec),
 # threads (message_poller, async_executor), tools_system/scaffold (python_interpreter_init),
-# recap (uses timeout + SIGPIPE), speak_cancel (forks the plugin, runs a listening socket thread)
+# recap (uses timeout + SIGPIPE), speak_cancel (forks the plugin, runs a listening socket thread),
+# media_plugin (starts the plugin, which spawns fake_tg on a pty)
 VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_python_tool_TARGET) $(TEST_python_integration_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_scaffold_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
     $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_speak_cancel_TARGET) $(TEST_turn_end_TARGET) \
-    $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET) $(TESTDIR)/test_media_tty
+    $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET) $(TESTDIR)/test_media_tty \
+    $(TEST_media_plugin_TARGET)
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))
 

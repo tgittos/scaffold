@@ -1,0 +1,469 @@
+/*
+ * fake_tg — a stand-in for tgk's `tg` binary, enough of `tg serve` for the
+ * media plugin tests (protocol 1.3, PNG frames).
+ *
+ * It models the behaviour the plugin depends on:
+ *   - `tg --version` prints "Version: 0.2.0" and exits 0.
+ *   - `tg serve [--cache=DIR] [--scale=N]` reads its controlling terminal
+ *     (/dev/tty) for the pty winsize, computes the cell size and ratio the way
+ *     tg does (cell = floor(pixels / cells), ratio = 2 when the cell is at
+ *     least 23 px tall unless --scale is given; 16x34 with no ctty), emits
+ *     hello/theme/ladybird, then reads JSONL ops on stdin and writes JSONL
+ *     events on stdout.
+ *   - open -> layout then a PNG frame; resize -> re-reads the tty and emits
+ *     cell + layout; close -> closed; a second theme op -> theme event.
+ *
+ * Every received op is logged verbatim and parsed to $FAKE_TG_LOG; the startup
+ * winsize is written to $FAKE_TG_ARGS_FILE and the pid to $FAKE_TG_PID_FILE.
+ * The rlimits it inherited (raised by the plugin before spawning it) are
+ * logged too, with -1 standing for unlimited.
+ *
+ * Exits 0 on stdin EOF or SIGTERM.
+ */
+#include <cJSON.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+/* A valid 1x1 RGBA PNG (R=0x33, G=0x66, B=0x99, A=0xff). Its standard padded
+ * base64 is 96 chars and ends "==", so the padding rule is exercised. */
+static const unsigned char kPng[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x30, 0x4e, 0x9b, 0xf9,
+    0x1f, 0x00, 0x04, 0x34, 0x02, 0x32, 0x84, 0x73, 0x18, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+};
+#define PNG_WIDTH 1
+#define PNG_HEIGHT 1
+
+typedef struct {
+    int cols, rows, xpixel, ypixel;
+    int cell_w, cell_h;
+    double ratio;
+} Geom;
+
+static volatile sig_atomic_t g_stop;
+static int g_scale_set;
+static double g_scale;
+
+static void on_stop(int signo) {
+    (void)signo;
+    g_stop = 1;
+}
+
+/* --- Log and event output --- */
+
+static void log_entry(cJSON *entry) {
+    if (entry == NULL) return;
+    const char *path = getenv("FAKE_TG_LOG");
+    if (path == NULL || path[0] == '\0') {
+        cJSON_Delete(entry);
+        return;
+    }
+    char *text = cJSON_PrintUnformatted(entry);
+    cJSON_Delete(entry);
+    if (text == NULL) return;
+    FILE *f = fopen(path, "a");
+    if (f != NULL) {
+        fputs(text, f);
+        fputc('\n', f);
+        fclose(f);
+    }
+    free(text);
+}
+
+static void emit_json(cJSON *event) {
+    if (event == NULL) return;
+    char *text = cJSON_PrintUnformatted(event);
+    cJSON_Delete(event);
+    if (text == NULL) return;
+    fputs(text, stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+    free(text);
+}
+
+static char *base64_encode(const unsigned char *data, size_t len) {
+    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const size_t out_len = ((len + 2) / 3) * 4;
+    char *out = malloc(out_len + 1);
+    if (out == NULL) return NULL;
+    size_t i = 0, o = 0;
+    while (i + 3 <= len) {
+        const unsigned v = ((unsigned)data[i] << 16) | ((unsigned)data[i + 1] << 8) | data[i + 2];
+        out[o++] = table[(v >> 18) & 63];
+        out[o++] = table[(v >> 12) & 63];
+        out[o++] = table[(v >> 6) & 63];
+        out[o++] = table[v & 63];
+        i += 3;
+    }
+    if (len - i == 1) {
+        const unsigned v = (unsigned)data[i] << 16;
+        out[o++] = table[(v >> 18) & 63];
+        out[o++] = table[(v >> 12) & 63];
+        out[o++] = '=';
+        out[o++] = '=';
+    } else if (len - i == 2) {
+        const unsigned v = ((unsigned)data[i] << 16) | ((unsigned)data[i + 1] << 8);
+        out[o++] = table[(v >> 18) & 63];
+        out[o++] = table[(v >> 12) & 63];
+        out[o++] = table[(v >> 6) & 63];
+        out[o++] = '=';
+    }
+    out[o] = '\0';
+    return out;
+}
+
+/* --- Geometry --- */
+
+static Geom compute_geom(void) {
+    Geom g;
+    memset(&g, 0, sizeof(g));
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    int fd = open("/dev/tty", O_RDWR | O_NOCTTY);
+    if (fd < 0) fd = open("/dev/tty", O_RDONLY | O_NOCTTY);
+    if (fd >= 0) {
+        if (ioctl(fd, TIOCGWINSZ, &ws) == 0) {
+            g.cols = ws.ws_col;
+            g.rows = ws.ws_row;
+            g.xpixel = ws.ws_xpixel;
+            g.ypixel = ws.ws_ypixel;
+        }
+        close(fd);
+    }
+    if (g.cols > 0 && g.rows > 0 && g.xpixel > 0 && g.ypixel > 0) {
+        g.cell_w = g.xpixel / g.cols;
+        g.cell_h = g.ypixel / g.rows;
+    } else {
+        /* No controlling terminal, or zero pixel fields: tg's fallback cell. */
+        g.cell_w = 16;
+        g.cell_h = 34;
+    }
+    if (g.cell_w < 1) g.cell_w = 1;
+    if (g.cell_h < 1) g.cell_h = 1;
+    g.ratio = g_scale_set ? g_scale : (g.cell_h >= 23 ? 2.0 : 1.0);
+    return g;
+}
+
+static void log_winsize(const Geom *g, const char *from) {
+    cJSON *e = cJSON_CreateObject();
+    if (e == NULL) return;
+    cJSON_AddStringToObject(e, "type", "winsize");
+    cJSON_AddStringToObject(e, "from", from);
+    cJSON_AddNumberToObject(e, "cols", g->cols);
+    cJSON_AddNumberToObject(e, "rows", g->rows);
+    cJSON_AddNumberToObject(e, "xpixel", g->xpixel);
+    cJSON_AddNumberToObject(e, "ypixel", g->ypixel);
+    cJSON_AddNumberToObject(e, "cell_width", g->cell_w);
+    cJSON_AddNumberToObject(e, "cell_height", g->cell_h);
+    cJSON_AddNumberToObject(e, "ratio", g->ratio);
+    log_entry(e);
+}
+
+static void write_args_file(const Geom *g) {
+    const char *path = getenv("FAKE_TG_ARGS_FILE");
+    if (path == NULL || path[0] == '\0') return;
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) return;
+    cJSON_AddNumberToObject(o, "ws_col", g->cols);
+    cJSON_AddNumberToObject(o, "ws_row", g->rows);
+    cJSON_AddNumberToObject(o, "ws_xpixel", g->xpixel);
+    cJSON_AddNumberToObject(o, "ws_ypixel", g->ypixel);
+    char *text = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (text == NULL) return;
+    FILE *f = fopen(path, "w");
+    if (f != NULL) {
+        fputs(text, f);
+        fflush(f);
+        fclose(f);
+    }
+    free(text);
+}
+
+static long long limit_value(rlim_t v) {
+    if (v == RLIM_INFINITY) return -1;
+    return (long long)v;
+}
+
+static void log_limits(void) {
+    struct rlimit cpu = {0, 0}, as = {0, 0}, fsize = {0, 0};
+    const int ok_cpu = getrlimit(RLIMIT_CPU, &cpu) == 0;
+    const int ok_as = getrlimit(RLIMIT_AS, &as) == 0;
+    const int ok_fsize = getrlimit(RLIMIT_FSIZE, &fsize) == 0;
+    cJSON *e = cJSON_CreateObject();
+    if (e == NULL) return;
+    cJSON_AddStringToObject(e, "type", "limits");
+    cJSON_AddNumberToObject(e, "cpu_soft", ok_cpu ? (double)limit_value(cpu.rlim_cur) : -2);
+    cJSON_AddNumberToObject(e, "cpu_hard", ok_cpu ? (double)limit_value(cpu.rlim_max) : -2);
+    cJSON_AddNumberToObject(e, "as_soft", ok_as ? (double)limit_value(as.rlim_cur) : -2);
+    cJSON_AddNumberToObject(e, "as_hard", ok_as ? (double)limit_value(as.rlim_max) : -2);
+    cJSON_AddNumberToObject(e, "fsize_soft", ok_fsize ? (double)limit_value(fsize.rlim_cur) : -2);
+    cJSON_AddNumberToObject(e, "fsize_hard", ok_fsize ? (double)limit_value(fsize.rlim_max) : -2);
+    log_entry(e);
+}
+
+static void write_pid_file(void) {
+    const char *path = getenv("FAKE_TG_PID_FILE");
+    if (path == NULL || path[0] == '\0') return;
+    FILE *f = fopen(path, "w");
+    if (f == NULL) return;
+    fprintf(f, "%d\n", (int)getpid());
+    fflush(f);
+    fclose(f);
+}
+
+/* --- Events --- */
+
+static cJSON *hello_event(const Geom *g) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return NULL;
+    cJSON_AddStringToObject(ev, "event", "hello");
+    cJSON_AddStringToObject(ev, "protocol", "1.3");
+    cJSON_AddStringToObject(ev, "version", "0.2.0");
+    cJSON *cell = cJSON_AddObjectToObject(ev, "cell");
+    if (cell != NULL) {
+        cJSON_AddNumberToObject(cell, "width", g->cell_w);
+        cJSON_AddNumberToObject(cell, "height", g->cell_h);
+    }
+    cJSON_AddNumberToObject(ev, "ratio", g->ratio);
+    cJSON_AddBoolToObject(ev, "p3", 0);
+    return ev;
+}
+
+static void emit_startup(const Geom *g) {
+    cJSON *hello = hello_event(g);
+    if (hello != NULL) {
+        cJSON *entry = cJSON_CreateObject();
+        if (entry != NULL) {
+            cJSON_AddStringToObject(entry, "type", "hello");
+            cJSON_AddItemToObject(entry, "event", cJSON_Duplicate(hello, 1));
+            log_entry(entry);
+        }
+        emit_json(hello);
+    }
+
+    cJSON *theme = cJSON_CreateObject();
+    if (theme != NULL) {
+        cJSON_AddStringToObject(theme, "event", "theme");
+        cJSON_AddStringToObject(theme, "scheme", "dark");
+        cJSON_AddStringToObject(theme, "background", "#1e1e1e");
+        cJSON_AddStringToObject(theme, "foreground", "#e6e6e6");
+        cJSON_AddStringToObject(theme, "source", "guess");
+        emit_json(theme);
+    }
+
+    cJSON *ladybird = cJSON_CreateObject();
+    if (ladybird != NULL) {
+        cJSON_AddStringToObject(ladybird, "event", "ladybird");
+        cJSON_AddBoolToObject(ladybird, "ok", 1);
+        emit_json(ladybird);
+    }
+}
+
+static void emit_layout(const char *view, int cols, int rows) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return;
+    cJSON_AddStringToObject(ev, "event", "layout");
+    cJSON_AddStringToObject(ev, "view", view != NULL ? view : "");
+    cJSON_AddNumberToObject(ev, "cols", cols);
+    cJSON_AddNumberToObject(ev, "rows", rows);
+    emit_json(ev);
+}
+
+static void emit_cell(const Geom *g) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return;
+    cJSON_AddStringToObject(ev, "event", "cell");
+    cJSON *cell = cJSON_AddObjectToObject(ev, "cell");
+    if (cell != NULL) {
+        cJSON_AddNumberToObject(cell, "width", g->cell_w);
+        cJSON_AddNumberToObject(cell, "height", g->cell_h);
+    }
+    cJSON_AddNumberToObject(ev, "ratio", g->ratio);
+    emit_json(ev);
+}
+
+static void emit_frame(const char *view, unsigned long long frame, int cols, int rows, const char *png_b64) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return;
+    cJSON_AddStringToObject(ev, "event", "frame");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddNumberToObject(ev, "frame", (double)frame);
+    /* PNG only, no "format" key — the PNG transport shape. */
+    cJSON_AddStringToObject(ev, "png", png_b64);
+    cJSON_AddNumberToObject(ev, "width", PNG_WIDTH);
+    cJSON_AddNumberToObject(ev, "height", PNG_HEIGHT);
+    cJSON_AddNumberToObject(ev, "cols", cols);
+    cJSON_AddNumberToObject(ev, "rows", rows);
+    emit_json(ev);
+}
+
+static void emit_closed(const char *view) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return;
+    cJSON_AddStringToObject(ev, "event", "closed");
+    cJSON_AddStringToObject(ev, "view", view != NULL ? view : "");
+    emit_json(ev);
+}
+
+static void emit_theme_event(const char *scheme, const char *background) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return;
+    cJSON_AddStringToObject(ev, "event", "theme");
+    cJSON_AddStringToObject(ev, "scheme", scheme);
+    cJSON_AddStringToObject(ev, "background", background);
+    cJSON_AddStringToObject(ev, "foreground", "#e6e6e6");
+    cJSON_AddStringToObject(ev, "source", "client");
+    emit_json(ev);
+}
+
+/* --- Ops --- */
+
+static const char *json_string(const cJSON *obj, const char *key, const char *fallback) {
+    const cJSON *it = cJSON_GetObjectItem(obj, key);
+    return cJSON_IsString(it) && it->valuestring != NULL ? it->valuestring : fallback;
+}
+
+static int json_int(const cJSON *obj, const char *key, int fallback) {
+    const cJSON *it = cJSON_GetObjectItem(obj, key);
+    if (!cJSON_IsNumber(it)) return fallback;
+    const int v = (int)it->valuedouble;
+    return v > 0 ? v : fallback;
+}
+
+static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned long long *frame_no,
+                        const char *png_b64) {
+    cJSON *parsed = cJSON_Parse(line);
+    cJSON *entry = cJSON_CreateObject();
+    if (entry != NULL) {
+        cJSON_AddStringToObject(entry, "type", "recv");
+        cJSON_AddStringToObject(entry, "raw", line);
+        if (parsed != NULL) cJSON_AddItemToObject(entry, "parsed", cJSON_Duplicate(parsed, 1));
+        log_entry(entry);
+    }
+    if (parsed == NULL) return;
+    const cJSON *op_item = cJSON_GetObjectItem(parsed, "op");
+    const char *op = cJSON_IsString(op_item) ? op_item->valuestring : NULL;
+    if (op == NULL) {
+        cJSON_Delete(parsed);
+        return;
+    }
+    if (strcmp(op, "theme") == 0) {
+        (*theme_ops)++;
+        /* Like tg: the op changes the resolved colours, so a theme event comes
+         * back — but not for the initial op, which matches the startup one. */
+        if (*theme_ops >= 2) {
+            emit_theme_event(json_string(parsed, "scheme", "dark"), json_string(parsed, "background", "#1e1e1e"));
+        }
+    } else if (strcmp(op, "open") == 0) {
+        const char *view = json_string(parsed, "view", "v1");
+        const int cols = json_int(parsed, "cols", 1);
+        const int rows = json_int(parsed, "rows", 1);
+        emit_layout(view, cols, rows);
+        emit_frame(view, ++(*frame_no), cols, rows, png_b64);
+    } else if (strcmp(op, "resize") == 0) {
+        const char *view = json_string(parsed, "view", "v1");
+        *geom = compute_geom();
+        log_winsize(geom, "resize");
+        write_args_file(geom);
+        emit_cell(geom);
+        emit_layout(view, json_int(parsed, "cols", 1), json_int(parsed, "rows", 1));
+    } else if (strcmp(op, "close") == 0) {
+        emit_closed(json_string(parsed, "view", "v1"));
+    }
+    /* frames, ack, activity, refresh: logged above, nothing else to do. */
+    cJSON_Delete(parsed);
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+        printf("Version: 0.2.0\n");
+        fflush(stdout);
+        return 0;
+    }
+    if (argc < 2 || strcmp(argv[1], "serve") != 0) {
+        fprintf(stderr, "fake_tg: expected 'serve' or '--version', got '%s'\n", argc >= 2 ? argv[1] : "");
+        return 2;
+    }
+    for (int i = 2; i < argc; i++) {
+        if (strncmp(argv[i], "--scale=", 8) == 0) {
+            g_scale_set = 1;
+            g_scale = atof(argv[i] + 8);
+        }
+    }
+    signal(SIGTERM, on_stop);
+    signal(SIGINT, on_stop);
+    signal(SIGPIPE, SIG_IGN);
+
+    write_pid_file();
+    log_limits();
+    Geom geom = compute_geom();
+    log_winsize(&geom, "start");
+    write_args_file(&geom);
+    emit_startup(&geom);
+
+    char *png_b64 = base64_encode(kPng, sizeof(kPng));
+    if (png_b64 == NULL) return 1;
+    int theme_ops = 0;
+    unsigned long long frame_no = 0;
+
+    size_t cap = 65536, len = 0;
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        free(png_b64);
+        return 1;
+    }
+    while (!g_stop) {
+        if (len + 1 >= cap) {
+            const size_t next = cap * 2;
+            char *grown = realloc(buf, next);
+            if (grown == NULL) break;
+            buf = grown;
+            cap = next;
+        }
+        struct pollfd p = {.fd = 0, .events = POLLIN};
+        const int pr = poll(&p, 1, 200);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if ((p.revents & (POLLIN | POLLHUP)) == 0) continue;
+        const ssize_t n = read(0, buf + len, cap - len - 1);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break; /* stdin EOF: exit 0 */
+        }
+        len += (size_t)n;
+        buf[len] = '\0';
+        char *start = buf;
+        for (;;) {
+            char *nl = memchr(start, '\n', len - (size_t)(start - buf));
+            if (nl == NULL) break;
+            *nl = '\0';
+            size_t l = strlen(start);
+            if (l > 0 && start[l - 1] == '\r') start[l - 1] = '\0';
+            if (start[0] != '\0') handle_line(start, &geom, &theme_ops, &frame_no, png_b64);
+            start = nl + 1;
+        }
+        const size_t consumed = (size_t)(start - buf);
+        if (consumed > 0) {
+            memmove(buf, start, len - consumed);
+            len -= consumed;
+            buf[len] = '\0';
+        }
+    }
+    free(buf);
+    free(png_b64);
+    return 0;
+}

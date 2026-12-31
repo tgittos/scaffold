@@ -319,6 +319,24 @@ static void test_parse_manifest_capability_invalid_entries(void) {
     plugin_manifest_cleanup(&m);
 }
 
+static void test_parse_manifest_capability_hint_c0_removed(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_caps(
+        "{\"media\":{\"status\":\"missing\",\"hint\":\"a\\u0001b\\u0007c\\u001b[31md\\te\"}}", &m));
+    TEST_ASSERT_EQUAL(1, m.capability_count);
+    const char *hint = m.capabilities[0].hint;
+    TEST_ASSERT_NOT_NULL(hint);
+    /* C0 controls are removed (ESC included), a tab becomes a space; the
+     * printable tail of an escape sequence is text like any other. */
+    TEST_ASSERT_EQUAL_STRING("abc[31md e", hint);
+    for (const char *p = hint; *p != '\0'; p++) {
+        TEST_ASSERT_TRUE((unsigned char)*p >= 0x20);
+    }
+    plugin_manifest_cleanup(&m);
+    TEST_ASSERT_NULL(m.capabilities);
+    TEST_ASSERT_EQUAL(0, m.capability_count);
+}
+
 static void test_parse_manifest_ignores_unknown_fields(void) {
     const char *json =
         "{\"jsonrpc\":\"2.0\",\"result\":{\"name\":\"future\","
@@ -734,6 +752,7 @@ int main(void) {
     RUN_TEST(test_parse_manifest_capabilities);
     RUN_TEST(test_parse_manifest_capability_missing_status);
     RUN_TEST(test_parse_manifest_capability_hint_sanitized);
+    RUN_TEST(test_parse_manifest_capability_hint_c0_removed);
     RUN_TEST(test_parse_manifest_capability_invalid_entries);
     RUN_TEST(test_parse_manifest_ignores_unknown_fields);
     RUN_TEST(test_parse_manifest_unready_hint_picks_first);
