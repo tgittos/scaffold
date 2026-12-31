@@ -6,6 +6,38 @@ where it shows up, and what is expected or wanted. Newest entries first;
 entry numbers are discovery order, not priority — each entry carries its
 own **Priority** line instead.
 
+## 13. Detect skills and surface them as slash commands
+
+**Priority: medium** — convenience and discoverability; skills today are
+only reachable by the model reading a `SKILL.md` with `read_file`, never
+directly by the user.
+
+**Symptom:** Agent Skills found on disk (the `# Skills` list in the system
+prompt, from `lib/util/skills.c`) are passive: the user cannot invoke one
+by name. A skill such as those shipped by a `superpowers` plugin has no
+`/superpowers` command, and its sub-skills have no sub-commands — the user
+has to describe the task and hope the model picks the skill.
+
+**Expected:** Skills are detected dynamically and exposed as slash
+commands, similar to Claude Code. Each discovered skill (or skill group,
+e.g. a `superpowers` plugin) becomes a `/` command in the slash-command
+table, with its sub-skills as sub-commands as defined by the skill itself
+(per its `SKILL.md` definition/frontmatter, e.g. `/<skill> <sub-command>` or
+`/superpowers:<subcommand>` — decide the command shape and completion
+behaviour). Invoking a command runs that skill: its instructions are put
+into the turn so the model follows the skill, and any argument text is
+passed as the user's input for it. Commands appear in slash-command
+completion and in the system prompt's REPL command list, and plugin- or
+project-provided skills are picked up without a restart where possible.
+Name clashes with built-in commands and plugin-declared commands follow the
+existing precedence rules.
+
+**Where:** `lib/util/skills.c` (skill discovery, `SKILL.md` frontmatter and
+roots), `lib/ui/slash_commands.c` (flat slash-command table), plugin
+manifests (`lib/plugin/`) and Python tool translation if needed,
+`data/prompts/scaffold_system.txt` (`# Skills` section),
+`lib/agent/repl.c` (turn submission for a skill command).
+
 ## 12. Show running subagents and background tasks while a turn runs
 
 **Priority: low** — visibility only; nothing is lost, but during a long turn
