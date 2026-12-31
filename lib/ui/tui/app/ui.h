@@ -57,10 +57,9 @@ void ui_media_open(const char *plugin, const char *view, int cols, int rows, con
 void ui_media_layout(const char *view, int cols, int rows);
 void ui_media_frame_png(const char *view, unsigned long long frame, const char *base64, int width, int height,
                         int cols, int rows);
-/* `name_suffix` is the validated shared-memory suffix (no leading '/');
- * `format` is "rgb" or "rgba". The copy happens on the calling thread. */
-void ui_media_frame_shm(const char *view, unsigned long long frame, const char *name_suffix, const char *format,
-                        int width, int height, int cols, int rows);
+/* A media/frame whose transport is not "png" (never sent by a plugin that
+ * speaks this protocol): acknowledged shown:false, credit:true, no escape. */
+void ui_media_frame_rejected(const char *view, unsigned long long frame);
 void ui_media_close(const char *view, const char *reason);
 void ui_media_status(const char *plugin, const char *status, const char *hint);
 

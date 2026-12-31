@@ -156,7 +156,7 @@ At most 8 capabilities are read. Core never prints or interprets a capability na
 - In an interactive terminal session, scaffold prints `<plugin>: <hint>` once at startup for each such plugin. `--json`, one-shot, subagents and non-terminal runs print nothing.
 - A plugin re-probes at any time and reports the new state with `media/status` (see [Plugin-initiated messages](#plugin-initiated-messages)); scaffold's frame host handles that notification and updates the stored status (its entries are in the `ui_media_*` C API declared in `lib/ui/tui/app/ui.h`, which is the contract the `media/*` messages implement).
 
-Core admits `media/*` notifications only from a plugin whose manifest declares a `capabilities.media` object; a `media/*` line from any other plugin is dropped. A media line must be one JSON object on one line with the keys in the order `jsonrpc`, `method`, `params`, so the line starts exactly with `{"jsonrpc":"2.0","method":"media/`: scaffold matches that prefix before parsing JSON. Anything else goes through the normal notification path. The frame host's C API is declared in `lib/ui/tui/app/ui.h` (`ui_media_supported`, `ui_media_open`, `ui_media_layout`, `ui_media_frame_png`, `ui_media_frame_shm`, `ui_media_close`, `ui_media_status`); it is fire-and-forget and receives these messages from the interactive UI only.
+Core admits `media/*` notifications only from a plugin whose manifest declares a `capabilities.media` object; a `media/*` line from any other plugin is dropped. A media line must be one JSON object on one line with the keys in the order `jsonrpc`, `method`, `params`, so the line starts exactly with `{"jsonrpc":"2.0","method":"media/`: scaffold matches that prefix before parsing JSON. Anything else goes through the normal notification path. The frame host's C API is declared in `lib/ui/tui/app/ui.h` (`ui_media_supported`, `ui_media_open`, `ui_media_layout`, `ui_media_frame_png`, `ui_media_frame_rejected`, `ui_media_close`, `ui_media_status`); it is fire-and-forget and receives these messages from the interactive UI only.
 
 ### Commands
 
@@ -287,11 +287,11 @@ A plugin may write these JSON-RPC notifications (no `id`) on stdout at any time,
 |---|---|
 | `media/open` | `view`, `cols`, `rows`, optional `title`, optional `kind` |
 | `media/layout` | `view`, `cols`, `rows` |
-| `media/frame` | `view`, `frame`, `transport`; for `"shm"`: `name` (the shared-memory suffix, no leading `/`) and `format` (`"rgb"` or `"rgba"`); for `"png"`: `png` (base64); plus `width`, `height`, `cols`, `rows` |
+| `media/frame` | `view`, `frame`, `transport` (`"png"` only; any other value is rejected and acked `shown:false`, `credit:true`), `png` (base64, at most 4 MiB), `width`, `height`, `cols`, `rows` |
 | `media/close` | `view`, optional `reason` |
 | `media/status` | `status`, optional `hint` |
 
-Scaffold shows media views only in the interactive REPL on a terminal; `--json`, one-shot and non-terminal runs answer `media/open` with `media/close {view, reason:"no terminal graphics"}` and draw nothing. A terminal that reports no graphics support gets `media/ready` with `caps.graphics:"none"`, and a plain (non-terminal) interactive session gets the same with the block shown as text. A `media/frame` line longer than the reader's ceiling is dropped whole: the view it names is closed with `media/close {view, reason:"frame too large"}` and the frame is acknowledged `shown:false`.
+Scaffold shows media views only in the interactive REPL on a terminal; `--json`, one-shot and non-terminal runs answer `media/open` with `media/close {view, reason:"no terminal graphics"}` and draw nothing. A terminal that reports no graphics support gets `media/ready` with `caps.graphics:"none"`, and a plain (non-terminal) interactive session gets the same with the block shown as text. A `media/frame` line longer than the reader's ceiling is dropped whole: the view it names is closed with `media/close {view, reason:"frame too large"}` and the frame is acknowledged `shown:false`. A `png` payload over the 4 MiB base64 ceiling, or one that is not valid base64, is dropped and acknowledged `shown:false`, `credit:false` with no reason and no `media/close` (the view stays open). PNG passthrough is the only frame transport: core places `png` frames as kitty `a=t,f=100` passthrough and never reads shared memory, there is no raw or shm frame path, and there is no `media_transport` config key.
 
 ```json
 {"jsonrpc":"2.0","method":"input/submit","params":{"text":"..."}}
@@ -332,7 +332,7 @@ Scaffold also sends id-less notifications to a plugin whose manifest declares th
 | Method | `params` fields |
 |---|---|
 | `media/theme` | `scheme` (`"dark"` or `"light"`), `background` (`"#rrggbb"` or `null`), `motion` (always `true`); sent once before a plugin's first `media/ready`, again only if it changes |
-| `media/ready` | `view`, `cols`, `rows`, `pixels:{cw,ch}` (cell size), `terminal:{cols,rows}`, `focused`, `caps:{graphics:"kitty"|"none", remote, shm, raw, png}`; sent once per view once the capability probe has resolved |
+| `media/ready` | `view`, `cols`, `rows`, `pixels:{cw,ch}` (cell size), `terminal:{cols,rows}`, `focused`, `caps:{graphics:"kitty"|"none", remote, shm, raw, png}` (`shm` and `raw` are always `false`, `png` is true exactly when `graphics` is `"kitty"`); sent once per view once the capability probe has resolved |
 | `media/ack` | `view`, `frame`, `shown` (the placement was written to the terminal), `credit` (the producer may send the next frame) |
 | `media/resize` | `view`, `cols`, `rows`, `pixels:{cw,ch}` |
 | `media/activity` | `view`, `activity` (`"hidden"` or `"visible"`) |

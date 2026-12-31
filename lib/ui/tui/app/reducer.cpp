@@ -198,13 +198,10 @@ struct Reducer {
     void operator()(ev::MediaFrame& e) {
         FrameHost* host = s.media_host;
         if (!host) return;
-        FrameIngestResult result;
-        if (e.from_shm && e.shm != ShmResult::Ok) {
-            result = host->ingest_shm_copy_failure(e.view, e.frame, e.shm);
-        } else {
-            result = host->ingest_image(e.view, e.frame, std::move(e.buffer), e.cols, e.rows);
-        }
-        if (result == FrameIngestResult::DroppedBadName) remove_media_item(s, e.view);
+        host->ingest_image(e.view, e.frame, std::move(e.buffer), e.cols, e.rows);
+    }
+    void operator()(ev::MediaFrameRejected& e) {
+        if (s.media_host) s.media_host->reject_frame_transport(e.view, e.frame);
     }
     void operator()(ev::MediaClose& e) {
         if (s.media_host) s.media_host->close_view(e.view);

@@ -15,9 +15,20 @@
 #include "../render/writer.hpp"
 #include "../style/theme.hpp"
 #include "../term/backend.hpp"
-#include "shm_frame.hpp"
 
 namespace tui {
+
+/* One frame's payload: the validated PNG base64 (PNG passthrough is the only
+ * transport, so the payload is never decoded or re-encoded) and the image's
+ * pixel size. */
+struct ImageBuffer {
+    std::string base64;
+    int width = 0;
+    int height = 0;
+
+    bool empty() const { return base64.empty(); }
+    size_t held_bytes() const { return base64.size(); }
+};
 
 /* One media block's geometry for the current frame, collected by the painter
  * from the block's Box (its absolute on-screen rect and the active clip).
@@ -45,24 +56,19 @@ struct MediaTransport {
     void send(std::string_view plugin, std::string_view json_line) const;
 };
 
-enum class MediaTransportPreference { Auto, Raw, Png };
-
 /* Terminal facts the host needs; ui.cpp computes them once at session start. */
 struct MediaHostConfig {
     bool terminal_graphics = false;  // interactive terminal sink (not plain, --json, one-shot)
     bool dumb_terminal = false;      // TERM=dumb
     bool tmux = false;               // TMUX set (implies remote)
     bool remote = false;             // SSH or non-local pty
-    bool shm_available = false;      // shm_available_probe() succeeded
-    bool probe_shm = false;          // run shm_available_probe() lazily at the first view
-    MediaTransportPreference transport = MediaTransportPreference::Auto;
 };
 
 struct MediaCaps {
     bool graphics_kitty = false;  // graphics is "kitty" when true, "none" otherwise
     bool remote = false;
-    bool shm = false;
-    bool raw = false;
+    bool shm = false;             // always false: PNG is the only transport
+    bool raw = false;             // always false: PNG is the only transport
     bool png = false;
     bool operator==(const MediaCaps&) const = default;
 };
@@ -145,9 +151,8 @@ enum class FrameIngestResult {
     Accepted,
     DroppedHidden,
     DroppedDims,
-    DroppedBadName,
     DroppedBadFormat,
-    DroppedShm,
+    DroppedTransport,
     DroppedBudget,
     NoView,
 };
@@ -166,10 +171,15 @@ enum class FrameIngestResult {
 class FrameHost {
 public:
     static constexpr size_t kMaxViews = 4;
-    static constexpr size_t kMaxHeldBytes = 64u * 1024u * 1024u;
+    /* A frame's PNG base64 is at most 4 MiB (kMaxPngBase64Bytes in
+     * frame_host.cpp) and a view holds at most a `placed` and a `pending`
+     * buffer, so the four-view ceiling is 32 MiB. The default cap is four
+     * max-size frames, which the ingest path can actually reach: a new frame
+     * over it evicts the oldest `placed` buffer (within_budget()). */
+    static constexpr size_t kMaxHeldBytes = 16u * 1024u * 1024u;
     static constexpr uint64_t kProbeTimeoutMs = 200;
 
-    FrameHost(MediaHostConfig config, MediaTransport transport);
+    FrameHost(MediaHostConfig config, MediaTransport transport, size_t max_held_bytes = kMaxHeldBytes);
     ~FrameHost();
     FrameHost(const FrameHost&) = delete;
     FrameHost& operator=(const FrameHost&) = delete;
@@ -181,14 +191,12 @@ public:
     void close_view(std::string_view view);
     void set_focused(std::string_view view, bool focused);
     FrameIngestResult ingest_image(std::string_view view, uint64_t frame, ImageBuffer buffer, int cols, int rows);
-    FrameIngestResult ingest_shm_frame(std::string_view view, uint64_t frame, std::string_view suffix,
-                                       std::string_view format, int width, int height, int cols, int rows);
     FrameIngestResult ingest_png_frame(std::string_view view, uint64_t frame, std::string_view base64, int width,
                                        int height, int cols, int rows);
-    /* A shm frame whose pixels ui_media_frame_shm() already tried to copy off
-     * the UI thread. A failed name check closes the view, any other failure
-     * asks for a refresh; both ack the frame shown:false, credit:true. */
-    FrameIngestResult ingest_shm_copy_failure(std::string_view view, uint64_t frame, ShmResult copy);
+    /* A media/frame whose `transport` is not "png" (never sent by a plugin
+     * that speaks this protocol): acked shown:false, credit:true, nothing
+     * written; the view stays open. */
+    FrameIngestResult reject_frame_transport(std::string_view view, uint64_t frame);
     /* The renderer wrote cells inside `region` this frame: force a re-place. */
     void mark_repaint(const Rect& region);
     /* Pointer hit test (a MediaGeometryEntry tag): focus that view and
@@ -235,6 +243,7 @@ private:
 
     MediaHostConfig cfg_;
     MediaTransport transport_;
+    size_t max_held_bytes_ = kMaxHeldBytes;
     ProbeState probe_ = ProbeState::NotStarted;
     uint64_t probe_deadline_ms_ = 0;
     bool probe_query_pending_ = false;
@@ -243,7 +252,6 @@ private:
     int cw_ = 0;
     int ch_ = 0;
     bool metrics_seen_ = false;
-    bool shm_probed_ = false;
     std::vector<std::unique_ptr<MediaView>> views_;
     std::vector<std::pair<std::string, MediaTheme>> plugin_themes_;
     std::vector<int> pending_deletes_;

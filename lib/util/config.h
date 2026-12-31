@@ -43,7 +43,6 @@ typedef struct {
 
     char *theme;                // built-in theme name, or themes/<name>.json under the app home
     char *color;                // "auto", "never", "16", "256" or "truecolor"
-    char *media_transport;      // "auto", "raw" or "png": how a media view's frames are sent
     char *keybindings_json;     // unformatted JSON of the "keybindings" object
 
     model_config_t *model_configs;

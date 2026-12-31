@@ -215,13 +215,11 @@ static void capture_note(void* ctx, const char* plugin, const char* line) {
 static MediaHostConfig media_host_config() {
     MediaHostConfig c;
     c.terminal_graphics = true;
-    c.shm_available = true;
     return c;
 }
 
 static ImageBuffer png_frame(int width, int height) {
     ImageBuffer b;
-    b.format = ImageFormat::Png;
     b.base64 = "AAAA";
     b.width = width;
     b.height = height;
@@ -255,7 +253,7 @@ static void test_media_open_layout_frame_close(void) {
     TEST_ASSERT_EQUAL(30, host.find_view("v1")->cols);
     TEST_ASSERT_EQUAL(8, host.find_view("v1")->rows);
 
-    reduce(s, ev::MediaFrame{"v1", 1, png_frame(100, 80), ShmResult::Ok, false, 30, 8}, 0);
+    reduce(s, ev::MediaFrame{"v1", 1, png_frame(100, 80), 30, 8}, 0);
     TEST_ASSERT_TRUE(host.find_view("v1")->has_pending);
     TEST_ASSERT_EQUAL(1, (int)host.find_view("v1")->generation);
 
@@ -279,7 +277,7 @@ static void test_media_frame_goes_to_pending_and_supersedes(void) {
     s.media_host = &host;
     reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 10, 4}, 0);
 
-    reduce(s, ev::MediaFrame{"v1", 1, png_frame(100, 80), ShmResult::Ok, false, 10, 4}, 0);
+    reduce(s, ev::MediaFrame{"v1", 1, png_frame(100, 80), 10, 4}, 0);
     const MediaView* v = host.find_view("v1");
     TEST_ASSERT_TRUE(v->has_pending);
     TEST_ASSERT_EQUAL(1, (int)v->generation);
@@ -289,7 +287,7 @@ static void test_media_frame_goes_to_pending_and_supersedes(void) {
 
     /* A newer frame supersedes the pending one: it is acked shown:false,
      * credit:true so the producer can send the next. */
-    reduce(s, ev::MediaFrame{"v1", 2, png_frame(100, 80), ShmResult::Ok, false, 10, 4}, 0);
+    reduce(s, ev::MediaFrame{"v1", 2, png_frame(100, 80), 10, 4}, 0);
     v = host.find_view("v1");
     TEST_ASSERT_EQUAL(2, (int)v->generation);
     TEST_ASSERT_EQUAL(2, (int)v->pending_frame);
@@ -300,18 +298,23 @@ static void test_media_frame_goes_to_pending_and_supersedes(void) {
     TEST_ASSERT_TRUE(acks[0].credit);
 }
 
-static void test_media_bad_shm_name_removes_the_item(void) {
+/* A frame whose transport is not "png" is acked shown:false, credit:true and
+ * the view (and its block) stays open. */
+static void test_media_frame_rejected_transport_acks_and_keeps_the_item(void) {
     MediaNotes notes;
     FrameHost host(media_host_config(), MediaTransport{.notify = capture_note, .ctx = &notes});
     AppState s;
     s.media_host = &host;
     reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 10, 4}, 0);
-    reduce(s, ev::MediaFrame{"v1", 7, ImageBuffer{}, ShmResult::BadName, true, 10, 4}, 0);
-    TEST_ASSERT_EQUAL(0, (int)host.view_count());
-    TEST_ASSERT_EQUAL(0, s.transcript.size());
-    TEST_ASSERT_EQUAL(1, (int)notes.notes.size());
-    TEST_ASSERT_TRUE(notes.notes[0].second.find("\"media/close\"") != std::string::npos);
-    TEST_ASSERT_TRUE(notes.notes[0].second.find("bad shm name") != std::string::npos);
+    reduce(s, ev::MediaFrameRejected{"v1", 7}, 0);
+    TEST_ASSERT_EQUAL(1, (int)host.view_count());
+    TEST_ASSERT_EQUAL(1, s.transcript.size());
+    TEST_ASSERT_EQUAL(0, (int)notes.notes.size());
+    const std::vector<MediaAck> acks = host.take_acks();
+    TEST_ASSERT_EQUAL(1, (int)acks.size());
+    TEST_ASSERT_TRUE(acks[0].frame == 7);
+    TEST_ASSERT_FALSE(acks[0].shown);
+    TEST_ASSERT_TRUE(acks[0].credit);
 }
 
 static void test_plain_sink_media_fallback_has_no_escapes(void) {
@@ -353,7 +356,7 @@ int main(void) {
     RUN_TEST(test_print_keeps_blank_lines);
     RUN_TEST(test_media_open_layout_frame_close);
     RUN_TEST(test_media_frame_goes_to_pending_and_supersedes);
-    RUN_TEST(test_media_bad_shm_name_removes_the_item);
+    RUN_TEST(test_media_frame_rejected_transport_acks_and_keeps_the_item);
     RUN_TEST(test_plain_sink_media_fallback_has_no_escapes);
     return UNITY_END();
 }

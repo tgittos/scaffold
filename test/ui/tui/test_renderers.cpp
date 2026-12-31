@@ -234,6 +234,10 @@ static void test_media_placements_inside_sync_block(void) {
     TEST_ASSERT_TRUE(touched.empty());
     pump(m, s, seen);
     const std::string frame = m.bytes;
+    /* PNG passthrough is the only transmit form: no raw f=24/f=32 escape. */
+    TEST_ASSERT_TRUE(frame.find("a=t,f=100") != std::string::npos);
+    TEST_ASSERT_TRUE(frame.find("a=t,f=24") == std::string::npos);
+    TEST_ASSERT_TRUE(frame.find("a=t,f=32") == std::string::npos);
     const size_t begin = frame.find("\x1b[?2026h");
     const size_t cell = frame.find("top");
     const size_t place = frame.find("a=p");

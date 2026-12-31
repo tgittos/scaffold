@@ -837,39 +837,6 @@ void test_config_plugin_unrestricted_entries(void) {
     TEST_ASSERT_EQUAL((size_t)2, config_get()->plugin_unrestricted_count);
 }
 
-/* media_transport: auto|raw|png; an invalid value is warned about and left
- * as it was; the value saves and loads back. */
-void test_config_media_transport(void) {
-    TEST_ASSERT_EQUAL(0, config_init());
-    TEST_ASSERT_NULL(config_get_string("media_transport"));
-
-    write_test_config_file("{\"media_transport\":\"png\"}");
-    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
-    TEST_ASSERT_EQUAL_STRING("png", config_get_string("media_transport"));
-
-    TEST_ASSERT_EQUAL(0, config_save_to_file("test_config.json"));
-    char saved[4096];
-    read_test_config_file(saved, sizeof(saved));
-    TEST_ASSERT_NOT_NULL(strstr(saved, "\"media_transport\""));
-    TEST_ASSERT_NOT_NULL(strstr(saved, "\"png\""));
-
-    write_test_config_file("{\"media_transport\":\"bogus\"}");
-    TEST_ASSERT_EQUAL(0, config_load_from_file("test_config.json"));
-    TEST_ASSERT_EQUAL_STRING("png", config_get_string("media_transport"));
-
-    TEST_ASSERT_EQUAL(0, config_set("media_transport", "raw"));
-    TEST_ASSERT_EQUAL_STRING("raw", config_get_string("media_transport"));
-    TEST_ASSERT_EQUAL(0, config_set("media_transport", "auto"));
-    TEST_ASSERT_EQUAL_STRING("auto", config_get_string("media_transport"));
-    /* An invalid value is warned about and ignored. */
-    TEST_ASSERT_EQUAL(0, config_set("media_transport", "gif"));
-    TEST_ASSERT_EQUAL_STRING("auto", config_get_string("media_transport"));
-    config_cleanup();
-    TEST_ASSERT_EQUAL(0, config_init());
-    TEST_ASSERT_NULL(config_get_string("media_transport"));
-    config_cleanup();
-}
-
 int main(void) {
     UNITY_BEGIN();
     
@@ -910,7 +877,6 @@ int main(void) {
     RUN_TEST(test_config_set_subagent_timeout_strict_parse);
     RUN_TEST(test_config_init_existing_does_not_create_config_file);
     RUN_TEST(test_config_plugin_unrestricted_entries);
-    RUN_TEST(test_config_media_transport);
 
     return UNITY_END();
 }

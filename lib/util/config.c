@@ -59,13 +59,6 @@ static int effort_is_valid(const char *value) {
     return 0;
 }
 
-/* Valid "media_transport" values: raw shared-memory pixels where possible,
- * PNG everywhere, or auto (the default: raw locally, PNG otherwise). */
-static int media_transport_is_valid(const char *value) {
-    if (value == NULL) return 0;
-    return strcmp(value, "auto") == 0 || strcmp(value, "raw") == 0 || strcmp(value, "png") == 0;
-}
-
 static int config_set_defaults(agent_config_t *config)
 {
     if (!config) return -1;
@@ -407,20 +400,6 @@ int config_load_from_file(const char *filepath)
         }
     }
 
-    item = cJSON_GetObjectItem(json, "media_transport");
-    if (cJSON_IsString(item)) {
-        if (media_transport_is_valid(item->valuestring)) {
-            new_val = strdup(item->valuestring);
-            if (new_val) {
-                free(g_config->media_transport);
-                g_config->media_transport = new_val;
-            }
-        } else {
-            LOG_WARN("Ignoring invalid \"media_transport\" value %s; expected one of auto, raw, png",
-                     item->valuestring);
-        }
-    }
-
     item = cJSON_GetObjectItem(json, "context_window");
     if (cJSON_IsNumber(item) && item->valueint > 0) {
         g_config->context_window = item->valueint;
@@ -537,8 +516,6 @@ int config_save_to_file(const char *filepath)
         cJSON_AddStringToObject(json, "theme", g_config->theme);
     if (g_config->color)
         cJSON_AddStringToObject(json, "color", g_config->color);
-    if (g_config->media_transport)
-        cJSON_AddStringToObject(json, "media_transport", g_config->media_transport);
     if (g_config->keybindings_json) {
         cJSON *keybindings = cJSON_Parse(g_config->keybindings_json);
         if (keybindings) cJSON_AddItemToObject(json, "keybindings", keybindings);
@@ -701,7 +678,6 @@ void config_cleanup(void)
     free(g_config->config_file_path);
     free(g_config->theme);
     free(g_config->color);
-    free(g_config->media_transport);
     free(g_config->keybindings_json);
     free_model_configs(g_config);
     free_plugin_unrestricted(g_config);
@@ -755,15 +731,6 @@ int config_set(const char *key, const char *value)
             g_config->effort = new_val;
         } else {
             LOG_WARN("Ignoring invalid \"effort\" value %s; expected one of low, medium, high, xhigh, max",
-                     new_val);
-            free(new_val);
-        }
-    } else if (strcmp(key, "media_transport") == 0) {
-        if (new_val == NULL || media_transport_is_valid(new_val)) {
-            free(g_config->media_transport);
-            g_config->media_transport = new_val;
-        } else {
-            LOG_WARN("Ignoring invalid \"media_transport\" value %s; expected one of auto, raw, png",
                      new_val);
             free(new_val);
         }
@@ -857,8 +824,6 @@ const char* config_get_string(const char *key)
         return g_config->theme;
     } else if (strcmp(key, "color") == 0) {
         return g_config->color;
-    } else if (strcmp(key, "media_transport") == 0) {
-        return g_config->media_transport;
     }
 
     return NULL;

@@ -171,8 +171,8 @@ MediaTheme media_theme_from(const Theme& theme) {
     return t;
 }
 
-FrameHost::FrameHost(MediaHostConfig config, MediaTransport transport)
-    : cfg_(config), transport_(transport) {}
+FrameHost::FrameHost(MediaHostConfig config, MediaTransport transport, size_t max_held_bytes)
+    : cfg_(config), transport_(transport), max_held_bytes_(max_held_bytes) {}
 
 FrameHost::~FrameHost() = default;
 
@@ -240,10 +240,9 @@ MediaCaps FrameHost::compute_caps() const {
     MediaCaps caps;
     caps.remote = cfg_.remote || cfg_.tmux;
     caps.graphics_kitty = cfg_.terminal_graphics && probe_ == ProbeState::Kitty;
-    if (!caps.graphics_kitty) return caps;
-    caps.shm = !caps.remote && cfg_.shm_available;
-    caps.raw = caps.shm && cfg_.transport != MediaTransportPreference::Png;
-    caps.png = true;
+    /* PNG passthrough is the only transport: shm and raw are protocol-shape
+     * constants, always false, never computed. */
+    caps.png = caps.graphics_kitty;
     return caps;
 }
 
@@ -447,7 +446,7 @@ bool FrameHost::within_budget(const MediaView& incoming_view, size_t incoming_by
          * held bytes are not part of the total it has to fit into. */
         if (up.get() != &incoming_view) total += up->pending.held_bytes();
     }
-    while (total + incoming_bytes > kMaxHeldBytes) {
+    while (total + incoming_bytes > max_held_bytes_) {
         MediaView* oldest = nullptr;
         for (auto& up : views_) {
             MediaView& v = *up;
@@ -458,7 +457,7 @@ bool FrameHost::within_budget(const MediaView& incoming_view, size_t incoming_by
         total -= oldest->placed.held_bytes();
         oldest->placed = ImageBuffer{};
     }
-    return total + incoming_bytes <= kMaxHeldBytes;
+    return total + incoming_bytes <= max_held_bytes_;
 }
 
 FrameIngestResult FrameHost::ingest_image(std::string_view view, uint64_t frame, ImageBuffer buffer, int cols,
@@ -479,18 +478,9 @@ FrameIngestResult FrameHost::ingest_image(std::string_view view, uint64_t frame,
         return FrameIngestResult::DroppedBadFormat;
     }
 
-    if (buffer.format == ImageFormat::Png) {
-        if (!valid_png_base64(buffer.base64)) {
-            ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-            return FrameIngestResult::DroppedBadFormat;
-        }
-    } else {
-        const int bpp = image_bpp(buffer.format);
-        const size_t need = (size_t)buffer.width * (size_t)buffer.height * (size_t)bpp;
-        if (bpp == 0 || need > kMaxShmBytes || buffer.pixels.size() != need) {
-            ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-            return FrameIngestResult::DroppedBadFormat;
-        }
+    if (!valid_png_base64(buffer.base64)) {
+        ack_queue_.push_back({v->plugin, v->id, frame, false, false});
+        return FrameIngestResult::DroppedBadFormat;
     }
 
     if (cw_ > 0 && ch_ > 0) {
@@ -521,79 +511,16 @@ FrameIngestResult FrameHost::ingest_image(std::string_view view, uint64_t frame,
     return FrameIngestResult::Accepted;
 }
 
-FrameIngestResult FrameHost::ingest_shm_frame(std::string_view view, uint64_t frame, std::string_view suffix,
-                                              std::string_view format, int width, int height, int cols, int rows) {
-    MediaView* v = find(view);
-    if (!v) return FrameIngestResult::NoView;
-
-    if (!shm_valid_name(suffix)) {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, true});
-        emit_close(*v, "bad shm name");
-        close_view(view);
-        return FrameIngestResult::DroppedBadName;
-    }
-
-    if (!cfg_.terminal_graphics || probe_ == ProbeState::None || (v->geometry_known && !v->visible)) {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-        return FrameIngestResult::DroppedHidden;
-    }
-
-    ImageFormat fmt = ImageFormat::Rgb;
-    if (format == "rgb") {
-        fmt = ImageFormat::Rgb;
-    } else if (format == "rgba") {
-        fmt = ImageFormat::Rgba;
-    } else {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-        return FrameIngestResult::DroppedBadFormat;
-    }
-    if (width <= 0 || height <= 0 || width > kMaxFrameDimension || height > kMaxFrameDimension || cols <= 0 ||
-        rows <= 0) {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-        return FrameIngestResult::DroppedBadFormat;
-    }
-    const size_t expected = (size_t)width * (size_t)height * (size_t)image_bpp(fmt);
-    if (expected > kMaxShmBytes) {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-        return FrameIngestResult::DroppedBadFormat;
-    }
-
-    ImageBuffer buffer;
-    buffer.width = width;
-    buffer.height = height;
-    buffer.format = fmt;
-    const ShmResult copied = shm_open_and_copy(suffix, expected, &buffer);
-    if (copied != ShmResult::Ok) {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, true});
-        emit_refresh(*v);
-        return FrameIngestResult::DroppedShm;
-    }
-    return ingest_image(view, frame, std::move(buffer), cols, rows);
-}
-
-FrameIngestResult FrameHost::ingest_shm_copy_failure(std::string_view view, uint64_t frame, ShmResult copy) {
+FrameIngestResult FrameHost::reject_frame_transport(std::string_view view, uint64_t frame) {
     MediaView* v = find(view);
     if (!v) return FrameIngestResult::NoView;
     ack_queue_.push_back({v->plugin, v->id, frame, false, true});
-    if (copy == ShmResult::BadName) {
-        emit_close(*v, "bad shm name");
-        close_view(view);
-        return FrameIngestResult::DroppedBadName;
-    }
-    emit_refresh(*v);
-    return FrameIngestResult::DroppedShm;
+    return FrameIngestResult::DroppedTransport;
 }
 
 FrameIngestResult FrameHost::ingest_png_frame(std::string_view view, uint64_t frame, std::string_view base64,
                                               int width, int height, int cols, int rows) {
-    MediaView* v = find(view);
-    if (!v) return FrameIngestResult::NoView;
-    if (!valid_png_base64(base64)) {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-        return FrameIngestResult::DroppedBadFormat;
-    }
     ImageBuffer buffer;
-    buffer.format = ImageFormat::Png;
     buffer.base64 = std::string(base64);
     buffer.width = width;
     buffer.height = height;
@@ -637,10 +564,6 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
 
     update_geometry(geometry);
     if (views_.empty()) return;  // dormant: no probe, no bytes, no notifications
-    if (cfg_.probe_shm && !shm_probed_) {
-        cfg_.shm_available = shm_available_probe();
-        shm_probed_ = true;
-    }
 
     if (probe_ == ProbeState::NotStarted) {
         if (cfg_.terminal_graphics && !cfg_.dumb_terminal && !cfg_.tmux) {
@@ -780,12 +703,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
                 v.placement.valid = false;
             }
             const ImageBuffer& next = v.pending;
-            if (next.format == ImageFormat::Png) {
-                writer.text(transmit_png(v.image_id, next.base64));
-            } else {
-                transmit_raw(writer, v.image_id, (int)next.format, next.width, next.height,
-                             std::string_view((const char*)next.pixels.data(), next.pixels.size()));
-            }
+            writer.text(transmit_png(v.image_id, next.base64));
             v.image_present = true;
             transmitted_now = true;
             v.placed = std::move(v.pending);
@@ -800,12 +718,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
         } else if (!v.image_present && !v.placed.empty()) {
             writer.text(delete_image(v.image_id));
             const ImageBuffer& kept = v.placed;
-            if (kept.format == ImageFormat::Png) {
-                writer.text(transmit_png(v.image_id, kept.base64));
-            } else {
-                transmit_raw(writer, v.image_id, (int)kept.format, kept.width, kept.height,
-                             std::string_view((const char*)kept.pixels.data(), kept.pixels.size()));
-            }
+            writer.text(transmit_png(v.image_id, kept.base64));
             v.image_present = true;
             transmitted_now = true;
             v.repaint_dirty = true;
