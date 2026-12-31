@@ -10,8 +10,15 @@
  *     least 23 px tall unless --scale is given; 16x34 with no ctty), emits
  *     hello/theme/ladybird, then reads JSONL ops on stdin and writes JSONL
  *     events on stdout.
- *   - open -> layout then a PNG frame; resize -> re-reads the tty and emits
- *     cell + layout; close -> closed; a second theme op -> theme event.
+ *   - open -> layout, a PNG frame and a poster event; resize -> re-reads the
+ *     tty and emits cell + layout; close -> closed; a second theme op -> theme
+ *     event. The poster proves the plugin ignores posters for the model's
+ *     image.
+ *   - snapshot -> a snapshot event carrying `view`, `request` (echoed) and the
+ *     base64 of a tiny 8x6 PNG, with `width`/`height` set to the source
+ *     picture's pixels (1024x768) — not the PNG's. FAKE_TG_NO_SNAPSHOT=1 in
+ *     the environment keeps it silent, and FAKE_TG_NO_FRAME=1 suppresses the
+ *     frame an open would emit (so a test can exercise the no-frame deadline).
  *     The frame is a generated 1200x12 RGBA PNG (fake_png.h): wide enough and
  *     large enough that its base64 line is over the plugin's 64 KiB
  *     TG_LINE_START, so the line-buffer growth path carries it. FAKE_TG_FRAME=
@@ -38,8 +45,9 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-/* Mirror tg_client.c's line cap: an op line longer than this is dropped up to
- * its newline rather than growing the buffer without bound. */
+/* The fixture's own op-line cap (independent of the plugin's 8 MiB event
+ * reader): an op line longer than this is dropped up to its newline rather
+ * than growing the buffer without bound. */
 #define FAKE_TG_LINE_CAP (4u * 1024u * 1024u)
 
 /* The PNG frame: its base64 and the size it was generated at. */
@@ -329,6 +337,29 @@ static void emit_closed(const char *view) {
     emit_json(ev);
 }
 
+static void emit_poster(const char *view, const char *b64, int width, int height) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return;
+    cJSON_AddStringToObject(ev, "event", "poster");
+    cJSON_AddStringToObject(ev, "view", view != NULL ? view : "");
+    cJSON_AddStringToObject(ev, "png", b64);
+    cJSON_AddNumberToObject(ev, "width", width);
+    cJSON_AddNumberToObject(ev, "height", height);
+    emit_json(ev);
+}
+
+static void emit_snapshot(const char *view, unsigned long long request, const char *b64, int width, int height) {
+    cJSON *ev = cJSON_CreateObject();
+    if (ev == NULL) return;
+    cJSON_AddStringToObject(ev, "event", "snapshot");
+    cJSON_AddStringToObject(ev, "view", view != NULL ? view : "");
+    cJSON_AddNumberToObject(ev, "request", (double)request);
+    cJSON_AddStringToObject(ev, "png", b64);
+    cJSON_AddNumberToObject(ev, "width", width);
+    cJSON_AddNumberToObject(ev, "height", height);
+    emit_json(ev);
+}
+
 static void emit_theme_event(const char *scheme, const char *background) {
     cJSON *ev = cJSON_CreateObject();
     if (ev == NULL) return;
@@ -355,7 +386,7 @@ static int json_int(const cJSON *obj, const char *key, int fallback) {
 }
 
 static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned long long *frame_no,
-                        const Frame *png) {
+                        const Frame *png, const char *snap_b64) {
     cJSON *parsed = cJSON_Parse(line);
     cJSON *entry = cJSON_CreateObject();
     if (entry != NULL) {
@@ -383,7 +414,8 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
         const int cols = json_int(parsed, "cols", 1);
         const int rows = json_int(parsed, "rows", 1);
         emit_layout(view, cols, rows);
-        emit_frame(view, ++(*frame_no), cols, rows, png);
+        if (getenv("FAKE_TG_NO_FRAME") == NULL) emit_frame(view, ++(*frame_no), cols, rows, png);
+        emit_poster(view, snap_b64, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
     } else if (strcmp(op, "resize") == 0) {
         const char *view = json_string(parsed, "view", "v1");
         *geom = compute_geom();
@@ -393,6 +425,11 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
         emit_layout(view, json_int(parsed, "cols", 1), json_int(parsed, "rows", 1));
     } else if (strcmp(op, "close") == 0) {
         emit_closed(json_string(parsed, "view", "v1"));
+    } else if (strcmp(op, "snapshot") == 0) {
+        if (getenv("FAKE_TG_NO_SNAPSHOT") == NULL) {
+            emit_snapshot(json_string(parsed, "view", "v1"), (unsigned long long)json_int(parsed, "request", 0),
+                          snap_b64, FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT);
+        }
     }
     /* frames, ack, activity, refresh: logged above, nothing else to do. */
     cJSON_Delete(parsed);
@@ -458,6 +495,20 @@ int main(int argc, char **argv) {
     free(png);
     if (png_b64 == NULL) return 1;
     Frame frame = {.b64 = png_b64, .width = frame_w, .height = frame_h};
+    const size_t snap_raw_size = fake_png_raw_size(FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+    const size_t snap_png_size = fake_png_bytes(FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+    unsigned char *snap_raw = malloc(snap_raw_size);
+    unsigned char *snap_png = malloc(snap_png_size);
+    if (snap_raw == NULL || snap_png == NULL) return 1;
+    fake_png_raw(snap_raw, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+    if (fake_png_build(snap_png, snap_png_size, snap_raw, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT) !=
+        snap_png_size) {
+        return 1;
+    }
+    free(snap_raw);
+    char *snap_b64 = base64_encode(snap_png, snap_png_size);
+    free(snap_png);
+    if (snap_b64 == NULL) return 1;
     int theme_ops = 0;
     unsigned long long frame_no = 0;
 
@@ -518,7 +569,7 @@ int main(int argc, char **argv) {
             *nl = '\0';
             size_t l = strlen(start);
             if (l > 0 && start[l - 1] == '\r') start[l - 1] = '\0';
-            if (start[0] != '\0') handle_line(start, &geom, &theme_ops, &frame_no, &frame);
+            if (start[0] != '\0') handle_line(start, &geom, &theme_ops, &frame_no, &frame, snap_b64);
             start = nl + 1;
         }
         const size_t consumed = (size_t)(start - buf);
@@ -530,5 +581,6 @@ int main(int argc, char **argv) {
     }
     free(buf);
     free(png_b64);
+    free(snap_b64);
     return 0;
 }

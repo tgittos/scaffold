@@ -1,13 +1,22 @@
 /*
- * media plugin — renders web pages, charts and images as live media blocks
- * through tgk's `tg serve` (protocol 1.3, pinned v0.2.0).
+ * media plugin — renders web pages, charts and images as media views through
+ * tgk's `tg serve` (protocol 1.3, pinned v0.2.0).
  *
- * Commands: /web <url>, /chart <json>, /image <path>. Each allocates a view,
- * asks core for a block with media/open, and replies at once; frames come back
- * later as media/frame notifications (PNG only: tg's `frames {as:"png"}`).
+ * Tools (no slash commands): media_chart, media_web, media_image and
+ * media_close, registered by core as plugin_media_media_*. A tool call with
+ * `snapshot: true` sends tg a `snapshot` op, waits for its `snapshot` event in
+ * a nested poll (4 s deadline, inside core's 5 s tool cap), writes the PNG
+ * under $SCAFFOLD_HOME/cache/media-snapshots/ and replies with the image.path
+ * JSON that makes the model receive it as an image attachment.
  *
  * Single-threaded: one poll() over stdin (core's requests and its media notifications)
  * and tg serve's stdout (events). No threads, no shm.
+ *
+ * Modes: in `repl` the tools open, close and snapshot views in the transcript;
+ * in every other mode (`oneshot`, `json`, `subagent`, `worker`, `supervisor`)
+ * there is no transcript block, so only `snapshot: true` works and it runs
+ * headless: tg is spawned on a fixed-geometry pty, no media/open is sent, no
+ * frame reaches core, and the view is closed after the snapshot.
  *
  * The plugin is started with soft = 30 s / 512 MB / 50 MB and unlimited hard
  * limits (core's `media` gate in the `plugin_unrestricted` policy, D2), and
@@ -25,11 +34,13 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cJSON.h>
 
 #include "media_views.h"
+#include "snapshot.h"
 #include "tg_client.h"
 #include "tg_probe.h"
 
@@ -43,6 +54,23 @@
 /* tg's PNG frame size cap; it downscales/compresses to fit. */
 #define MEDIA_PNG_LIMIT 2097152L
 
+/* The width a snapshot asks tg to render at (tg clamps 64..4096, default 1280;
+ * it never upscales, so a narrow view is sent at its own size). */
+#define SNAPSHOT_WIDTH 1024
+
+/* The snapshot wait: inside core's 5 s plugin tool cap (PLUGIN_TIMEOUT_MS),
+ * leaving headroom for tg to answer or the held-frame fallback to reply. */
+#define SNAPSHOT_DEADLINE_MS 4000
+
+/* Headless (non-repl) snapshot geometry (D18): 100x40 cells of 12x23 px ->
+ * cell 12x23, ratio 2.0; the view opens at 100x30. */
+#define HEADLESS_TERM_COLS 100
+#define HEADLESS_TERM_ROWS 40
+#define HEADLESS_CW 12
+#define HEADLESS_CH 23
+#define HEADLESS_VIEW_COLS 100
+#define HEADLESS_VIEW_ROWS 30
+
 /* Core's requests are one short line; a bigger line is discarded. */
 #define INPUT_CAP (1024u * 1024u)
 
@@ -52,6 +80,7 @@ static char g_mode[32];
 static int g_repl_mode;
 static char g_tg_path[4096];
 static char g_cache_dir[4096];
+static char g_snap_dir[4096];
 static char g_log_path[4096];
 static TgClient *g_tg;
 static int g_hello;        /* hello received and its protocol accepted */
@@ -70,15 +99,25 @@ static int g_motion = 1;
 static int g_ladybird_missing;
 static char g_cap_status[16]; /* the last status reported to core */
 static char g_cap_hint[256];
+static unsigned long long g_snapshot_request; /* per-plugin snapshot request counter */
+static char g_tg_failure[256];                /* why tg (or a view) went away while a snapshot waited */
 
 /* SIGTERM/SIGINT end the loop so tg serve is killed and reaped; it does its
  * own setsid(), so core's process-group signal never reaches it. */
 static volatile sig_atomic_t g_stop;
 
+static long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static void on_stop_signal(int signo) {
     (void)signo;
     g_stop = 1;
 }
+
+static void tg_hooks_init(TgClientHooks *hooks);
 
 /* --- Output --- */
 
@@ -129,6 +168,19 @@ static void respond_error(const cJSON *id, int code, const char *message) {
     if (error != NULL) {
         cJSON_AddNumberToObject(error, "code", code);
         cJSON_AddStringToObject(error, "message", message);
+    }
+    send_json(root);
+}
+
+/* A tool/execute reply: {"success":bool,"result":"<text>"}. The text is
+ * exactly what the model receives. */
+static void tool_reply(const cJSON *id, int success, const char *text) {
+    cJSON *root = response_for(id);
+    if (root == NULL) return;
+    cJSON *result = cJSON_AddObjectToObject(root, "result");
+    if (result != NULL) {
+        cJSON_AddBoolToObject(result, "success", success ? 1 : 0);
+        cJSON_AddStringToObject(result, "result", text != NULL ? text : "");
     }
     send_json(root);
 }
@@ -247,6 +299,13 @@ static int bool_of(const cJSON *obj, const char *key) {
     return cJSON_IsTrue(it);
 }
 
+static char *dup_string(const char *text) {
+    const size_t len = strlen(text);
+    char *out = malloc(len + 1);
+    if (out != NULL) memcpy(out, text, len + 1);
+    return out;
+}
+
 /* --- Paths --- */
 
 static void mkdir_parents(const char *path) {
@@ -260,8 +319,8 @@ static void mkdir_parents(const char *path) {
     }
 }
 
-/* $SCAFFOLD_HOME, else $HOME/.local/scaffold: tg's poster cache dir and the
- * file its stderr is appended to. */
+/* $SCAFFOLD_HOME, else $HOME/.local/scaffold: tg's poster cache dir, the
+ * snapshot dir and the file tg's stderr is appended to. */
 static void resolve_paths(void) {
     const char *home = getenv("SCAFFOLD_HOME");
     char base[4096];
@@ -272,6 +331,7 @@ static void resolve_paths(void) {
         snprintf(base, sizeof(base), "%s/.local/scaffold", user != NULL && user[0] != '\0' ? user : "/tmp");
     }
     snprintf(g_cache_dir, sizeof(g_cache_dir), "%.4000s/cache/tgk-posters", base);
+    snprintf(g_snap_dir, sizeof(g_snap_dir), "%.4000s/cache/media-snapshots", base);
     snprintf(g_log_path, sizeof(g_log_path), "%.4000s/logs/tg-serve.log", base);
     mkdir_parents(g_log_path);
     mkdir_parents(g_cache_dir);
@@ -281,7 +341,7 @@ static void resolve_paths(void) {
 /* --- Capability --- */
 
 /* Probe every time: `tg` is looked up on PATH and asked for its version, so a
- * tg installed while scaffold runs is picked up by the next command. */
+ * tg installed while scaffold runs is picked up by the next tool call. */
 static int capability(const char **status, const char **hint) {
     static char hint_buf[256];
     if (!tg_probe_path(g_tg_path, sizeof(g_tg_path))) {
@@ -309,7 +369,7 @@ static int capability(const char **status, const char **hint) {
 
 /* Tell core whenever the capability state changed since the last report.
  * core's ui_media_status needs no view, so a change seen before any
- * media/open (e.g. tg installed mid-session, then /web) still reaches it. */
+ * media/open still reaches it. */
 static void report_capability(const char *status, const char *hint) {
     if (strcmp(status, g_cap_status) == 0 && strcmp(hint, g_cap_hint) == 0) return;
     snprintf(g_cap_status, sizeof(g_cap_status), "%s", status);
@@ -318,8 +378,6 @@ static void report_capability(const char *status, const char *hint) {
 }
 
 /* --- tg client --- */
-
-static void tg_hooks_init(TgClientHooks *hooks);
 
 static int ensure_tg_client(char *err, size_t errlen) {
     if (g_tg != NULL) return 0;
@@ -347,6 +405,22 @@ static int start_tg_serve(char *err, size_t errlen) {
     return 0;
 }
 
+/* A non-repl session has no terminal geometry to inherit: tg gets the fixed
+ * headless pty (100x40 cells of 12x23 px). */
+static int start_tg_serve_headless(char *err, size_t errlen) {
+    if (ensure_tg_client(err, errlen) != 0) return -1;
+    if (tg_client_running(g_tg)) return 0;
+    g_hello = 0;
+    g_frames_sent = 0;
+    if (tg_client_start(g_tg, HEADLESS_TERM_COLS, HEADLESS_TERM_ROWS, HEADLESS_CW, HEADLESS_CH, err, errlen) != 0)
+        return -1;
+    g_pty_cols = HEADLESS_TERM_COLS;
+    g_pty_rows = HEADLESS_TERM_ROWS;
+    g_pty_cw = HEADLESS_CW;
+    g_pty_ch = HEADLESS_CH;
+    return 0;
+}
+
 /* D1: the pty winsize carries the terminal geometry only, and is set only
  * when that geometry changed, so a block-only resize never touches tg's cell
  * size. Call before sending tg a resize: tg re-reads /dev/tty on the resize
@@ -363,7 +437,11 @@ static void apply_pty_winsize(void) {
 
 static void send_view_open(MediaView *view) {
     if (view == NULL || view->opened || !g_hello || g_tg == NULL) return;
-    if (tg_client_send_open(g_tg, view->id, view->spec, view->cols, view->rows) == 0) view->opened = true;
+    if (!view->graphics && !view->wants_snapshot) return;
+    if (tg_client_send_open(g_tg, view->id, view->spec, view->cols, view->rows,
+                            view->hidden_activity ? "hidden" : "visible") == 0) {
+        view->opened = true;
+    }
 }
 
 /* Close every view core still shows, then forget it. */
@@ -371,15 +449,16 @@ static void close_all_views(const char *reason) {
     for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
         MediaView *view = media_views_at(i);
         if (view == NULL) continue;
-        emit_close(view->id, reason);
+        if (!view->headless) emit_close(view->id, reason);
         media_views_free(view);
     }
 }
 
 /* D15: a tg serve that speaks another protocol fails every view; close them
  * and report the capability as partial so core shows why, and the next
- * command re-probes tg from PATH. */
+ * tool call re-probes tg from PATH. */
 static void protocol_failed(const char *message) {
+    snprintf(g_tg_failure, sizeof(g_tg_failure), "%s", message);
     send_notice("%s", message);
     report_capability("partial", message);
     close_all_views("tg protocol mismatch");
@@ -405,6 +484,7 @@ static void on_hello(void *ctx, const char *protocol, const char *version) {
         return;
     }
     g_hello = 1;
+    g_tg_failure[0] = '\0';
     /* Theme first, then the one frames op, then the opens (D17, D5). */
     tg_client_send_theme(g_tg, g_scheme, g_background[0] != '\0' ? g_background : NULL, g_motion);
     if (!g_frames_sent) {
@@ -413,7 +493,8 @@ static void on_hello(void *ctx, const char *protocol, const char *version) {
     }
     for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
         MediaView *view = media_views_at(i);
-        if (view != NULL && view->ready && view->graphics) send_view_open(view);
+        if (view == NULL || !view->ready) continue;
+        if (view->graphics || view->wants_snapshot) send_view_open(view);
     }
 }
 
@@ -423,6 +504,7 @@ static void on_layout(void *ctx, const char *view_id, int cols, int rows) {
     if (view == NULL) return;
     view->cols = cols;
     view->rows = rows;
+    if (view->headless || !view->graphics) return; /* no core block is driven */
     emit_layout(view->id, cols, rows);
 }
 
@@ -431,6 +513,9 @@ static void on_frame(void *ctx, const char *view_id, unsigned long long frame, c
     (void)ctx;
     MediaView *view = media_views_find(view_id);
     if (view == NULL) return;
+    /* Keep the newest frame for the snapshot deadline fallback (D18). */
+    media_views_hold_frame(view, png, width, height, frame);
+    if (view->headless || !view->graphics) return; /* frames are not shown */
     emit_frame(view->id, frame, png, width, height, cols, rows);
 }
 
@@ -438,22 +523,25 @@ static void on_closed(void *ctx, const char *view_id) {
     (void)ctx;
     MediaView *view = media_views_find(view_id);
     if (view == NULL) return;
-    char copy[8];
+    char copy[sizeof(view->id)];
     snprintf(copy, sizeof(copy), "%s", view->id);
+    const bool headless = view->headless;
     media_views_free(view);
-    emit_close(copy, "closed");
+    if (!headless) emit_close(copy, "closed");
 }
 
 static void on_error(void *ctx, const char *view_id, const char *message, int fatal) {
     (void)ctx;
     send_notice("%s", message);
     if (!fatal || view_id == NULL) return;
+    snprintf(g_tg_failure, sizeof(g_tg_failure), "%s", message);
     MediaView *view = media_views_find(view_id);
     if (view == NULL) return;
-    char copy[8];
+    char copy[sizeof(view->id)];
     snprintf(copy, sizeof(copy), "%s", view->id);
+    const bool headless = view->headless;
     media_views_free(view);
-    emit_close(copy, message);
+    if (!headless) emit_close(copy, message);
 }
 
 static void on_ladybird(void *ctx, int ok, const char *message) {
@@ -469,14 +557,52 @@ static void on_ladybird(void *ctx, int ok, const char *message) {
     snprintf(hint, sizeof(hint), "%s",
              message != NULL && message[0] != '\0'
                  ? message
-                 : "tg's web renderer (Ladybird) is unavailable; /image and /chart still work");
+                 : "tg's web renderer (Ladybird) is unavailable; media_image and media_chart still work");
     emit_status("partial", hint);
+}
+
+/* A snapshot event: routed to the view's pending request by (view, request);
+ * a late answer for a request already given up on (or another view's) is
+ * ignored. */
+static void on_snapshot(void *ctx, const char *view_id, unsigned long long request, const char *png, int width,
+                        int height) {
+    (void)ctx;
+    MediaView *view = media_views_find(view_id);
+    if (view == NULL || view->snap_request == 0 || view->snap_state != 0 ||
+        (unsigned long long)view->snap_request != request) {
+        return;
+    }
+    char *copy = dup_string(png);
+    if (copy == NULL) {
+        view->snap_state = 2;
+        snprintf(view->snap_error, sizeof(view->snap_error), "out of memory");
+        return;
+    }
+    free(view->snap_png);
+    view->snap_png = copy;
+    view->snap_width = width;
+    view->snap_height = height;
+    view->snap_state = 1;
+}
+
+/* An over-long line while a snapshot waits fails that snapshot with a
+ * message; tg_client resyncs at the next newline. */
+static void on_line_dropped(void *ctx, size_t cap) {
+    (void)ctx;
+    for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
+        MediaView *view = media_views_at(i);
+        if (view == NULL || view->snap_request == 0 || view->snap_state != 0) continue;
+        view->snap_state = 2;
+        snprintf(view->snap_error, sizeof(view->snap_error),
+                 "snapshot of view %s failed: tg serve sent a line over %zu bytes", view->id, cap);
+    }
 }
 
 static void on_exit(void *ctx) {
     (void)ctx;
     g_hello = 0;
     g_frames_sent = 0;
+    snprintf(g_tg_failure, sizeof(g_tg_failure), "tg serve exited");
     send_notice("tg serve exited");
     close_all_views("tg serve exited");
 }
@@ -490,6 +616,8 @@ static void tg_hooks_init(TgClientHooks *hooks) {
     hooks->on_closed = on_closed;
     hooks->on_error = on_error;
     hooks->on_ladybird = on_ladybird;
+    hooks->on_snapshot = on_snapshot;
+    hooks->on_line_dropped = on_line_dropped;
     hooks->on_exit = on_exit;
 }
 
@@ -514,7 +642,7 @@ static void on_media_theme(const cJSON *params) {
 
 static void on_media_ready(const cJSON *params) {
     MediaView *view = media_views_find(str_of(params, "view"));
-    if (view == NULL) return;
+    if (view == NULL || view->headless) return;
     const cJSON *terminal = cJSON_GetObjectItem(params, "terminal");
     const cJSON *pixels = cJSON_GetObjectItem(params, "pixels");
     const cJSON *caps = cJSON_GetObjectItem(params, "caps");
@@ -538,15 +666,23 @@ static void on_media_ready(const cJSON *params) {
     }
     const char *graphics = str_of(caps, "graphics");
     view->graphics = graphics != NULL && strcmp(graphics, "kitty") == 0 && bool_of(caps, "png");
-    if (!view->graphics) return; /* no tg serve: the block stays a text fallback */
+    if (!view->graphics) {
+        /* A graphics:none sink gets no tg serve for a live view, but a
+         * snapshot:true call still spawns tg to render the PNG (D18): the
+         * block keeps its fallback title, tg's activity is hidden and no
+         * frame or ack reaches core. */
+        if (!view->wants_snapshot) return;
+        view->hidden_activity = true;
+    }
 
     if (g_tg == NULL || !tg_client_running(g_tg)) {
         char err[256];
         if (start_tg_serve(err, sizeof(err)) != 0) {
-            char copy[8];
+            char copy[sizeof(view->id)];
             snprintf(copy, sizeof(copy), "%s", view->id);
+            const bool headless = view->headless;
             media_views_free(view);
-            emit_close(copy, err);
+            if (!headless) emit_close(copy, err);
             send_notice("%s", err);
             return;
         }
@@ -573,41 +709,52 @@ static void on_media_resize(const cJSON *params) {
             g_ch = ch;
         }
     }
+    if (view != NULL && view->headless) return;
     /* The pty winsize first (only when the terminal geometry changed), then
      * the resize: tg re-reads /dev/tty for the resize op, so it sees the new
      * size. A block-only resize sends tg the resize alone. */
     apply_pty_winsize();
-    if (view == NULL) return;
+    if (view == NULL || !view->graphics) return;
     view->cols = int_of(params, "cols");
     view->rows = int_of(params, "rows");
     if (view->opened && g_tg != NULL) tg_client_send_resize(g_tg, view->id, view->cols, view->rows);
 }
 
 static void on_media_ack(const cJSON *params) {
-    const char *view = str_of(params, "view");
-    if (view == NULL || g_tg == NULL || !tg_client_running(g_tg)) return;
-    tg_client_send_ack(g_tg, view, u64_of(params, "frame"), bool_of(params, "shown"), bool_of(params, "credit"));
+    MediaView *view = media_views_find(str_of(params, "view"));
+    if (view == NULL || view->headless || !view->graphics) return; /* hidden or headless views send no acks */
+    if (g_tg == NULL || !tg_client_running(g_tg)) return;
+    tg_client_send_ack(g_tg, view->id, u64_of(params, "frame"), bool_of(params, "shown"), bool_of(params, "credit"));
 }
 
 static void on_media_activity(const cJSON *params) {
-    const char *view = str_of(params, "view");
+    MediaView *view = media_views_find(str_of(params, "view"));
     const char *activity = str_of(params, "activity");
-    if (view == NULL || activity == NULL || g_tg == NULL || !tg_client_running(g_tg)) return;
-    tg_client_send_activity(g_tg, view, activity);
+    if (view == NULL || view->headless || !view->graphics || activity == NULL) return;
+    if (g_tg == NULL || !tg_client_running(g_tg)) return;
+    tg_client_send_activity(g_tg, view->id, activity);
 }
 
 static void on_media_refresh(const cJSON *params) {
-    const char *view = str_of(params, "view");
-    if (view == NULL || g_tg == NULL || !tg_client_running(g_tg)) return;
-    tg_client_send_refresh(g_tg, view);
+    MediaView *view = media_views_find(str_of(params, "view"));
+    if (view == NULL || view->headless || !view->graphics) return;
+    if (g_tg == NULL || !tg_client_running(g_tg)) return;
+    tg_client_send_refresh(g_tg, view->id);
 }
 
 static void on_media_close(const cJSON *params) {
     const char *view_id = str_of(params, "view");
     MediaView *view = media_views_find(view_id);
     if (view == NULL) return;
+    const char *reason = str_of(params, "reason");
     if (view->opened && g_tg != NULL && tg_client_running(g_tg)) tg_client_send_close(g_tg, view->id);
+    char copy[sizeof(view->id)];
+    snprintf(copy, sizeof(copy), "%s", view->id);
     media_views_free(view);
+    /* A media/close with a reason is core refusing or dropping the view (the
+     * 4-view cap, no terminal graphics, a frame too large): report it and
+     * forget the view, so a later media_close on it answers "no such view". */
+    if (reason != NULL && reason[0] != '\0') send_notice("view %s closed: %s", copy, reason);
 }
 
 static void handle_notification(const char *method, const cJSON *params) {
@@ -630,172 +777,6 @@ static void handle_notification(const char *method, const cJSON *params) {
     }
 }
 
-/* --- Requests --- */
-
-static cJSON *manifest(void) {
-    cJSON *result = cJSON_CreateObject();
-    if (result == NULL) return NULL;
-    cJSON_AddStringToObject(result, "name", "media");
-    cJSON_AddNumberToObject(result, "protocol_version", MIN_PROTOCOL_VERSION);
-#ifdef PLUGIN_VERSION
-    cJSON_AddStringToObject(result, "version", PLUGIN_VERSION);
-#else
-    cJSON_AddStringToObject(result, "version", "0.0.0");
-#endif
-    cJSON_AddStringToObject(result, "description",
-                            "Renders web pages, charts and images as live media blocks in the transcript (tgk)");
-    cJSON *commands = cJSON_AddArrayToObject(result, "commands");
-    static const struct {
-        const char *name;
-        const char *description;
-    } kCommands[] = {
-        {"web", "Show a web page in the transcript: /web <url>"},
-        {"chart", "Render an ECharts option as a chart block: /chart <json>"},
-        {"image", "Show an image file in the transcript: /image <path>"},
-    };
-    for (size_t i = 0; commands != NULL && i < sizeof(kCommands) / sizeof(kCommands[0]); i++) {
-        cJSON *command = cJSON_CreateObject();
-        if (command == NULL) continue;
-        cJSON_AddStringToObject(command, "name", kCommands[i].name);
-        cJSON_AddStringToObject(command, "description", kCommands[i].description);
-        cJSON_AddBoolToObject(command, "turn", 0);
-        cJSON_AddItemToArray(commands, command);
-    }
-    const char *status = "missing";
-    const char *hint = "";
-    capability(&status, &hint);
-    snprintf(g_cap_status, sizeof(g_cap_status), "%s", status);
-    snprintf(g_cap_hint, sizeof(g_cap_hint), "%s", hint);
-    cJSON *capabilities = cJSON_AddObjectToObject(result, "capabilities");
-    cJSON *media = capabilities != NULL ? cJSON_AddObjectToObject(capabilities, "media") : NULL;
-    if (media != NULL) {
-        cJSON_AddStringToObject(media, "status", status);
-        if (hint[0] != '\0') cJSON_AddStringToObject(media, "hint", hint);
-    }
-    return result;
-}
-
-static void handle_initialize(const cJSON *id, const cJSON *params) {
-    const double host = cJSON_GetNumberValue(cJSON_GetObjectItem(params, "protocol_version"));
-    if (!(host >= MIN_PROTOCOL_VERSION)) {
-        respond_error(id, -32602, "needs a newer scaffold (plugin protocol 3); run scaffold --update");
-        return;
-    }
-    const char *mode = str_of(params, "mode");
-    snprintf(g_mode, sizeof(g_mode), "%s", mode != NULL ? mode : "");
-    g_repl_mode = mode != NULL && strcmp(mode, "repl") == 0;
-    cJSON *root = response_for(id);
-    if (root == NULL) return;
-    cJSON_AddItemToObject(root, "result", manifest());
-    send_json(root);
-}
-
-static void trim_arg(const char *args, char *out, size_t len) {
-    if (args == NULL) args = "";
-    while (*args == ' ' || *args == '\t') args++;
-    size_t n = strlen(args);
-    while (n > 0 && (args[n - 1] == ' ' || args[n - 1] == '\t')) n--;
-    if (n >= len) n = len - 1;
-    memcpy(out, args, n);
-    out[n] = '\0';
-}
-
-static void command_result_error(const cJSON *id, const char *message) {
-    cJSON *root = response_for(id);
-    if (root == NULL) return;
-    cJSON *result = cJSON_AddObjectToObject(root, "result");
-    if (result != NULL) cJSON_AddStringToObject(result, "error", message);
-    send_json(root);
-}
-
-static void command_result_output(const cJSON *id, const char *message) {
-    cJSON *root = response_for(id);
-    if (root == NULL) return;
-    cJSON *result = cJSON_AddObjectToObject(root, "result");
-    if (result != NULL) cJSON_AddStringToObject(result, "output", message);
-    send_json(root);
-}
-
-static void handle_command(const cJSON *id, const cJSON *params) {
-    const char *name = str_of(params, "name");
-    char args[8192];
-    trim_arg(str_of(params, "args"), args, sizeof(args));
-    if (name == NULL || (strcmp(name, "web") != 0 && strcmp(name, "chart") != 0 && strcmp(name, "image") != 0)) {
-        command_result_error(id, "unknown command");
-        return;
-    }
-    if (!g_repl_mode) {
-        command_result_error(id, "media views need an interactive terminal session");
-        return;
-    }
-    const char *status = "missing";
-    const char *hint = "";
-    const int ready = capability(&status, &hint);
-    report_capability(status, hint);
-    if (!ready) {
-        command_result_error(id, hint);
-        return;
-    }
-
-    char err[256];
-    err[0] = '\0';
-    char *spec = NULL;
-    char *title = NULL;
-    MediaKind kind = MEDIA_KIND_WEB;
-    char reply[256];
-    if (strcmp(name, "web") == 0) {
-        kind = MEDIA_KIND_WEB;
-        spec = media_spec_web(args, err, sizeof(err));
-        if (spec != NULL) title = media_title_web(args);
-        snprintf(reply, sizeof(reply), "opening %.200s", args);
-    } else if (strcmp(name, "chart") == 0) {
-        kind = MEDIA_KIND_CHART;
-        spec = media_spec_chart(args, err, sizeof(err));
-        if (spec != NULL) title = media_title_chart();
-        snprintf(reply, sizeof(reply), "rendering chart");
-    } else {
-        kind = MEDIA_KIND_IMAGE;
-        spec = media_spec_image(args, err, sizeof(err));
-        if (spec != NULL) title = media_title_image(args);
-        snprintf(reply, sizeof(reply), "showing %.200s", args);
-    }
-    if (spec == NULL || title == NULL) {
-        free(spec);
-        free(title);
-        command_result_error(id, err[0] != '\0' ? err : "out of memory");
-        return;
-    }
-    MediaView *view = media_views_alloc(kind, spec, title);
-    if (view == NULL) {
-        free(spec);
-        free(title);
-        command_result_error(id, "all 4 media views are in use; close one first");
-        return;
-    }
-    emit_open(view);
-    char output[300];
-    snprintf(output, sizeof(output), "%s in view %s", reply, view->id);
-    command_result_output(id, output);
-}
-
-static void handle_shutdown(const cJSON *id) {
-    cJSON *root = response_for(id);
-    if (root != NULL) {
-        cJSON *result = cJSON_AddObjectToObject(root, "result");
-        if (result != NULL) cJSON_AddBoolToObject(result, "ok", 1);
-        send_json(root);
-    }
-    /* Close every open view first so tg drops their cached posters. */
-    for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
-        MediaView *view = media_views_at(i);
-        if (view != NULL && view->opened && g_tg != NULL && tg_client_running(g_tg)) {
-            tg_client_send_close(g_tg, view->id);
-        }
-    }
-    tg_client_stop(g_tg);
-    media_views_reset();
-}
-
 /* --- Input --- */
 
 typedef struct {
@@ -804,6 +785,8 @@ typedef struct {
     size_t cap;
     int skipping;
 } LineReader;
+
+static LineReader g_reader;
 
 static void reader_init(LineReader *r) {
     r->cap = 65536;
@@ -866,6 +849,387 @@ static int reader_fill(LineReader *r) {
     return 0;
 }
 
+/* --- Requests --- */
+
+static cJSON *manifest(void) {
+    cJSON *result = cJSON_CreateObject();
+    if (result == NULL) return NULL;
+    cJSON_AddStringToObject(result, "name", "media");
+    cJSON_AddNumberToObject(result, "protocol_version", MIN_PROTOCOL_VERSION);
+#ifdef PLUGIN_VERSION
+    cJSON_AddStringToObject(result, "version", PLUGIN_VERSION);
+#else
+    cJSON_AddStringToObject(result, "version", "0.0.0");
+#endif
+    cJSON_AddStringToObject(result, "description", "Renders web pages, charts and images as media views in the transcript (tgk)");
+    cJSON *tools = cJSON_AddArrayToObject(result, "tools");
+    if (tools != NULL) {
+        static const struct {
+            const char *name;
+            const char *description;
+            const char *primary;
+            const char *primary_type;
+            const char *primary_desc;
+            int open;
+        } kTools[] = {
+            {"media_chart",
+             "Render an ECharts option as a chart view in the transcript (needs tgk's tg). Pass snapshot: true to get "
+             "the rendered chart back as an image.",
+             "spec", "object", "ECharts option: a JSON object, or a JSON string holding one", 1},
+            {"media_web",
+             "Open a web page as a view in the transcript (needs tgk's tg). Pass snapshot: true to get the rendered "
+             "page back as an image.",
+             "url", "string", "Page URL (http:// or https://)", 1},
+            {"media_image",
+             "Show an image file as a view in the transcript (needs tgk's tg). Pass snapshot: true to get the rendered "
+             "view back as an image.",
+             "path", "string", "Path to an image file, relative to the working directory or absolute", 1},
+            {"media_close", "Close a media view opened with media_chart, media_web or media_image.", "view", "string",
+             "View id from the open reply, e.g. chart-1", 0},
+        };
+        for (size_t i = 0; i < sizeof(kTools) / sizeof(kTools[0]); i++) {
+            cJSON *tool = cJSON_CreateObject();
+            if (tool == NULL) continue;
+            cJSON_AddStringToObject(tool, "name", kTools[i].name);
+            cJSON_AddStringToObject(tool, "description", kTools[i].description);
+            cJSON *params = cJSON_AddArrayToObject(tool, "parameters");
+            if (params != NULL) {
+                cJSON *primary = cJSON_CreateObject();
+                if (primary != NULL) {
+                    cJSON_AddStringToObject(primary, "name", kTools[i].primary);
+                    cJSON_AddStringToObject(primary, "type", kTools[i].primary_type);
+                    cJSON_AddStringToObject(primary, "description", kTools[i].primary_desc);
+                    cJSON_AddBoolToObject(primary, "required", 1);
+                    cJSON_AddItemToArray(params, primary);
+                }
+                if (kTools[i].open) {
+                    cJSON *title = cJSON_CreateObject();
+                    if (title != NULL) {
+                        cJSON_AddStringToObject(title, "name", "title");
+                        cJSON_AddStringToObject(title, "type", "string");
+                        cJSON_AddStringToObject(title, "description", "Block title shown in the transcript (optional)");
+                        cJSON_AddBoolToObject(title, "required", 0);
+                        cJSON_AddItemToArray(params, title);
+                    }
+                    cJSON *snapshot = cJSON_CreateObject();
+                    if (snapshot != NULL) {
+                        cJSON_AddStringToObject(snapshot, "name", "snapshot");
+                        cJSON_AddStringToObject(snapshot, "type", "boolean");
+                        cJSON_AddStringToObject(snapshot, "description",
+                                                "Render the view and return its PNG as an image attachment (waits up "
+                                                "to 4 s)");
+                        cJSON_AddBoolToObject(snapshot, "required", 0);
+                        cJSON_AddItemToArray(params, snapshot);
+                    }
+                }
+            }
+            cJSON_AddItemToArray(tools, tool);
+        }
+    }
+    const char *status = "missing";
+    const char *hint = "";
+    capability(&status, &hint);
+    snprintf(g_cap_status, sizeof(g_cap_status), "%s", status);
+    snprintf(g_cap_hint, sizeof(g_cap_hint), "%s", hint);
+    cJSON *capabilities = cJSON_AddObjectToObject(result, "capabilities");
+    cJSON *media = capabilities != NULL ? cJSON_AddObjectToObject(capabilities, "media") : NULL;
+    if (media != NULL) {
+        cJSON_AddStringToObject(media, "status", status);
+        if (hint[0] != '\0') cJSON_AddStringToObject(media, "hint", hint);
+    }
+    return result;
+}
+
+static void handle_initialize(const cJSON *id, const cJSON *params) {
+    const double host = cJSON_GetNumberValue(cJSON_GetObjectItem(params, "protocol_version"));
+    if (!(host >= MIN_PROTOCOL_VERSION)) {
+        respond_error(id, -32602, "needs a newer scaffold (plugin protocol 3); run scaffold --update");
+        return;
+    }
+    const char *mode = str_of(params, "mode");
+    snprintf(g_mode, sizeof(g_mode), "%s", mode != NULL ? mode : "");
+    g_repl_mode = mode != NULL && strcmp(mode, "repl") == 0;
+    cJSON *root = response_for(id);
+    if (root == NULL) return;
+    cJSON_AddItemToObject(root, "result", manifest());
+    send_json(root);
+}
+
+/* --- Tool execution --- */
+
+static int handle_line(const char *line);
+
+/* Nested poll for a pending snapshot: tg's stdout and our own stdin (so
+ * media/ready, media/close and interrupt are still processed) up to
+ * deadline_ms. Returns 0 when the view got its answer or failed, 1 on the
+ * deadline, -1 when the plugin must stop (shutdown, EOF or a signal). */
+static int snapshot_wait(const char *view_id, int deadline_ms) {
+    const long deadline = now_ms() + deadline_ms;
+    for (;;) {
+        if (g_stop) return -1;
+        MediaView *view = media_views_find(view_id);
+        if (view == NULL || view->snap_state != 0) return 0;
+        if (g_hello && !view->opened && view->ready && (view->graphics || view->wants_snapshot)) {
+            send_view_open(view);
+        }
+        if (view->opened && !view->snap_sent && g_tg != NULL) {
+            if (tg_client_send_snapshot(g_tg, view->id, (unsigned long long)view->snap_request, SNAPSHOT_WIDTH) == 0) {
+                view->snap_sent = true;
+            }
+        }
+        const long left = deadline - now_ms();
+        if (left <= 0) return 1;
+        struct pollfd fds[2];
+        int count = 0;
+        fds[count].fd = 0;
+        fds[count].events = POLLIN;
+        fds[count].revents = 0;
+        count++;
+        const int tg_fd = tg_client_fd(g_tg);
+        if (tg_fd >= 0) {
+            fds[count].fd = tg_fd;
+            fds[count].events = POLLIN;
+            fds[count].revents = 0;
+            count++;
+        }
+        const int ready = poll(fds, (nfds_t)count, (int)(left < 250 ? left : 250));
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0) {
+            const int fill = reader_fill(&g_reader);
+            for (;;) {
+                char *line = reader_next(&g_reader);
+                if (line == NULL) break;
+                const int keep = line[0] != '\0' ? handle_line(line) : 1;
+                free(line);
+                if (!keep) return -1;
+            }
+            if (fill == 0) return -1;
+        }
+        if (count > 1 && fds[1].revents != 0) tg_client_pump(g_tg);
+    }
+}
+
+/* Writes the snapshot (or the held-frame deadline fallback) and sends the
+ * tool reply. A headless view is closed in tg and forgotten afterwards; a
+ * repl view stays open. */
+static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long long request, int headless) {
+    MediaView *view = media_views_find(view_id);
+    char out_path[4096];
+    char error[384];
+    error[0] = '\0';
+    int have_image = 0, width = 0, height = 0;
+    const char *b64 = NULL;
+    if (view == NULL) {
+        snprintf(error, sizeof(error), "%s",
+                 g_tg_failure[0] != '\0' ? g_tg_failure : "the view was closed before it could be snapshotted");
+    } else if (view->snap_state == 1) {
+        b64 = view->snap_png;
+        width = view->snap_width;
+        height = view->snap_height;
+    } else if (view->snap_state == 2) {
+        snprintf(error, sizeof(error), "%s", view->snap_error[0] != '\0' ? view->snap_error : "the snapshot failed");
+    } else if (view->frame_png != NULL) {
+        /* Deadline expiry: tg answers a snapshot at settled or at its own 5 s
+         * wait, outside core's cap, so fall back to the newest held frame. */
+        b64 = view->frame_png;
+        width = view->frame_width;
+        height = view->frame_height;
+    } else {
+        snprintf(error, sizeof(error),
+                 "no snapshot of view %s within %d s and no frame yet; the view is still open, try again", view_id,
+                 SNAPSHOT_DEADLINE_MS / 1000);
+    }
+    if (b64 != NULL) {
+        if (snapshot_write_b64(g_snap_dir, view_id, (int)request, b64, out_path, sizeof(out_path)) == 0) {
+            have_image = 1;
+        } else {
+            snprintf(error, sizeof(error), "could not write the snapshot of view %s", view_id);
+        }
+    }
+    if (headless && view != NULL) {
+        if (g_tg != NULL && tg_client_running(g_tg)) tg_client_send_close(g_tg, view->id);
+        media_views_free(view);
+    }
+    if (have_image) {
+        char *json = snapshot_result_json(view_id, out_path, width, height);
+        if (json == NULL) {
+            tool_reply(id, 0, "out of memory");
+            return;
+        }
+        tool_reply(id, 1, json);
+        free(json);
+    } else {
+        tool_reply(id, 0, error);
+    }
+}
+
+static void handle_close_tool(const cJSON *id, const cJSON *args) {
+    const char *view_id = str_of(args, "view");
+    if (view_id == NULL || view_id[0] == '\0') {
+        tool_reply(id, 0, "media_close needs a view");
+        return;
+    }
+    MediaView *view = media_views_find(view_id);
+    if (view == NULL) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "no such view: %.100s", view_id);
+        tool_reply(id, 0, msg);
+        return;
+    }
+    char vid[sizeof(view->id)];
+    snprintf(vid, sizeof(vid), "%s", view->id);
+    if (view->opened && g_tg != NULL && tg_client_running(g_tg)) tg_client_send_close(g_tg, vid);
+    media_views_free(view);
+    emit_close(vid, "closed by the model");
+    cJSON *res = cJSON_CreateObject();
+    if (res == NULL) {
+        tool_reply(id, 0, "out of memory");
+        return;
+    }
+    cJSON_AddStringToObject(res, "view", vid);
+    cJSON_AddBoolToObject(res, "closed", 1);
+    char *text = cJSON_PrintUnformatted(res);
+    cJSON_Delete(res);
+    tool_reply(id, text != NULL ? 1 : 0, text != NULL ? text : "out of memory");
+    free(text);
+}
+
+static void handle_open_tool(const cJSON *id, const char *name, const cJSON *args) {
+    char err[256];
+    err[0] = '\0';
+    char *spec = NULL;
+    char *title = NULL;
+    MediaKind kind;
+    if (strcmp(name, "media_chart") == 0) {
+        kind = MEDIA_KIND_CHART;
+        spec = media_spec_chart(cJSON_GetObjectItem(args, "spec"), err, sizeof(err));
+        if (spec != NULL) title = media_title_chart();
+    } else if (strcmp(name, "media_web") == 0) {
+        const char *url = str_of(args, "url");
+        kind = MEDIA_KIND_WEB;
+        spec = media_spec_web(url, err, sizeof(err));
+        if (spec != NULL) title = media_title_web(url);
+    } else {
+        const char *path = str_of(args, "path");
+        kind = MEDIA_KIND_IMAGE;
+        spec = media_spec_image(path, err, sizeof(err));
+        if (spec != NULL) title = media_title_image(path);
+    }
+    const char *given = str_of(args, "title");
+    if (spec != NULL && title != NULL && given != NULL && given[0] != '\0') {
+        char *custom = media_title_custom(given);
+        if (custom != NULL) {
+            free(title);
+            title = custom;
+        }
+    }
+    if (spec == NULL || title == NULL) {
+        free(spec);
+        free(title);
+        tool_reply(id, 0, err[0] != '\0' ? err : "out of memory");
+        return;
+    }
+    const int snapshot = bool_of(args, "snapshot");
+    if (!g_repl_mode && !snapshot) {
+        free(spec);
+        free(title);
+        tool_reply(id, 0, "views need the interactive REPL; pass snapshot: true to render a PNG");
+        return;
+    }
+    MediaView *view = media_views_alloc(kind, spec, title);
+    if (view == NULL) {
+        free(spec);
+        free(title);
+        tool_reply(id, 0, "all media views are in use; close one with media_close");
+        return;
+    }
+    view->wants_snapshot = snapshot;
+
+    if (!g_repl_mode) {
+        /* Headless (D18): no core block and no media/open at all; tg renders
+         * the view on the fixed headless pty and the view is closed once the
+         * snapshot is answered. */
+        view->headless = true;
+        view->ready = true;
+        view->graphics = false;
+        view->cols = HEADLESS_VIEW_COLS;
+        view->rows = HEADLESS_VIEW_ROWS;
+        if (g_tg == NULL || !tg_client_running(g_tg)) {
+            if (start_tg_serve_headless(err, sizeof(err)) != 0) {
+                media_views_free(view);
+                tool_reply(id, 0, err);
+                return;
+            }
+        }
+    } else {
+        emit_open(view);
+        if (!snapshot) {
+            char res[128];
+            snprintf(res, sizeof(res), "{\"view\":\"%s\",\"status\":\"open\"}", view->id);
+            tool_reply(id, 1, res);
+            return;
+        }
+    }
+
+    char view_id[sizeof(view->id)];
+    snprintf(view_id, sizeof(view_id), "%s", view->id);
+    const unsigned long long request = ++g_snapshot_request;
+    view->snap_request = (int)request;
+    view->snap_sent = false;
+    view->snap_state = 0;
+    g_tg_failure[0] = '\0';
+    const int wait_rc = snapshot_wait(view_id, SNAPSHOT_DEADLINE_MS);
+    if (wait_rc < 0) return; /* shutting down: handle_shutdown already replied */
+    finish_snapshot(id, view_id, request, !g_repl_mode);
+}
+
+static void handle_tool(const cJSON *id, const cJSON *params) {
+    const char *name = str_of(params, "name");
+    const cJSON *args = cJSON_GetObjectItem(params, "arguments");
+    if (args != NULL && !cJSON_IsObject(args)) args = NULL;
+    const int is_close = name != NULL && strcmp(name, "media_close") == 0;
+    const int is_open = name != NULL && (strcmp(name, "media_chart") == 0 || strcmp(name, "media_web") == 0 ||
+                                         strcmp(name, "media_image") == 0);
+    if (!is_close && !is_open) {
+        tool_reply(id, 0, "unknown tool");
+        return;
+    }
+    const char *status = "missing";
+    const char *hint = "";
+    const int ready = capability(&status, &hint);
+    report_capability(status, hint);
+    if (!ready) {
+        tool_reply(id, 0, hint);
+        return;
+    }
+    if (is_close) {
+        handle_close_tool(id, args);
+    } else {
+        handle_open_tool(id, name, args);
+    }
+}
+
+static void handle_shutdown(const cJSON *id) {
+    cJSON *root = response_for(id);
+    if (root != NULL) {
+        cJSON *result = cJSON_AddObjectToObject(root, "result");
+        if (result != NULL) cJSON_AddBoolToObject(result, "ok", 1);
+        send_json(root);
+    }
+    /* Close every open view first so tg drops their cached posters. */
+    for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
+        MediaView *view = media_views_at(i);
+        if (view != NULL && view->opened && g_tg != NULL && tg_client_running(g_tg)) {
+            tg_client_send_close(g_tg, view->id);
+        }
+    }
+    tg_client_stop(g_tg);
+    media_views_reset();
+}
+
 /* Returns 1 to keep running, 0 to exit. */
 static int handle_line(const char *line) {
     cJSON *req = cJSON_Parse(line);
@@ -880,8 +1244,8 @@ static int handle_line(const char *line) {
         handle_notification(method, params);
     } else if (strcmp(method, "initialize") == 0) {
         handle_initialize(id, params);
-    } else if (strcmp(method, "command/execute") == 0) {
-        handle_command(id, params);
+    } else if (strcmp(method, "tool/execute") == 0) {
+        handle_tool(id, params);
     } else if (strcmp(method, "shutdown") == 0) {
         handle_shutdown(id);
         keep_running = 0;
@@ -917,9 +1281,9 @@ int main(void) {
     signal(SIGTERM, on_stop_signal);
     signal(SIGINT, on_stop_signal);
     resolve_paths();
+    snapshot_prune(g_snap_dir, SNAPSHOT_MAX_AGE_DAYS);
 
-    LineReader reader;
-    reader_init(&reader);
+    reader_init(&g_reader);
     int running = 1;
     while (running && !g_stop) {
         struct pollfd fds[2];
@@ -939,9 +1303,9 @@ int main(void) {
         if (ready < 0 && errno == EINTR) continue;
         if (ready < 0) break;
         if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0) {
-            const int fill = reader_fill(&reader);
+            const int fill = reader_fill(&g_reader);
             for (;;) {
-                char *line = reader_next(&reader);
+                char *line = reader_next(&g_reader);
                 if (line == NULL) break;
                 if (line[0] != '\0') running = handle_line(line);
                 free(line);
@@ -954,6 +1318,6 @@ int main(void) {
     tg_client_free(g_tg);
     g_tg = NULL;
     media_views_reset();
-    reader_free(&reader);
+    reader_free(&g_reader);
     return 0;
 }

@@ -15,8 +15,10 @@
 
 #include "pty.h"
 
-/* A PNG frame line: base64 of a 2 MiB PNG is ~2.8 MiB, plus the envelope. */
-#define TG_LINE_CAP (4u * 1024u * 1024u)
+/* An 8 MiB line cap: a frame is at most a 2 MiB PNG (~2.8 MiB base64), but a
+ * snapshot PNG is not bounded by tg's frames limit, so the reader leaves room
+ * for a much larger snapshot answer. */
+#define TG_LINE_CAP (8u * 1024u * 1024u)
 #define TG_LINE_START 65536u
 
 struct TgClient {
@@ -178,7 +180,8 @@ int tg_client_send_frames_png(TgClient *c, long limit) {
     return send_request(c, root);
 }
 
-int tg_client_send_open(TgClient *c, const char *view, const char *spec_json, int cols, int rows) {
+int tg_client_send_open(TgClient *c, const char *view, const char *spec_json, int cols, int rows,
+                        const char *activity) {
     cJSON *spec = cJSON_Parse(spec_json);
     if (spec == NULL) return -1;
     cJSON *root = op_object("open");
@@ -194,7 +197,7 @@ int tg_client_send_open(TgClient *c, const char *view, const char *spec_json, in
     cJSON_AddItemToObject(root, "spec", spec);
     cJSON_AddNumberToObject(root, "cols", cols > 0 ? cols : 1);
     cJSON_AddNumberToObject(root, "rows", rows > 0 ? rows : 1);
-    cJSON_AddStringToObject(root, "activity", "visible");
+    cJSON_AddStringToObject(root, "activity", activity != NULL ? activity : "visible");
     return send_request(c, root);
 }
 
@@ -236,6 +239,15 @@ int tg_client_send_close(TgClient *c, const char *view) {
     cJSON *root = op_object("close");
     if (root == NULL) return -1;
     cJSON_AddStringToObject(root, "view", view);
+    return send_request(c, root);
+}
+
+int tg_client_send_snapshot(TgClient *c, const char *view, unsigned long long request, int width) {
+    cJSON *root = op_object("snapshot");
+    if (root == NULL) return -1;
+    cJSON_AddStringToObject(root, "view", view);
+    cJSON_AddNumberToObject(root, "request", (double)request);
+    cJSON_AddNumberToObject(root, "width", width);
     return send_request(c, root);
 }
 
@@ -307,10 +319,19 @@ static void handle_event(TgClient *c, const char *line) {
         if (c->hooks.on_ladybird) {
             c->hooks.on_ladybird(c->hooks.ctx, cJSON_IsTrue(ok), str_field(event, "message"));
         }
+    } else if (strcmp(name, "snapshot") == 0) {
+        const char *view = str_field(event, "view");
+        const char *png = str_field(event, "png");
+        if (view != NULL && png != NULL && c->hooks.on_snapshot) {
+            c->hooks.on_snapshot(c->hooks.ctx, view, u64_field(event, "request"), png, int_field(event, "width"),
+                                 int_field(event, "height"));
+        }
     } else {
         /* theme, cell, title, url, page, loading, hover, selection, clipboard,
          * console, poster, loaded, settled: nothing core can show (no
-         * media/event stream), so they are only noted for the log. */
+         * media/event stream), so they are only noted for the log. A poster is
+         * never used for the model's image: tg deletes posters when the view
+         * closes (D18). */
         log_note(c, "media: tg serve event %s ignored", name);
     }
     cJSON_Delete(event);
@@ -362,6 +383,7 @@ void tg_client_pump(TgClient *c) {
                 log_note(c, "media: tg serve sent a line over %u bytes; dropped", (unsigned)TG_LINE_CAP);
                 c->skipping = 1;
                 c->len = 0;
+                if (c->hooks.on_line_dropped) c->hooks.on_line_dropped(c->hooks.ctx, TG_LINE_CAP);
             } else {
                 size_t next = c->cap * 2;
                 if (next > TG_LINE_CAP) next = TG_LINE_CAP;

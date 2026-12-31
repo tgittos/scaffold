@@ -2,10 +2,12 @@
  * tg_client — one `tg serve` child, driven over a pty and pipes.
  *
  * Requests are JSONL lines written to the child's stdin; events are JSONL
- * lines read from its stdout (frame lines carry a base64 PNG, so the line
- * buffer is sized for ~3 MiB). The pty exists only so tg can read the real
+ * lines read from its stdout (frame and snapshot lines carry a base64 PNG, so
+ * the line buffer is sized for 8 MiB). The pty exists so tg can read the
  * terminal's cell geometry from /dev/tty (D1): the view's cell budget travels
  * in `open {cols, rows}` and `resize {cols, rows}`, never through the pty.
+ * A headless session (non-repl snapshot) spawns the child with a fixed
+ * geometry instead and never shows its frames.
  *
  * Frames are PNG only (D5): `frames {as:"png", limit:2097152}` is sent once,
  * before the first `open`, and a frame event's `png` field is forwarded to
@@ -28,6 +30,14 @@ typedef struct {
     /* `view` is NULL for an error outside a view. `fatal` is tg's own flag. */
     void (*on_error)(void *ctx, const char *view, const char *message, int fatal);
     void (*on_ladybird)(void *ctx, int ok, const char *message);
+    /* A `snapshot` event: tg's answer to a snapshot op. `request` is the op's
+     * request id, echoed back; `width`/`height` are the source picture's
+     * pixels, not the PNG's. */
+    void (*on_snapshot)(void *ctx, const char *view, unsigned long long request, const char *png, int width,
+                        int height);
+    /* A line over the client's line cap was dropped; reading resyncs at the
+     * next newline. `cap` is the cap in bytes. */
+    void (*on_line_dropped)(void *ctx, size_t cap);
     /* The child ended: its stdout reached EOF or it could not be written to. */
     void (*on_exit)(void *ctx);
 } TgClientHooks;
@@ -53,12 +63,19 @@ void tg_client_resize_pty(TgClient *c, int cols, int rows, int cw, int ch);
 /* Requests. Each returns 0 when written, -1 when the child is gone. */
 int tg_client_send_theme(TgClient *c, const char *scheme, const char *background, int motion);
 int tg_client_send_frames_png(TgClient *c, long limit);
-int tg_client_send_open(TgClient *c, const char *view, const char *spec_json, int cols, int rows);
+/* `activity` is tg's activity for the new view ("visible" or "hidden"); NULL
+ * means "visible". */
+int tg_client_send_open(TgClient *c, const char *view, const char *spec_json, int cols, int rows,
+                        const char *activity);
 int tg_client_send_ack(TgClient *c, const char *view, unsigned long long frame, int shown, int credit);
 int tg_client_send_resize(TgClient *c, const char *view, int cols, int rows);
 int tg_client_send_activity(TgClient *c, const char *view, const char *activity);
 int tg_client_send_refresh(TgClient *c, const char *view);
 int tg_client_send_close(TgClient *c, const char *view);
+/* Ask for a snapshot of `view`; the answer is a `snapshot` event carrying
+ * `request` back. `width` is what the plugin asks tg to render at (tg clamps
+ * 64..4096 and never upscales). */
+int tg_client_send_snapshot(TgClient *c, const char *view, unsigned long long request, int width);
 
 /* Close stdin (tg exits 0), wait briefly, SIGKILL, reap. Idempotent. */
 void tg_client_stop(TgClient *c);

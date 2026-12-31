@@ -9,13 +9,21 @@
 #include <cJSON.h>
 
 static MediaView g_views[MEDIA_MAX_VIEWS];
+static int g_next_view_id;
+
+static void free_fields(MediaView *v) {
+    free(v->spec);
+    free(v->title);
+    free(v->frame_png);
+    free(v->snap_png);
+    memset(v, 0, sizeof(*v));
+}
 
 void media_views_reset(void) {
     for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
-        free(g_views[i].spec);
-        free(g_views[i].title);
-        memset(&g_views[i], 0, sizeof(g_views[i]));
+        free_fields(&g_views[i]);
     }
+    g_next_view_id = 0;
 }
 
 int media_views_count(void) {
@@ -48,17 +56,28 @@ MediaView *media_views_alloc(MediaKind kind, char *spec, char *title) {
         v->kind = kind;
         v->spec = spec;
         v->title = title;
-        snprintf(v->id, sizeof(v->id), "v%d", i + 1);
+        /* One counter across all kinds: chart-1, web-2, image-3, … */
+        snprintf(v->id, sizeof(v->id), "%s-%d", media_kind_name(kind), ++g_next_view_id);
         return v;
     }
     return NULL;
 }
 
+void media_views_hold_frame(MediaView *view, const char *png, int width, int height, unsigned long long frame_no) {
+    if (view == NULL || png == NULL) return;
+    char *copy = malloc(strlen(png) + 1);
+    if (copy == NULL) return;
+    memcpy(copy, png, strlen(png) + 1);
+    free(view->frame_png);
+    view->frame_png = copy;
+    view->frame_width = width;
+    view->frame_height = height;
+    view->frame_no = frame_no;
+}
+
 void media_views_free(MediaView *view) {
     if (view == NULL) return;
-    free(view->spec);
-    free(view->title);
-    memset(view, 0, sizeof(*view));
+    free_fields(view);
 }
 
 const char *media_kind_name(MediaKind kind) {
@@ -85,7 +104,7 @@ static char *spec_with_string(const char *key, const char *value) {
 
 char *media_spec_web(const char *url, char *err, size_t errlen) {
     if (url == NULL || url[0] == '\0') {
-        snprintf(err, errlen, "usage: /web <url>");
+        snprintf(err, errlen, "media_web needs a url");
         return NULL;
     }
     char *spec = spec_with_string("url", url);
@@ -93,15 +112,24 @@ char *media_spec_web(const char *url, char *err, size_t errlen) {
     return spec;
 }
 
-char *media_spec_chart(const char *json, char *err, size_t errlen) {
-    if (json == NULL || json[0] == '\0') {
-        snprintf(err, errlen, "usage: /chart <chart json option>, e.g. /chart {\"series\":[]}");
+char *media_spec_chart(const cJSON *spec_in, char *err, size_t errlen) {
+    if (spec_in == NULL) {
+        snprintf(err, errlen, "media_chart needs a JSON object or array in spec");
         return NULL;
     }
-    cJSON *chart = cJSON_Parse(json);
+    cJSON *chart = NULL;
+    if (cJSON_IsString(spec_in) && spec_in->valuestring != NULL) {
+        if (spec_in->valuestring[0] == '\0') {
+            snprintf(err, errlen, "media_chart needs a JSON object or array in spec");
+            return NULL;
+        }
+        chart = cJSON_Parse(spec_in->valuestring);
+    } else {
+        chart = cJSON_Duplicate(spec_in, 1);
+    }
     if (chart == NULL || (!cJSON_IsObject(chart) && !cJSON_IsArray(chart))) {
         cJSON_Delete(chart);
-        snprintf(err, errlen, "/chart needs a JSON object or array");
+        snprintf(err, errlen, "media_chart needs a JSON object or array in spec");
         return NULL;
     }
     cJSON *spec = cJSON_CreateObject();
@@ -119,7 +147,7 @@ char *media_spec_chart(const char *json, char *err, size_t errlen) {
 
 char *media_spec_image(const char *path, char *err, size_t errlen) {
     if (path == NULL || path[0] == '\0') {
-        snprintf(err, errlen, "usage: /image <path>");
+        snprintf(err, errlen, "media_image needs a path");
         return NULL;
     }
     char resolved[4096];
@@ -154,4 +182,14 @@ char *media_title_chart(void) { return dup_text("chart"); }
 char *media_title_image(const char *path) {
     const char *slash = strrchr(path, '/');
     return dup_text(slash != NULL ? slash + 1 : path);
+}
+
+char *media_title_custom(const char *title) {
+    size_t len = strlen(title);
+    if (len > MEDIA_TITLE_MAX) len = MEDIA_TITLE_MAX;
+    char *out = malloc(len + 1);
+    if (out == NULL) return NULL;
+    memcpy(out, title, len);
+    out[len] = '\0';
+    return out;
 }

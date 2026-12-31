@@ -1,0 +1,148 @@
+#define _GNU_SOURCE 1
+#include "snapshot.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <cJSON.h>
+
+static int b64_val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+unsigned char *snapshot_base64_decode(const char *text, size_t *out_len) {
+    if (text == NULL || out_len == NULL) return NULL;
+    const size_t n = strlen(text);
+    if (n == 0 || n % 4 != 0) return NULL;
+    unsigned char *out = malloc(n / 4 * 3);
+    if (out == NULL) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 4) {
+        const int last = i + 4 == n;
+        int v[4];
+        for (int k = 0; k < 4; k++) {
+            const char c = text[i + k];
+            if (c == '=') {
+                if (!last || k < 2) {
+                    free(out);
+                    return NULL;
+                }
+                v[k] = -1;
+            } else {
+                v[k] = b64_val(c);
+                if (v[k] < 0) {
+                    free(out);
+                    return NULL;
+                }
+            }
+        }
+        if (v[2] < 0 && v[3] >= 0) { /* "x=y=" is malformed */
+            free(out);
+            return NULL;
+        }
+        const unsigned triple = ((unsigned)v[0] << 18) | ((unsigned)v[1] << 12) |
+                                ((unsigned)(v[2] < 0 ? 0 : v[2]) << 6) | (unsigned)(v[3] < 0 ? 0 : v[3]);
+        const size_t take = 3 - (size_t)(v[2] < 0) - (size_t)(v[3] < 0);
+        for (size_t k = 0; k < take; k++) out[o++] = (unsigned char)(triple >> (16 - 8 * k));
+    }
+    *out_len = o;
+    return out;
+}
+
+/* mkdir -p for the snapshot directory. */
+static void mkdir_parents(const char *path) {
+    char tmp[4096];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    for (char *p = tmp + 1; *p != '\0'; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        mkdir(tmp, 0700);
+        *p = '/';
+    }
+    mkdir(tmp, 0700);
+}
+
+static int write_all(int fd, const unsigned char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t n = write(fd, data + sent, len - sent);
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return -1;
+    }
+    return 0;
+}
+
+int snapshot_write_b64(const char *dir, const char *view, int request, const char *b64, char *out_path,
+                       size_t out_path_len) {
+    if (dir == NULL || dir[0] == '\0' || view == NULL || b64 == NULL || out_path == NULL) return -1;
+    size_t len = 0;
+    unsigned char *png = snapshot_base64_decode(b64, &len);
+    if (png == NULL) return -1;
+    mkdir_parents(dir);
+    snprintf(out_path, out_path_len, "%s/%s-%d.png", dir, view, request);
+    const int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        free(png);
+        return -1;
+    }
+    const int rc = write_all(fd, png, len);
+    close(fd);
+    free(png);
+    if (rc != 0) {
+        remove(out_path);
+        return -1;
+    }
+    return 0;
+}
+
+char *snapshot_result_json(const char *view, const char *path, int width, int height) {
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) return NULL;
+    cJSON_AddStringToObject(root, "view", view != NULL ? view : "");
+    cJSON *image = cJSON_AddObjectToObject(root, "image");
+    if (image == NULL) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    cJSON_AddStringToObject(image, "path", path != NULL ? path : "");
+    cJSON_AddNumberToObject(root, "width", width);
+    cJSON_AddNumberToObject(root, "height", height);
+    char *text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return text;
+}
+
+void snapshot_prune(const char *dir, int max_age_days) {
+    if (dir == NULL || dir[0] == '\0' || max_age_days <= 0) return;
+    DIR *d = opendir(dir);
+    if (d == NULL) return;
+    const time_t cutoff = time(NULL) - (time_t)max_age_days * 86400;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char *name = ent->d_name;
+        const size_t len = strlen(name);
+        if (len < 5 || strcmp(name + len - 4, ".png") != 0) continue;
+        char path[4096];
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (st.st_mtime < cutoff) remove(path);
+    }
+    closedir(d);
+}

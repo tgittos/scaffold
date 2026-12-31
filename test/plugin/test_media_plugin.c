@@ -3,17 +3,24 @@
  *
  * fake_tg models `tg serve` (protocol 1.3, PNG frames): it reads its
  * controlling tty for the pty winsize, computes hello, logs every op it
- * receives and answers open/resize/close/theme. The plugin is started with a
- * temp PATH holding the fake as `tg` (or an empty dir for the missing case),
- * a temp SCAFFOLD_HOME and the soft rlimits core gives a plugin, so the test
- * can assert the plugin raised its own limits before spawning tg.
+ * receives and answers open/resize/close/theme/snapshot. The plugin is started
+ * with a temp PATH holding the fake as `tg` (or an empty dir for the missing
+ * case), a temp SCAFFOLD_HOME and the soft rlimits core gives a plugin, so the
+ * test can assert the plugin raised its own limits before spawning tg.
  *
- * The frames it serves are generated 1200x12 PNGs (fixtures/media/fake_png.h):
- * their base64 is 76,908 chars, over the plugin's 64 KiB TG_LINE_START, so
- * every frame here rides the line buffer's growth path and is checked to
- * arrive byte for byte. One test asks for a 1200x700 frame instead, whose
- * base64 is over the plugin's 4 MiB TG_LINE_CAP, and checks that line is
- * dropped and the client carries on.
+ * The plugin declares no slash commands: the model's tools are media_chart,
+ * media_web, media_image and media_close, called here with `tool/execute`.
+ * A `snapshot: true` call is driven the way core drives it: the test answers
+ * the plugin's media/open with a media/ready (or, in headless modes, sends
+ * nothing at all) and checks the PNG file the plugin wrote and the image.path
+ * JSON it replied with.
+ *
+ * The frames fake_tg serves are generated 1200x12 PNGs (fixtures/media/
+ * fake_png.h): their base64 is 76,908 chars, over the plugin's 64 KiB
+ * TG_LINE_START, so every frame here rides the line buffer's growth path and
+ * is checked to arrive byte for byte. One test asks for a 1200x1400 frame
+ * instead, whose base64 is over the plugin's 8 MiB TG_LINE_CAP, and checks
+ * that line is dropped and the client carries on.
  */
 #define _GNU_SOURCE
 #include "unity/unity.h"
@@ -29,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -45,6 +53,7 @@ static char g_bin[PATH_MAX];
 static char g_empty[PATH_MAX];
 static char g_home[PATH_MAX];
 static char g_scaffold_home[PATH_MAX];
+static char g_snap_dir[PATH_MAX + 64];
 static char g_args_file[PATH_MAX + 64];
 static char g_tg_log[PATH_MAX + 64];
 static char g_pid_file[PATH_MAX + 64];
@@ -54,6 +63,9 @@ static pid_t g_plugin_pid;
 static pid_t g_fake_pid;
 /* FAKE_TG_FRAME for the next plugin_start(), empty for fake_tg's default. */
 static char g_fake_frame[32];
+/* fake_tg modes for the next plugin_start(). */
+static int g_fake_no_snapshot;
+static int g_fake_no_frame;
 /* The hard limits this process (and so every plugin child it forks) starts
  * with: -1 for unlimited. A runner may cap them, so the raised soft limits
  * are checked against these rather than assumed to be unlimited. */
@@ -108,6 +120,14 @@ static char *read_whole(const char *path) {
     buf[len] = '\0';
     fclose(f);
     return buf;
+}
+
+static int write_text_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fputs(text, f);
+    fclose(f);
+    return 0;
 }
 
 static int file_has_within(const char *path, const char *needle, int ms) {
@@ -178,12 +198,15 @@ void setUp(void) {
     snprintf(g_empty, sizeof(g_empty), "%s/empty", g_root);
     snprintf(g_home, sizeof(g_home), "%s/home", g_root);
     snprintf(g_scaffold_home, sizeof(g_scaffold_home), "%s/scaffold-home", g_root);
+    snprintf(g_snap_dir, sizeof(g_snap_dir), "%s/cache/media-snapshots", g_scaffold_home);
     snprintf(g_args_file, sizeof(g_args_file), "%s/fake-args.json", g_root);
     snprintf(g_tg_log, sizeof(g_tg_log), "%s/fake-tg.log", g_root);
     snprintf(g_pid_file, sizeof(g_pid_file), "%s/fake-tg.pid", g_root);
     snprintf(g_direct_log, sizeof(g_direct_log), "%s/direct.log", g_root);
     snprintf(g_tg_serve_log, sizeof(g_tg_serve_log), "%s/logs/tg-serve.log", g_scaffold_home);
     g_fake_frame[0] = '\0';
+    g_fake_no_snapshot = 0;
+    g_fake_no_frame = 0;
     g_hard_cpu = hard_limit_of(RLIMIT_CPU);
     g_hard_as = hard_limit_of(RLIMIT_AS);
     g_hard_fsize = hard_limit_of(RLIMIT_FSIZE);
@@ -310,6 +333,8 @@ static void plugin_start(Plugin *p, int with_tg) {
         setenv("FAKE_TG_LOG", g_tg_log, 1);
         setenv("FAKE_TG_PID_FILE", g_pid_file, 1);
         if (g_fake_frame[0] != '\0') setenv("FAKE_TG_FRAME", g_fake_frame, 1);
+        if (g_fake_no_snapshot) setenv("FAKE_TG_NO_SNAPSHOT", "1", 1);
+        if (g_fake_no_frame) setenv("FAKE_TG_NO_FRAME", "1", 1);
         execl(PLUGIN_PATH, PLUGIN_PATH, (char *)NULL);
         _exit(127);
     }
@@ -579,7 +604,7 @@ static int wait_log_match(const char *path, LogFindFn fn, const char *key, int n
     }
 }
 
-/* --- The PNG frames fake_tg serves --- */
+/* --- The PNG fixtures --- */
 
 static int b64_val(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -726,12 +751,60 @@ static void assert_frame_png(cJSON *params) {
     free(got);
 }
 
+/* The file at `path` is exactly the fixture PNG of `width` x `height`, in
+ * mode 0600. */
+static void assert_file_is_png_fixture(const char *path, size_t width, size_t height) {
+    struct stat st;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, stat(path, &st), path);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0600, (int)(st.st_mode & 0777), "snapshot file mode");
+    const size_t want_len = fake_png_bytes(width, height);
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(want_len, (size_t)st.st_size, "PNG file size");
+    char *got = read_whole(path);
+    TEST_ASSERT_NOT_NULL(got);
+    unsigned char *want = malloc(want_len);
+    unsigned char *raw = malloc(fake_png_raw_size(width, height));
+    TEST_ASSERT_NOT_NULL(want);
+    TEST_ASSERT_NOT_NULL(raw);
+    fake_png_raw(raw, width, height);
+    TEST_ASSERT_EQUAL_size_t(want_len, fake_png_build(want, want_len, raw, width, height));
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(want, got, want_len, path);
+    assert_png_is_fixture_frame((const unsigned char *)got, want_len, width, height);
+    free(raw);
+    free(want);
+    free(got);
+}
+
+/* The core predicate image_attachment_tool_result_size() (lib/network/
+ * image_attachment.c): the result text is a JSON object whose `image.path` is
+ * a string with a supported image extension (.png maps to image/png) naming
+ * an existing file no larger than IMAGE_ATTACHMENT_MAX_SIZE (20 MB). Replicated
+ * here because this test binary does not link core. */
+static size_t core_image_attachment_size(const char *content) {
+    if (content == NULL || strstr(content, "\"image\"") == NULL) return 0;
+    cJSON *root = cJSON_Parse(content);
+    cJSON *image = root ? cJSON_GetObjectItem(root, "image") : NULL;
+    cJSON *path = image ? cJSON_GetObjectItem(image, "path") : NULL;
+    size_t size = 0;
+    if (cJSON_IsString(path)) {
+        const char *ext = strrchr(path->valuestring, '.');
+        struct stat st;
+        if (ext != NULL && strcasecmp(ext, ".png") == 0 && stat(path->valuestring, &st) == 0 && st.st_size > 0 &&
+            (size_t)st.st_size <= 20 * 1024 * 1024) {
+            size = ((size_t)st.st_size + 2) / 3 * 4 + 256;
+        }
+    }
+    cJSON_Delete(root);
+    return size;
+}
+
 /* --- Session helpers --- */
 
-static void session_init(Plugin *p) {
+/* initialize with `mode`; returns the parsed reply (caller frees) after
+ * checking the manifest's name and protocol version. */
+static cJSON *initialize_reply(Plugin *p, const char *mode) {
     cJSON *params = cJSON_CreateObject();
     cJSON_AddNumberToObject(params, "protocol_version", 3);
-    cJSON_AddStringToObject(params, "mode", "repl");
+    cJSON_AddStringToObject(params, "mode", mode);
     const int id = plugin_send_request(p, "initialize", params);
     char *raw = wait_line_id(p, id, 3000);
     TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no initialize reply");
@@ -742,12 +815,67 @@ static void session_init(Plugin *p) {
     TEST_ASSERT_NOT_NULL_MESSAGE(result, "initialize returned an error");
     TEST_ASSERT_EQUAL_STRING("media", str_at(result, "name"));
     TEST_ASSERT_EQUAL(3, int_at(result, "protocol_version"));
-    cJSON_Delete(r);
+    return r;
 }
 
-static cJSON *make_ready(int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
+static void session_init_mode(Plugin *p, const char *mode) {
+    cJSON_Delete(initialize_reply(p, mode));
+}
+
+static void session_init(Plugin *p) { session_init_mode(p, "repl"); }
+
+/* Sends tool/execute {name, arguments} and returns the request id. `args` is
+ * owned by the call. */
+static int send_tool(Plugin *p, const char *name, cJSON *args) {
     cJSON *params = cJSON_CreateObject();
-    cJSON_AddStringToObject(params, "view", "v1");
+    cJSON_AddStringToObject(params, "name", name);
+    cJSON_AddItemToObject(params, "arguments", args != NULL ? args : cJSON_CreateObject());
+    return plugin_send_request(p, "tool/execute", params);
+}
+
+/* The reply's `result.success`; returns its `result.result` (the text the
+ * model receives, living in `reply`). */
+static const char *tool_reply_text(cJSON *reply, int *success) {
+    cJSON *res = cJSON_GetObjectItem(reply, "result");
+    TEST_ASSERT_NOT_NULL_MESSAGE(res, "tool reply has no result object");
+    *success = bool_at(res, "success");
+    return str_at(res, "result");
+}
+
+/* Sends a tool call and waits for its reply within `timeout_ms`; returns the
+ * parsed reply (caller frees) and sets `*elapsed_ms` when non-NULL. */
+static cJSON *tool_call(Plugin *p, const char *name, cJSON *args, int timeout_ms, long *elapsed_ms) {
+    const long t0 = now_ms();
+    const int id = send_tool(p, name, args);
+    char *raw = wait_line_id(p, id, timeout_ms);
+    const long elapsed = now_ms() - t0;
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "tool call did not reply in time");
+    if (elapsed_ms != NULL) *elapsed_ms = elapsed;
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(reply);
+    return reply;
+}
+
+static cJSON *chart_args(int snapshot, const char *title) {
+    cJSON *args = cJSON_CreateObject();
+    cJSON *spec = cJSON_AddObjectToObject(args, "spec");
+    if (spec != NULL) {
+        cJSON *series = cJSON_AddArrayToObject(spec, "series");
+        if (series != NULL) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "type", "bar");
+            cJSON_AddItemToArray(series, item);
+        }
+    }
+    if (title != NULL) cJSON_AddStringToObject(args, "title", title);
+    if (snapshot) cJSON_AddBoolToObject(args, "snapshot", 1);
+    return args;
+}
+
+static cJSON *make_ready(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
+    cJSON *params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "view", view);
     cJSON_AddNumberToObject(params, "cols", cols);
     cJSON_AddNumberToObject(params, "rows", rows);
     cJSON *pixels = cJSON_AddObjectToObject(params, "pixels");
@@ -766,39 +894,39 @@ static cJSON *make_ready(int cols, int rows, int term_cols, int term_rows, int c
     return params;
 }
 
-static cJSON *make_resize(int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
-    cJSON *params = make_ready(cols, rows, term_cols, term_rows, cw, ch);
+static cJSON *make_resize(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
+    cJSON *params = make_ready(view, cols, rows, term_cols, term_rows, cw, ch);
     cJSON_DeleteItemFromObject(params, "focused");
     cJSON_DeleteItemFromObject(params, "caps");
     return params;
 }
 
-/* Starts the plugin and runs /chart: checks the media/open it sends asks for a
+/* Starts the plugin and runs media_chart: checks the reply is immediate
+ * ({"view":"chart-1","status":"open"}), the media/open it sends asks for a
  * 60x12 block, and that no tg serve child exists before media/ready. */
 static void open_chart(Plugin *p) {
     plugin_start(p, 1);
     session_init(p);
-
-    cJSON *params = cJSON_CreateObject();
-    cJSON_AddStringToObject(params, "name", "chart");
-    cJSON_AddStringToObject(params, "args", "{\"series\":[]}");
-    const int id = plugin_send_request(p, "command/execute", params);
-    char *raw = wait_line_id(p, id, 5000);
-    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "command did not reply in time");
-    cJSON *reply = cJSON_Parse(raw);
-    free(raw);
-    TEST_ASSERT_NOT_NULL(reply);
-    TEST_ASSERT_EQUAL_STRING("rendering chart in view v1",
-                             str_at(cJSON_GetObjectItem(reply, "result"), "output"));
+    long elapsed = 0;
+    cJSON *reply = tool_call(p, "media_chart", chart_args(0, NULL), 5000, &elapsed);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    TEST_ASSERT_TRUE_MESSAGE(elapsed < 1000, "an open tool call blocked");
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    TEST_ASSERT_EQUAL_STRING("open", str_at(res, "status"));
+    cJSON_Delete(res);
     cJSON_Delete(reply);
 
-    raw = wait_line_method(p, "media/open", 2000);
+    char *raw = wait_line_method(p, "media/open", 2000);
     TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open");
     cJSON *open = cJSON_Parse(raw);
     free(raw);
     TEST_ASSERT_NOT_NULL(open);
     cJSON *op = cJSON_GetObjectItem(open, "params");
-    TEST_ASSERT_EQUAL_STRING("v1", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
     TEST_ASSERT_EQUAL(60, int_at(op, "cols"));
     TEST_ASSERT_EQUAL(12, int_at(op, "rows"));
     TEST_ASSERT_EQUAL_STRING("chart", str_at(op, "title"));
@@ -809,11 +937,12 @@ static void open_chart(Plugin *p) {
     TEST_ASSERT_TRUE_MESSAGE(access(g_args_file, F_OK) != 0, "tg started before media/ready");
 }
 
-/* Sends media/ready for a `cols` x `rows` block in a `term_cols` x `term_rows`
- * terminal with `cw` x `ch` px cells, and drains the media/layout and
- * media/frame it produces. */
-static void grant_ready(Plugin *p, int term_cols, int term_rows, int cw, int ch, int cols, int rows) {
-    plugin_notify(p, "media/ready", make_ready(cols, rows, term_cols, term_rows, cw, ch));
+/* Sends media/ready for `view` (`cols` x `rows` block in a `term_cols` x
+ * `term_rows` terminal with `cw` x `ch` px cells), and drains the
+ * media/layout and media/frame it produces. */
+static void grant_ready(Plugin *p, const char *view, int term_cols, int term_rows, int cw, int ch, int cols,
+                        int rows) {
+    plugin_notify(p, "media/ready", make_ready(view, cols, rows, term_cols, term_rows, cw, ch));
 
     char *raw = wait_line_method(p, "media/layout", 5000);
     TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout");
@@ -821,7 +950,7 @@ static void grant_ready(Plugin *p, int term_cols, int term_rows, int cw, int ch,
     free(raw);
     TEST_ASSERT_NOT_NULL(layout);
     cJSON *lp = cJSON_GetObjectItem(layout, "params");
-    TEST_ASSERT_EQUAL_STRING("v1", str_at(lp, "view"));
+    TEST_ASSERT_EQUAL_STRING(view, str_at(lp, "view"));
     TEST_ASSERT_EQUAL(cols, int_at(lp, "cols"));
     TEST_ASSERT_EQUAL(rows, int_at(lp, "rows"));
     cJSON_Delete(layout);
@@ -834,7 +963,7 @@ static void grant_ready(Plugin *p, int term_cols, int term_rows, int cw, int ch,
     free(raw);
     TEST_ASSERT_NOT_NULL(frame);
     cJSON *fp = cJSON_GetObjectItem(frame, "params");
-    TEST_ASSERT_EQUAL_STRING("v1", str_at(fp, "view"));
+    TEST_ASSERT_EQUAL_STRING(view, str_at(fp, "view"));
     TEST_ASSERT_EQUAL(1, int_at(fp, "frame"));
     TEST_ASSERT_EQUAL_STRING("png", str_at(fp, "transport"));
     assert_frame_png(fp);
@@ -847,11 +976,30 @@ static void grant_ready(Plugin *p, int term_cols, int term_rows, int cw, int ch,
     cJSON_Delete(frame);
 }
 
-/* Runs /chart, grants graphics and drains the layout and frame: leaves the
- * plugin running with view v1 open and one frame sent. */
+/* Runs media_chart, grants graphics and drains the layout and frame: leaves
+ * the plugin running with view chart-1 open and one frame sent. */
 static void begin_session(Plugin *p, int term_cols, int term_rows, int cw, int ch, int cols, int rows) {
     open_chart(p);
-    grant_ready(p, term_cols, term_rows, cw, ch, cols, rows);
+    grant_ready(p, "chart-1", term_cols, term_rows, cw, ch, cols, rows);
+}
+
+/* Sends `tool/execute media_chart {spec, snapshot:true}` and waits for the
+ * media/open it emits; returns the tool request's id. */
+static int send_snapshot_chart(Plugin *p) {
+    const int id = send_tool(p, "media_chart", chart_args(1, NULL));
+    char *raw = wait_line_method(p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open for a snapshot call");
+    cJSON *open = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(open);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(cJSON_GetObjectItem(open, "params"), "view"));
+    cJSON_Delete(open);
+    return id;
+}
+
+/* The expected snapshot path for the first snapshot of `view`. */
+static void snapshot_path(char *out, size_t len, const char *view, int request) {
+    snprintf(out, len, "%s/%s-%d.png", g_snap_dir, view, request);
 }
 
 /* --- Tests --- */
@@ -897,6 +1045,72 @@ static void test_platform_hint_table(void) {
     TEST_ASSERT_EQUAL_STRING(tg_platform_hint(id), tg_hint());
 }
 
+static void assert_param(cJSON *tool, int index, const char *name, const char *type, int required) {
+    cJSON *params = cJSON_GetObjectItem(tool, "parameters");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsArray(params), "parameters is not an array");
+    cJSON *p = cJSON_GetArrayItem(params, index);
+    TEST_ASSERT_NOT_NULL(p);
+    TEST_ASSERT_EQUAL_STRING(name, str_at(p, "name"));
+    TEST_ASSERT_EQUAL_STRING(type, str_at(p, "type"));
+    TEST_ASSERT_TRUE_MESSAGE(strlen(str_at(p, "description")) > 0, name);
+    TEST_ASSERT_EQUAL(required, bool_at(p, "required"));
+}
+
+/* The manifest declares the four model tools with their exact parameters and
+ * no slash commands; core's `plugin_<name>_<tool>` rule turns them into
+ * plugin_media_media_*. */
+static void test_manifest_tools(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    cJSON *r = initialize_reply(&p, "repl");
+    cJSON *result = cJSON_GetObjectItem(r, "result");
+    TEST_ASSERT_NOT_NULL(str_at(result, "description"));
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(result, "commands"), "media declares no slash commands");
+    cJSON *tools = cJSON_GetObjectItem(result, "tools");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsArray(tools), "manifest has no tools array");
+    TEST_ASSERT_EQUAL(4, cJSON_GetArraySize(tools));
+
+    const char *core_names[] = {"plugin_media_media_chart", "plugin_media_media_web", "plugin_media_media_image",
+                                "plugin_media_media_close"};
+    for (int i = 0; i < 4; i++) {
+        cJSON *tool = cJSON_GetArrayItem(tools, i);
+        TEST_ASSERT_NOT_NULL(tool);
+        char prefixed[128];
+        snprintf(prefixed, sizeof(prefixed), "plugin_media_%s", str_at(tool, "name"));
+        TEST_ASSERT_EQUAL_STRING(core_names[i], prefixed);
+        TEST_ASSERT_TRUE_MESSAGE(strlen(str_at(tool, "description")) > 0, core_names[i]);
+    }
+
+    cJSON *chart = cJSON_GetArrayItem(tools, 0);
+    TEST_ASSERT_EQUAL_STRING("media_chart", str_at(chart, "name"));
+    TEST_ASSERT_EQUAL(3, cJSON_GetArraySize(cJSON_GetObjectItem(chart, "parameters")));
+    assert_param(chart, 0, "spec", "object", 1);
+    assert_param(chart, 1, "title", "string", 0);
+    assert_param(chart, 2, "snapshot", "boolean", 0);
+
+    cJSON *web = cJSON_GetArrayItem(tools, 1);
+    TEST_ASSERT_EQUAL_STRING("media_web", str_at(web, "name"));
+    TEST_ASSERT_EQUAL(3, cJSON_GetArraySize(cJSON_GetObjectItem(web, "parameters")));
+    assert_param(web, 0, "url", "string", 1);
+    assert_param(web, 1, "title", "string", 0);
+    assert_param(web, 2, "snapshot", "boolean", 0);
+
+    cJSON *image = cJSON_GetArrayItem(tools, 2);
+    TEST_ASSERT_EQUAL_STRING("media_image", str_at(image, "name"));
+    TEST_ASSERT_EQUAL(3, cJSON_GetArraySize(cJSON_GetObjectItem(image, "parameters")));
+    assert_param(image, 0, "path", "string", 1);
+    assert_param(image, 1, "title", "string", 0);
+    assert_param(image, 2, "snapshot", "boolean", 0);
+
+    cJSON *close = cJSON_GetArrayItem(tools, 3);
+    TEST_ASSERT_EQUAL_STRING("media_close", str_at(close, "name"));
+    TEST_ASSERT_EQUAL(1, cJSON_GetArraySize(cJSON_GetObjectItem(close, "parameters")));
+    assert_param(close, 0, "view", "string", 1);
+
+    cJSON_Delete(r);
+    plugin_shutdown(&p);
+}
+
 static void test_manifest_refuses_host_2(void) {
     Plugin p;
     plugin_start(&p, 0);
@@ -924,29 +1138,12 @@ static void test_manifest_missing_tg(void) {
     plugin_start(&p, 0);
     session_init(&p);
     /* session_init only checks name; ask again for the full manifest shape. */
-    cJSON *params = cJSON_CreateObject();
-    cJSON_AddNumberToObject(params, "protocol_version", 3);
-    cJSON_AddStringToObject(params, "mode", "repl");
-    const int id = plugin_send_request(&p, "initialize", params);
-    char *raw = wait_line_id(&p, id, 3000);
-    TEST_ASSERT_NOT_NULL(raw);
-    cJSON *r = cJSON_Parse(raw);
-    free(raw);
-    TEST_ASSERT_NOT_NULL(r);
+    cJSON *r = initialize_reply(&p, "repl");
     cJSON *result = cJSON_GetObjectItem(r, "result");
-    TEST_ASSERT_NOT_NULL(result);
-    TEST_ASSERT_EQUAL_STRING("media", str_at(result, "name"));
-    TEST_ASSERT_EQUAL(3, int_at(result, "protocol_version"));
-    TEST_ASSERT_NOT_NULL(str_at(result, "description"));
-    const char *wanted[] = {"web", "chart", "image"};
-    cJSON *commands = cJSON_GetObjectItem(result, "commands");
-    TEST_ASSERT_TRUE(cJSON_IsArray(commands));
-    TEST_ASSERT_EQUAL(3, cJSON_GetArraySize(commands));
-    for (int i = 0; i < 3; i++) {
-        cJSON *cmd = cJSON_GetArrayItem(commands, i);
-        TEST_ASSERT_EQUAL_STRING(wanted[i], str_at(cmd, "name"));
-        TEST_ASSERT_FALSE(bool_at(cmd, "turn"));
-    }
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(result, "commands"), "media declares no slash commands");
+    cJSON *tools = cJSON_GetObjectItem(result, "tools");
+    TEST_ASSERT_TRUE(cJSON_IsArray(tools));
+    TEST_ASSERT_EQUAL(4, cJSON_GetArraySize(tools));
     cJSON *cap = cJSON_GetObjectItem(cJSON_GetObjectItem(result, "capabilities"), "media");
     TEST_ASSERT_NOT_NULL(cap);
     TEST_ASSERT_EQUAL_STRING("missing", str_at(cap, "status"));
@@ -958,21 +1155,41 @@ static void test_manifest_missing_tg(void) {
     TEST_ASSERT_NULL(strchr(hint, '\n'));
     cJSON_Delete(r);
 
-    /* /web with tg missing answers within the 5 s cap with the hint. */
-    cJSON *cmd = cJSON_CreateObject();
-    cJSON_AddStringToObject(cmd, "name", "web");
-    cJSON_AddStringToObject(cmd, "args", "https://example.com");
-    const int cid = plugin_send_request(&p, "command/execute", cmd);
-    raw = wait_line_id(&p, cid, 5000);
-    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "/web did not reply within 5 s");
-    cJSON *cr = cJSON_Parse(raw);
-    free(raw);
-    TEST_ASSERT_NOT_NULL(cr);
-    cJSON *cres = cJSON_GetObjectItem(cr, "result");
-    TEST_ASSERT_NOT_NULL(cres);
-    TEST_ASSERT_EQUAL_STRING(hint, str_at(cres, "error"));
-    TEST_ASSERT_NULL(cJSON_GetObjectItem(cres, "output"));
-    cJSON_Delete(cr);
+    /* Every tool answers within the 5 s cap with the install hint. */
+    char image_path[PATH_MAX + 32];
+    snprintf(image_path, sizeof(image_path), "%s/picture.png", g_home);
+    TEST_ASSERT_EQUAL_INT(0, write_text_file(image_path, "not really a png"));
+
+    cJSON *image_args = cJSON_CreateObject();
+    cJSON_AddStringToObject(image_args, "path", image_path);
+    cJSON *web_args = cJSON_CreateObject();
+    cJSON_AddStringToObject(web_args, "url", "https://example.com");
+    cJSON_AddBoolToObject(web_args, "snapshot", 1);
+    cJSON *close_args = cJSON_CreateObject();
+    cJSON_AddStringToObject(close_args, "view", "chart-1");
+    const struct {
+        const char *name;
+        cJSON *args;
+    } calls[] = {
+        {"media_chart", chart_args(0, NULL)},
+        {"media_web", web_args},
+        {"media_image", image_args},
+        {"media_close", close_args},
+    };
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        cJSON *reply = tool_call(&p, calls[i].name, calls[i].args, 5000, NULL);
+        int ok = 0;
+        const char *text = tool_reply_text(reply, &ok);
+        TEST_ASSERT_FALSE_MESSAGE(ok, calls[i].name);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(hint, text, calls[i].name);
+        cJSON_Delete(reply);
+    }
+    /* With snapshot: true too. */
+    cJSON *snap_reply = tool_call(&p, "media_chart", chart_args(1, NULL), 5000, NULL);
+    int ok = 0;
+    TEST_ASSERT_EQUAL_STRING(hint, tool_reply_text(snap_reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(snap_reply);
 
     plugin_shutdown(&p);
 }
@@ -980,15 +1197,7 @@ static void test_manifest_missing_tg(void) {
 static void test_manifest_ready_tg(void) {
     Plugin p;
     plugin_start(&p, 1);
-    cJSON *params = cJSON_CreateObject();
-    cJSON_AddNumberToObject(params, "protocol_version", 3);
-    cJSON_AddStringToObject(params, "mode", "repl");
-    const int id = plugin_send_request(&p, "initialize", params);
-    char *raw = wait_line_id(&p, id, 3000);
-    TEST_ASSERT_NOT_NULL(raw);
-    cJSON *r = cJSON_Parse(raw);
-    free(raw);
-    TEST_ASSERT_NOT_NULL(r);
+    cJSON *r = initialize_reply(&p, "repl");
     cJSON *cap = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "result"), "capabilities"), "media");
     TEST_ASSERT_NOT_NULL(cap);
     TEST_ASSERT_EQUAL_STRING("ready", str_at(cap, "status"));
@@ -999,46 +1208,567 @@ static void test_manifest_ready_tg(void) {
     plugin_shutdown(&p);
 }
 
-static void test_command_validation_errors(void) {
+/* Bad arguments and an unknown tool answer success:false with a one-line
+ * message, and nothing spawns tg. */
+static void test_tool_validation_errors(void) {
     Plugin p;
     plugin_start(&p, 1);
     session_init(&p);
 
-    cJSON *cmd = cJSON_CreateObject();
-    cJSON_AddStringToObject(cmd, "name", "chart");
-    cJSON_AddStringToObject(cmd, "args", "not json");
-    int id = plugin_send_request(&p, "command/execute", cmd);
-    char *raw = wait_line_id(&p, id, 5000);
-    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "/chart did not reply within 5 s");
-    cJSON *r = cJSON_Parse(raw);
-    free(raw);
-    TEST_ASSERT_EQUAL_STRING("/chart needs a JSON object or array", str_at(cJSON_GetObjectItem(r, "result"), "error"));
-    cJSON_Delete(r);
+    cJSON *args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "spec", "not json");
+    cJSON *reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    int ok = 0;
+    TEST_ASSERT_EQUAL_STRING("media_chart needs a JSON object or array in spec", tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
 
-    cmd = cJSON_CreateObject();
-    cJSON_AddStringToObject(cmd, "name", "image");
-    cJSON_AddStringToObject(cmd, "args", "/nonexistent/scaffold-media-test.png");
-    id = plugin_send_request(&p, "command/execute", cmd);
-    raw = wait_line_id(&p, id, 5000);
-    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "/image did not reply within 5 s");
-    r = cJSON_Parse(raw);
-    free(raw);
-    const char *err = str_at(cJSON_GetObjectItem(r, "result"), "error");
+    reply = tool_call(&p, "media_chart", cJSON_CreateObject(), 5000, NULL);
+    TEST_ASSERT_EQUAL_STRING("media_chart needs a JSON object or array in spec", tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
+
+    args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "path", "/nonexistent/scaffold-media-test.png");
+    reply = tool_call(&p, "media_image", args, 5000, NULL);
+    const char *err = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE(ok);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(err, "no such file:", 13), err);
-    cJSON_Delete(r);
+    cJSON_Delete(reply);
 
-    cmd = cJSON_CreateObject();
-    cJSON_AddStringToObject(cmd, "name", "web");
-    cJSON_AddStringToObject(cmd, "args", "   ");
-    id = plugin_send_request(&p, "command/execute", cmd);
-    raw = wait_line_id(&p, id, 5000);
-    TEST_ASSERT_NOT_NULL(raw);
-    r = cJSON_Parse(raw);
-    free(raw);
-    TEST_ASSERT_EQUAL_STRING("usage: /web <url>", str_at(cJSON_GetObjectItem(r, "result"), "error"));
-    cJSON_Delete(r);
+    args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "url", "");
+    reply = tool_call(&p, "media_web", args, 5000, NULL);
+    TEST_ASSERT_EQUAL_STRING("media_web needs a url", tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
+
+    reply = tool_call(&p, "media_bogus", cJSON_CreateObject(), 5000, NULL);
+    TEST_ASSERT_EQUAL_STRING("unknown tool", tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
 
     TEST_ASSERT_TRUE_MESSAGE(access(g_pid_file, F_OK) != 0, "tg serve started without media/ready");
+    plugin_shutdown(&p);
+}
+
+/* Two chart calls open chart-1 and chart-2 from one counter; a title argument
+ * overrides the default; kind and title reach media/open and the tg open
+ * carries the same spec. */
+static void test_tool_open_ids_and_titles(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    long elapsed = 0;
+    cJSON *reply = tool_call(&p, "media_chart", chart_args(0, NULL), 5000, &elapsed);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE(ok);
+    TEST_ASSERT_TRUE_MESSAGE(elapsed < 1000, "media_chart blocked");
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    TEST_ASSERT_EQUAL_STRING("open", str_at(res, "status"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+
+    char *raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL(raw);
+    cJSON *open = cJSON_Parse(raw);
+    free(raw);
+    cJSON *op = cJSON_GetObjectItem(open, "params");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_STRING("chart", str_at(op, "kind"));
+    TEST_ASSERT_EQUAL_STRING("chart", str_at(op, "title"));
+    TEST_ASSERT_EQUAL(60, int_at(op, "cols"));
+    TEST_ASSERT_EQUAL(12, int_at(op, "rows"));
+    cJSON_Delete(open);
+
+    /* Second call: same kind, next id from the shared counter. */
+    reply = tool_call(&p, "media_chart", chart_args(0, "My chart"), 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE(ok);
+    res = cJSON_Parse(text);
+    TEST_ASSERT_EQUAL_STRING("chart-2", str_at(res, "view"));
+    TEST_ASSERT_EQUAL_STRING("open", str_at(res, "status"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+    raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL(raw);
+    open = cJSON_Parse(raw);
+    free(raw);
+    op = cJSON_GetObjectItem(open, "params");
+    TEST_ASSERT_EQUAL_STRING("chart-2", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_STRING("My chart", str_at(op, "title"));
+    cJSON_Delete(open);
+
+    /* A web and an image call take the next ids in the same sequence. */
+    cJSON *web_args = cJSON_CreateObject();
+    cJSON_AddStringToObject(web_args, "url", "https://example.com");
+    reply = tool_call(&p, "media_web", web_args, 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE(ok);
+    res = cJSON_Parse(text);
+    TEST_ASSERT_EQUAL_STRING("web-3", str_at(res, "view"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+    raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL(raw);
+    open = cJSON_Parse(raw);
+    free(raw);
+    op = cJSON_GetObjectItem(open, "params");
+    TEST_ASSERT_EQUAL_STRING("web-3", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_STRING("web", str_at(op, "kind"));
+    TEST_ASSERT_EQUAL_STRING("https://example.com", str_at(op, "title"));
+    cJSON_Delete(open);
+
+    char image_path[PATH_MAX + 32];
+    snprintf(image_path, sizeof(image_path), "%s/picture.png", g_home);
+    TEST_ASSERT_EQUAL_INT(0, write_text_file(image_path, "not really a png"));
+    cJSON *image_args = cJSON_CreateObject();
+    cJSON_AddStringToObject(image_args, "path", image_path);
+    cJSON_AddStringToObject(image_args, "title", "My picture");
+    reply = tool_call(&p, "media_image", image_args, 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE(ok);
+    res = cJSON_Parse(text);
+    TEST_ASSERT_EQUAL_STRING("image-4", str_at(res, "view"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+    raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL(raw);
+    open = cJSON_Parse(raw);
+    free(raw);
+    op = cJSON_GetObjectItem(open, "params");
+    TEST_ASSERT_EQUAL_STRING("image-4", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_STRING("image", str_at(op, "kind"));
+    TEST_ASSERT_EQUAL_STRING("My picture", str_at(op, "title"));
+    cJSON_Delete(open);
+
+    /* Granting graphics to chart-1 opens it in tg with the chart spec. */
+    grant_ready(&p, "chart-1", 100, 40, 10, 20, 40, 8);
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "open", 0, 3000, &l),
+                             "fake tg never received open");
+    cJSON *tg_open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(tg_open, "view"));
+    cJSON *spec = cJSON_GetObjectItem(tg_open, "spec");
+    TEST_ASSERT_TRUE(cJSON_IsObject(spec));
+    cJSON *chart = cJSON_GetObjectItem(spec, "chart");
+    TEST_ASSERT_TRUE(cJSON_IsObject(chart));
+    cJSON *series = cJSON_GetObjectItem(chart, "series");
+    TEST_ASSERT_TRUE(cJSON_IsArray(series));
+    cJSON *first = cJSON_GetArrayItem(series, 0);
+    TEST_ASSERT_EQUAL_STRING("bar", str_at(first, "type"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* A fifth live view is sent to core, which refuses it with media/close
+ * {reason:"too many views"}: the plugin reports that as a notice and forgets
+ * the view, so media_close on it answers success:false. */
+static void test_tool_fifth_view_refused_by_core(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    for (int i = 1; i <= 5; i++) {
+        cJSON *reply = tool_call(&p, "media_chart", chart_args(0, NULL), 5000, NULL);
+        int ok = 0;
+        const char *text = tool_reply_text(reply, &ok);
+        TEST_ASSERT_TRUE_MESSAGE(ok, text);
+        cJSON *res = cJSON_Parse(text);
+        TEST_ASSERT_NOT_NULL(res);
+        char want[32];
+        snprintf(want, sizeof(want), "chart-%d", i);
+        TEST_ASSERT_EQUAL_STRING(want, str_at(res, "view"));
+        TEST_ASSERT_EQUAL_STRING("open", str_at(res, "status"));
+        cJSON_Delete(res);
+        cJSON_Delete(reply);
+
+        char *raw = wait_line_method(&p, "media/open", 2000);
+        TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open");
+        cJSON *open = cJSON_Parse(raw);
+        free(raw);
+        TEST_ASSERT_EQUAL_STRING(want, str_at(cJSON_GetObjectItem(open, "params"), "view"));
+        cJSON_Delete(open);
+    }
+
+    /* Core refuses the fifth with media/close and a reason. */
+    cJSON *refused = cJSON_CreateObject();
+    cJSON_AddStringToObject(refused, "view", "chart-5");
+    cJSON_AddStringToObject(refused, "reason", "too many views");
+    plugin_notify(&p, "media/close", refused);
+
+    char *raw = wait_line_method(&p, "notice", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no notice for the refused view");
+    cJSON *notice = cJSON_Parse(raw);
+    free(raw);
+    const char *note = str_at(cJSON_GetObjectItem(notice, "params"), "text");
+    TEST_ASSERT_NOT_NULL(strstr(note, "too many views"));
+    TEST_ASSERT_NOT_NULL(strstr(note, "chart-5"));
+    cJSON_Delete(notice);
+
+    /* The refused view is forgotten: closing it answers "no such view". */
+    cJSON *args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "view", "chart-5");
+    cJSON *reply = tool_call(&p, "media_close", args, 5000, NULL);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_NOT_NULL(strstr(text, "no such view"));
+    cJSON_Delete(reply);
+
+    /* The first four are still live. */
+    args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "view", "chart-1");
+    reply = tool_call(&p, "media_close", args, 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON_Delete(reply);
+
+    TEST_ASSERT_TRUE_MESSAGE(access(g_args_file, F_OK) != 0, "tg started without media/ready");
+    plugin_shutdown(&p);
+}
+
+/* media_chart {spec, snapshot:true}: tg logs the snapshot op, the reply's
+ * result parses as JSON with image.path, the file holds the decoded snapshot
+ * PNG byte for byte, and the core predicate that makes the model see it is
+ * satisfied. width/height echo the event's source dimensions, not the PNG's. */
+static void test_tool_snapshot(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const long t0 = now_ms();
+    const int id = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+    char *raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the snapshot call did not reply within the 5 s cap");
+    TEST_ASSERT_TRUE_MESSAGE(now_ms() - t0 < 5000, "snapshot reply came after the 5 s cap");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL_MESSAGE(res, "snapshot result is not JSON");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    cJSON *image = cJSON_GetObjectItem(res, "image");
+    TEST_ASSERT_TRUE(cJSON_IsObject(image));
+    const char *path = str_at(image, "path");
+    char want_path[PATH_MAX * 2];
+    snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
+    TEST_ASSERT_EQUAL_STRING(want_path, path);
+    const size_t plen = strlen(path);
+    TEST_ASSERT_TRUE(plen > 4 && strcasecmp(path + plen - 4, ".png") == 0);
+    /* Source dimensions from the snapshot event, not the 8x6 PNG's. */
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    TEST_ASSERT_TRUE_MESSAGE(core_image_attachment_size(text) > 0, "core would not attach the result as an image");
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+
+    assert_file_is_png_fixture(want_path, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
+                             "fake tg never received a snapshot op");
+    cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(snap, "view"));
+    TEST_ASSERT_EQUAL(1, int_at(snap, "request"));
+    TEST_ASSERT_EQUAL(1024, int_at(snap, "width"));
+    log_free(&l);
+
+    /* fake_tg also emits a poster event after each frame; the plugin ignores
+     * it (noted in the log) and the image came from the snapshot event. */
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "event poster ignored", 2000),
+                             "the poster event was not ignored and logged");
+
+    plugin_shutdown(&p);
+}
+
+/* With tg silent on snapshots and a frame already delivered, the call falls
+ * back to the newest held frame and answers before core's 5 s cap. */
+static void test_snapshot_deadline_held_frame_fallback(void) {
+    g_fake_no_snapshot = 1;
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const long t0 = now_ms();
+    const int id = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+    char *raw = wait_line_id(&p, id, 5000);
+    const long elapsed = now_ms() - t0;
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the snapshot call did not reply within the 5 s cap");
+    TEST_ASSERT_TRUE_MESSAGE(elapsed < 5000, "the deadline fallback missed core's 5 s cap");
+    TEST_ASSERT_TRUE_MESSAGE(elapsed >= 3500, "the snapshot did not wait for its 4 s deadline");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    const char *path = str_at(cJSON_GetObjectItem(res, "image"), "path");
+    char want_path[PATH_MAX * 2];
+    snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
+    TEST_ASSERT_EQUAL_STRING(want_path, path);
+    TEST_ASSERT_EQUAL(FAKE_PNG_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_HEIGHT, int_at(res, "height"));
+    TEST_ASSERT_TRUE(core_image_attachment_size(text) > 0);
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+
+    /* The file is the held frame PNG, not a snapshot. */
+    assert_file_is_png_fixture(want_path, FAKE_PNG_WIDTH, FAKE_PNG_HEIGHT);
+
+    plugin_shutdown(&p);
+}
+
+/* With tg silent on snapshots and no frame at all, the call fails naming the
+ * still-open view before the 5 s cap, and the view stays open. */
+static void test_snapshot_deadline_no_frame(void) {
+    g_fake_no_snapshot = 1;
+    g_fake_no_frame = 1;
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const long t0 = now_ms();
+    const int id = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+    char *raw = wait_line_id(&p, id, 5000);
+    const long elapsed = now_ms() - t0;
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the snapshot call did not reply within the 5 s cap");
+    TEST_ASSERT_TRUE_MESSAGE(elapsed < 5000, "the deadline reply missed core's 5 s cap");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "chart-1"), text);
+    TEST_ASSERT_NOT_NULL(strstr(text, "still open"));
+    cJSON_Delete(reply);
+
+    /* The view is still open: the model can close it. */
+    cJSON *args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "view", "chart-1");
+    reply = tool_call(&p, "media_close", args, 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    TEST_ASSERT_TRUE(bool_at(res, "closed"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+
+    plugin_shutdown(&p);
+}
+
+/* media_close: tg close, core media/close {reason:"closed by the model"},
+ * the reply, then success:false for a second close and an unknown id; the
+ * snapshot file from an earlier call is still on disk. */
+static void test_tool_close(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    /* Snapshot first so there is a file to check survives the close. */
+    const int sid = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+    char *raw = wait_line_id(&p, sid, 5000);
+    TEST_ASSERT_NOT_NULL(raw);
+    cJSON *sreply = cJSON_Parse(raw);
+    free(raw);
+    int ok = 0;
+    const char *stext = tool_reply_text(sreply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, stext);
+    cJSON *sres = cJSON_Parse(stext);
+    char snap_file[PATH_MAX * 2];
+    snapshot_path(snap_file, sizeof(snap_file), "chart-1", 1);
+    TEST_ASSERT_EQUAL_STRING(snap_file, str_at(cJSON_GetObjectItem(sres, "image"), "path"));
+    cJSON_Delete(sres);
+    cJSON_Delete(sreply);
+
+    cJSON *args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "view", "chart-1");
+    cJSON *reply = tool_call(&p, "media_close", args, 5000, NULL);
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    TEST_ASSERT_TRUE(bool_at(res, "closed"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+
+    /* Core gets media/close with the model's reason. */
+    raw = wait_line_method(&p, "media/close", 3000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no core media/close");
+    cJSON *cl = cJSON_Parse(raw);
+    free(raw);
+    cJSON *cp = cJSON_GetObjectItem(cl, "params");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(cp, "view"));
+    TEST_ASSERT_EQUAL_STRING("closed by the model", str_at(cp, "reason"));
+    cJSON_Delete(cl);
+
+    /* tg got its close op. */
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l), "no tg close");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(log_find_recv_op(&l, "close", 0), "view"));
+    log_free(&l);
+
+    /* A second close and an unknown id fail. */
+    args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "view", "chart-1");
+    reply = tool_call(&p, "media_close", args, 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_NOT_NULL(strstr(text, "no such view"));
+    cJSON_Delete(reply);
+
+    args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "view", "web-99");
+    reply = tool_call(&p, "media_close", args, 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_NOT_NULL(strstr(text, "no such view"));
+    cJSON_Delete(reply);
+
+    /* Closing does not delete snapshot files. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, access(snap_file, R_OK), "the snapshot file was deleted on close");
+
+    plugin_shutdown(&p);
+}
+
+/* A snapshot file with a 15-day-old mtime is removed by the plugin's own
+ * start-up prune; a fresh one is kept. */
+static void test_snapshot_prune_at_start(void) {
+    char cache[PATH_MAX + 32];
+    snprintf(cache, sizeof(cache), "%s/cache", g_scaffold_home);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(cache, 0755));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(g_snap_dir, 0755));
+
+    char old_file[PATH_MAX * 2], fresh_file[PATH_MAX * 2];
+    snprintf(old_file, sizeof(old_file), "%s/old-1.png", g_snap_dir);
+    snprintf(fresh_file, sizeof(fresh_file), "%s/fresh-1.png", g_snap_dir);
+    TEST_ASSERT_EQUAL_INT(0, write_text_file(old_file, "old"));
+    TEST_ASSERT_EQUAL_INT(0, write_text_file(fresh_file, "fresh"));
+    const time_t now = time(NULL);
+    const struct timespec times[2] = {{now - 15 * 86400, 0}, {now - 15 * 86400, 0}};
+    TEST_ASSERT_EQUAL_INT(0, utimensat(AT_FDCWD, old_file, times, 0));
+
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    TEST_ASSERT_TRUE_MESSAGE(access(old_file, F_OK) != 0, "the 15-day-old snapshot was not pruned at start");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, access(fresh_file, F_OK), "the fresh snapshot was pruned");
+    plugin_shutdown(&p);
+}
+
+/* Headless (initialize.mode "oneshot"): a snapshot:true call sends no
+ * media/open, spawns tg on the fixed headless pty, opens the view at 100x30,
+ * sends no ack, closes the tg view after the snapshot and returns the image. */
+static void test_headless_oneshot_snapshot(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init_mode(&p, "oneshot");
+
+    long elapsed = 0;
+    cJSON *reply = tool_call(&p, "media_chart", chart_args(1, NULL), 5000, &elapsed);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    TEST_ASSERT_TRUE_MESSAGE(elapsed < 5000, "the headless snapshot missed the 5 s cap");
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    const char *path = str_at(cJSON_GetObjectItem(res, "image"), "path");
+    char want_path[PATH_MAX * 2];
+    snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
+    TEST_ASSERT_EQUAL_STRING(want_path, path);
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    TEST_ASSERT_TRUE(core_image_attachment_size(text) > 0);
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+    assert_file_is_png_fixture(want_path, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+
+    /* Headless sends no media/open at all. */
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/open", 200), "a headless call sent media/open");
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
+                             "fake tg never received a snapshot op");
+    cJSON *ws = log_find_winsize(&l, "start", 0);
+    TEST_ASSERT_NOT_NULL(ws);
+    TEST_ASSERT_EQUAL(100, int_at(ws, "cols"));
+    TEST_ASSERT_EQUAL(40, int_at(ws, "rows"));
+    TEST_ASSERT_EQUAL(1200, int_at(ws, "xpixel"));
+    TEST_ASSERT_EQUAL(920, int_at(ws, "ypixel"));
+    cJSON *hello_entry = log_find_type(&l, "hello", 0);
+    TEST_ASSERT_NOT_NULL(hello_entry);
+    cJSON *hello = cJSON_GetObjectItem(hello_entry, "event");
+    cJSON *cell = cJSON_GetObjectItem(hello, "cell");
+    TEST_ASSERT_EQUAL(12, int_at(cell, "width"));
+    TEST_ASSERT_EQUAL(23, int_at(cell, "height"));
+    TEST_ASSERT_EQUAL(2, int_at(hello, "ratio"));
+
+    cJSON *open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_NOT_NULL(open);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(open, "view"));
+    TEST_ASSERT_EQUAL(100, int_at(open, "cols"));
+    TEST_ASSERT_EQUAL(30, int_at(open, "rows"));
+
+    cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(snap, "view"));
+    TEST_ASSERT_EQUAL(1, int_at(snap, "request"));
+    TEST_ASSERT_EQUAL(1024, int_at(snap, "width"));
+
+    /* Headless ignores frames and credits: no ack op is ever sent, and the
+     * tg view is closed after the snapshot. */
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l), "no tg close");
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "ack", 0), "a headless view sent an ack");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(log_find_recv_op(&l, "close", 0), "view"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* Headless without snapshot: refused with the interactive-REPL message and no
+ * tg serve spawned. */
+static void test_headless_without_snapshot_refused(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init_mode(&p, "json");
+
+    cJSON *web_args = cJSON_CreateObject();
+    cJSON_AddStringToObject(web_args, "url", "https://example.com");
+    cJSON *reply = tool_call(&p, "media_web", web_args, 5000, NULL);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "views need the interactive REPL; pass snapshot: true to render a PNG"),
+                                 text);
+    cJSON_Delete(reply);
+
+    reply = tool_call(&p, "media_chart", chart_args(0, NULL), 5000, NULL);
+    text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_NOT_NULL(strstr(text, "interactive REPL"));
+    cJSON_Delete(reply);
+
+    TEST_ASSERT_TRUE_MESSAGE(access(g_pid_file, F_OK) != 0, "tg serve was spawned without snapshot: true");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/open", 200), "a refused headless call sent media/open");
     plugin_shutdown(&p);
 }
 
@@ -1145,7 +1875,7 @@ static void test_fake_tg_full_session(void) {
     TEST_ASSERT_EQUAL(2097152, int_at(frames, "limit"));
 
     cJSON *open = log_find_recv_op(&l, "open", 0);
-    TEST_ASSERT_EQUAL_STRING("v1", str_at(open, "view"));
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(open, "view"));
     TEST_ASSERT_EQUAL(40, int_at(open, "cols"));
     TEST_ASSERT_EQUAL(8, int_at(open, "rows"));
     TEST_ASSERT_EQUAL_STRING("visible", str_at(open, "activity"));
@@ -1156,21 +1886,21 @@ static void test_fake_tg_full_session(void) {
 
     /* ack echoes frame number and both flags (not swapped). */
     cJSON *ack = cJSON_CreateObject();
-    cJSON_AddStringToObject(ack, "view", "v1");
+    cJSON_AddStringToObject(ack, "view", "chart-1");
     cJSON_AddNumberToObject(ack, "frame", 3);
     cJSON_AddBoolToObject(ack, "shown", 1);
     cJSON_AddBoolToObject(ack, "credit", 0);
     plugin_notify(&p, "media/ack", ack);
     TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "ack", 0, 3000, &l), "no ack");
     cJSON *a = log_find_recv_op(&l, "ack", 0);
-    TEST_ASSERT_EQUAL_STRING("v1", str_at(a, "view"));
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(a, "view"));
     TEST_ASSERT_EQUAL(3, int_at(a, "frame"));
     TEST_ASSERT_TRUE(bool_at(a, "shown"));
     TEST_ASSERT_FALSE(bool_at(a, "credit"));
     log_free(&l);
 
     ack = cJSON_CreateObject();
-    cJSON_AddStringToObject(ack, "view", "v1");
+    cJSON_AddStringToObject(ack, "view", "chart-1");
     cJSON_AddNumberToObject(ack, "frame", 4);
     cJSON_AddBoolToObject(ack, "shown", 0);
     cJSON_AddBoolToObject(ack, "credit", 1);
@@ -1216,11 +1946,11 @@ static void test_fake_tg_full_session(void) {
 
     /* A media/resize with only the block budget changed leaves the pty
      * winsize untouched. */
-    plugin_notify(&p, "media/resize", make_resize(30, 6, 100, 40, 10, 20));
+    plugin_notify(&p, "media/resize", make_resize("chart-1", 30, 6, 100, 40, 10, 20));
     TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "resize", 0, 3000, &l),
                              "no tg resize for the block budget");
     cJSON *rz = log_find_recv_op(&l, "resize", 0);
-    TEST_ASSERT_EQUAL_STRING("v1", str_at(rz, "view"));
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(rz, "view"));
     TEST_ASSERT_EQUAL(30, int_at(rz, "cols"));
     TEST_ASSERT_EQUAL(6, int_at(rz, "rows"));
     log_free(&l);
@@ -1242,7 +1972,7 @@ static void test_fake_tg_full_session(void) {
 
     /* A media/resize whose terminal geometry changed sets the pty winsize
      * (TIOCSWINSZ) and then resizes tg. */
-    plugin_notify(&p, "media/resize", make_resize(50, 12, 120, 36, 12, 23));
+    plugin_notify(&p, "media/resize", make_resize("chart-1", 50, 12, 120, 36, 12, 23));
     TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "resize", 1, 3000, &l),
                              "no second tg resize");
     rz = log_find_recv_op(&l, "resize", 1);
@@ -1286,11 +2016,11 @@ static void test_fake_tg_full_session(void) {
 
     /* Closing the block sends tg close. */
     cJSON *close_msg = cJSON_CreateObject();
-    cJSON_AddStringToObject(close_msg, "view", "v1");
+    cJSON_AddStringToObject(close_msg, "view", "chart-1");
     plugin_notify(&p, "media/close", close_msg);
     TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l), "no tg close");
     cJSON *cl = log_find_recv_op(&l, "close", 0);
-    TEST_ASSERT_EQUAL_STRING("v1", str_at(cl, "view"));
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(cl, "view"));
     log_free(&l);
 
     /* Shutdown kills and reaps the fake tg child. */
@@ -1300,13 +2030,13 @@ static void test_fake_tg_full_session(void) {
     g_fake_pid = 0;
 }
 
-/* A frame whose base64 is over the plugin's 4 MiB line cap: tg_client drops
+/* A frame whose base64 is over the plugin's 8 MiB line cap: tg_client drops
  * the line, notes it in tg-serve.log, and the next event still gets through. */
 static void test_fake_tg_over_cap_line(void) {
-    snprintf(g_fake_frame, sizeof(g_fake_frame), "1200x700"); /* 4,481,364 base64 chars */
+    snprintf(g_fake_frame, sizeof(g_fake_frame), "1200x1400"); /* 8,962,640 base64 chars */
     Plugin p;
     open_chart(&p);
-    plugin_notify(&p, "media/ready", make_ready(40, 8, 100, 40, 10, 20));
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
 
     /* The layout is a small line and arrives; the frame line is dropped. */
     char *raw = wait_line_method(&p, "media/layout", 5000);
@@ -1316,12 +2046,12 @@ static void test_fake_tg_over_cap_line(void) {
     TEST_ASSERT_NOT_NULL(layout);
     TEST_ASSERT_EQUAL(40, int_at(cJSON_GetObjectItem(layout, "params"), "cols"));
     cJSON_Delete(layout);
-    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "over 4194304 bytes; dropped", 5000),
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "over 8388608 bytes; dropped", 5000),
                              "the over-cap line was not logged as dropped");
     TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/frame", 500), "an over-cap frame was forwarded");
 
-    /* The client recovered: a resize's cell and layout come through. */
-    plugin_notify(&p, "media/resize", make_resize(30, 6, 100, 40, 10, 20));
+    /* The client recovered: a resize's layout comes through. */
+    plugin_notify(&p, "media/resize", make_resize("chart-1", 30, 6, 100, 40, 10, 20));
     raw = wait_line_method(&p, "media/layout", 5000);
     TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout after the dropped line");
     layout = cJSON_Parse(raw);
@@ -1424,6 +2154,69 @@ static void test_fake_tg_no_ctty_fallback_and_args(void) {
     TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fake_tg did not exit 0 on EOF");
 }
 
+/* fake_tg's own snapshot answer: a snapshot op produces a snapshot event with
+ * the request echoed and the source dimensions, and FAKE_TG_NO_SNAPSHOT keeps
+ * it silent (the plugin's $FAKE_TG_NO_SNAPSHOT tests cover that). */
+static void test_fake_tg_snapshot_event(void) {
+    char *serve_argv[] = {(char *)FIXTURE_PATH, "serve", NULL};
+    int in_fd = -1, out_fd = -1;
+    const pid_t pid = spawn_fake(serve_argv, 1, &in_fd, &out_fd);
+    TEST_ASSERT_TRUE(pid > 0);
+    for (int i = 0; i < 3; i++) { /* hello, theme, ladybird */
+        TEST_ASSERT_GREATER_THAN(0, read_line(out_fd, g_line, sizeof(g_line), 2000));
+    }
+    const char *snap_op = "{\"op\":\"snapshot\",\"view\":\"chart-1\",\"request\":7,\"width\":1024}\n";
+    write_all(in_fd, snap_op, strlen(snap_op));
+    TEST_ASSERT_GREATER_THAN_MESSAGE(0, read_line(out_fd, g_line, sizeof(g_line), 3000), "no snapshot event");
+    cJSON *ev = cJSON_Parse(g_line);
+    TEST_ASSERT_NOT_NULL(ev);
+    TEST_ASSERT_EQUAL_STRING("snapshot", str_at(ev, "event"));
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(ev, "view"));
+    TEST_ASSERT_EQUAL(7, int_at(ev, "request"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(ev, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(ev, "height"));
+    const char *b64 = str_at(ev, "png");
+    const size_t want_len = fake_png_bytes(FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+    TEST_ASSERT_EQUAL_size_t(fake_png_b64_len(FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT), strlen(b64));
+    unsigned char *got = malloc(want_len);
+    unsigned char *want = malloc(want_len);
+    unsigned char *raw = malloc(fake_png_raw_size(FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT));
+    TEST_ASSERT_NOT_NULL(got);
+    TEST_ASSERT_NOT_NULL(want);
+    TEST_ASSERT_NOT_NULL(raw);
+    TEST_ASSERT_EQUAL_size_t(want_len, b64_decode(b64, got, want_len));
+    fake_png_raw(raw, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+    TEST_ASSERT_EQUAL_size_t(want_len,
+                             fake_png_build(want, want_len, raw, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT));
+    TEST_ASSERT_EQUAL_MEMORY(want, got, want_len);
+    assert_png_is_fixture_frame(got, want_len, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+    free(raw);
+    free(want);
+    free(got);
+    cJSON_Delete(ev);
+
+    /* open also emits a poster event after the frame. */
+    const char *open_op = "{\"op\":\"open\",\"view\":\"chart-1\",\"spec\":{\"chart\":{}},\"cols\":40,\"rows\":8}\n";
+    write_all(in_fd, open_op, strlen(open_op));
+    int saw_frame = 0, saw_poster = 0;
+    for (int i = 0; i < 4; i++) {
+        if (read_line(out_fd, g_line, sizeof(g_line), 3000) < 0) break;
+        cJSON *j = cJSON_Parse(g_line);
+        if (j == NULL) continue;
+        const char *name = str_at(j, "event");
+        if (strcmp(name, "frame") == 0) saw_frame = 1;
+        if (strcmp(name, "poster") == 0) saw_poster = 1;
+        cJSON_Delete(j);
+        if (saw_frame && saw_poster) break;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(saw_frame, "no frame event for open");
+    TEST_ASSERT_TRUE_MESSAGE(saw_poster, "no poster event for open");
+    close(in_fd);
+    close(out_fd);
+    const int status = spawn_wait(pid, 3000);
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fake_tg did not exit 0 on EOF");
+}
+
 /* An op line over fake_tg's own 4 MiB cap is dropped up to its newline (the
  * buffer stops growing) and the next op is still handled. */
 static void test_fake_tg_drops_over_cap_op_line(void) {
@@ -1449,7 +2242,7 @@ static void test_fake_tg_drops_over_cap_op_line(void) {
                              "fake_tg never logged dropping the over-cap op line");
     TEST_ASSERT_EQUAL(4 * 1024 * 1024, int_at(log_find_type(&l, "drop", 0), "cap"));
     log_free(&l);
-    const char *close_op = "{\"op\":\"close\",\"view\":\"v1\"}\n";
+    const char *close_op = "{\"op\":\"close\",\"view\":\"chart-1\"}\n";
     write_all(in_fd, close_op, strlen(close_op));
     TEST_ASSERT_GREATER_THAN_MESSAGE(0, read_line(out_fd, g_line, sizeof(g_line), 3000),
                                      "no closed event after the over-cap op line");
@@ -1466,14 +2259,25 @@ static void test_fake_tg_drops_over_cap_op_line(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_platform_hint_table);
+    RUN_TEST(test_manifest_tools);
     RUN_TEST(test_manifest_refuses_host_2);
     RUN_TEST(test_manifest_missing_tg);
     RUN_TEST(test_manifest_ready_tg);
-    RUN_TEST(test_command_validation_errors);
-    RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);
-    RUN_TEST(test_fake_tg_drops_over_cap_op_line);
+    RUN_TEST(test_tool_validation_errors);
+    RUN_TEST(test_tool_open_ids_and_titles);
+    RUN_TEST(test_tool_fifth_view_refused_by_core);
+    RUN_TEST(test_tool_snapshot);
+    RUN_TEST(test_snapshot_deadline_held_frame_fallback);
+    RUN_TEST(test_snapshot_deadline_no_frame);
+    RUN_TEST(test_tool_close);
+    RUN_TEST(test_snapshot_prune_at_start);
+    RUN_TEST(test_headless_oneshot_snapshot);
+    RUN_TEST(test_headless_without_snapshot_refused);
     RUN_TEST(test_fake_tg_hello_ratio_two);
     RUN_TEST(test_fake_tg_full_session);
     RUN_TEST(test_fake_tg_over_cap_line);
+    RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);
+    RUN_TEST(test_fake_tg_snapshot_event);
+    RUN_TEST(test_fake_tg_drops_over_cap_op_line);
     return UNITY_END();
 }

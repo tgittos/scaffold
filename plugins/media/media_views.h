@@ -1,12 +1,18 @@
 /*
- * media_views — the plugin's registry of open media views and the mapping
- * from a slash command to a `tg serve` `open` spec.
+ * media_views — the plugin's registry of media views and the mapping from a
+ * model tool's arguments to a `tg serve` `open` spec.
  *
- * A view id is the same string on both sides ("v1", "v2", …), and matches what
- * both core and tg accept: [A-Za-z0-9_-]{1,64}. A view is allocated when a
- * command arrives, before core's media/ready has granted its cell budget; the
- * budget from media/ready (and later media/resize) is what reaches tg as
+ * A view id is the same string on both sides ("chart-1", "web-2", "image-3",
+ * …), taken from one counter so every open gets a distinct id, and matches
+ * what both core and tg accept: [A-Za-z0-9_-]{1,64}. A view is allocated when
+ * a tool call arrives, before core's media/ready has granted its cell budget;
+ * the budget from media/ready (and later media/resize) is what reaches tg as
  * `open {cols, rows}` and `resize {cols, rows}`.
+ *
+ * The registry has more slots than core's 4-view cap so a contested open can
+ * still be sent: core answers the fifth `media/open` with
+ * `media/close {view, reason:"too many views"}`, and the plugin then forgets
+ * the view. The id counter is never reset by a close, so ids stay distinct.
  */
 #ifndef MEDIA_VIEWS_H
 #define MEDIA_VIEWS_H
@@ -14,24 +20,51 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define MEDIA_MAX_VIEWS 4
+#include <cJSON.h>
+
+/* Core's cap is 4 live views; the plugin keeps a few extra transient slots
+ * for views core is about to refuse with media/close. */
+#define MEDIA_MAX_VIEWS 8
 /* The budget a command asks core for; core clamps it to the transcript. */
 #define MEDIA_ASK_COLS 60
 #define MEDIA_ASK_ROWS 12
+/* A view title is at most 120 display cells (D16). */
+#define MEDIA_TITLE_MAX 120
 
 typedef enum { MEDIA_KIND_WEB, MEDIA_KIND_CHART, MEDIA_KIND_IMAGE } MediaKind;
 
 typedef struct {
     bool used;
-    char id[8];
+    char id[32];
     MediaKind kind;
     char *spec;     /* the tg `open` spec object, as JSON text */
     char *title;    /* what media/open shows for the block */
     int cols;       /* the granted budget: 0 until media/ready */
     int rows;
-    bool ready;     /* media/ready arrived */
-    bool graphics;  /* media/ready granted graphics */
+    bool ready;     /* media/ready arrived (always true for headless views) */
+    bool graphics;  /* media/ready granted graphics: forward frames and acks */
     bool opened;    /* the tg `open` request was sent */
+    bool headless;  /* non-repl snapshot view: no core block, no media/open */
+    bool wants_snapshot;  /* the tool call asked for snapshot: true */
+    bool hidden_activity; /* open tg with activity:"hidden" (plain-sink snapshot) */
+
+    /* The newest tg `frame` PNG held for this view, the snapshot deadline
+     * fallback. */
+    char *frame_png; /* base64 */
+    int frame_width; /* source pixels, from the frame event */
+    int frame_height;
+    unsigned long long frame_no;
+
+    /* The view's pending snapshot request, 0 when none. An answer is routed
+     * by (view, request); an answer for anything else is a late reply for a
+     * request already given up on and is ignored. */
+    int snap_request;
+    bool snap_sent;
+    int snap_state; /* 0 waiting, 1 got the png, 2 failed */
+    char *snap_png; /* base64 from the snapshot event */
+    int snap_width; /* source pixels, from the snapshot event */
+    int snap_height;
+    char snap_error[256];
 } MediaView;
 
 void media_views_reset(void);
@@ -39,24 +72,30 @@ int media_views_count(void);
 MediaView *media_views_at(int index);
 
 /* Claim a view slot for `spec` and `title` (both owned by the registry after
- * the call). Returns NULL when all MEDIA_MAX_VIEWS slots are in use. */
+ * the call). Returns NULL when every slot is in use. */
 MediaView *media_views_alloc(MediaKind kind, char *spec, char *title);
 MediaView *media_views_find(const char *id);
+
+/* Keep `png` (base64) as the view's newest held frame, replacing an older
+ * one. The registry keeps its own copy. */
+void media_views_hold_frame(MediaView *view, const char *png, int width, int height, unsigned long long frame_no);
 
 /* Send the view's `close` bookkeeping and release its slot. */
 void media_views_free(MediaView *view);
 
 const char *media_kind_name(MediaKind kind);
 
-/* Command → tg `open` spec. Each returns a malloc'd JSON object string, or
- * NULL with `err` set to a one-line message for the user. */
+/* Tool arguments → tg `open` spec. Each returns a malloc'd JSON object string,
+ * or NULL with `err` set to a one-line message. */
 char *media_spec_web(const char *url, char *err, size_t errlen);
-char *media_spec_chart(const char *json, char *err, size_t errlen);
+char *media_spec_chart(const cJSON *spec, char *err, size_t errlen);
 char *media_spec_image(const char *path, char *err, size_t errlen);
 
-/* The block title for a command's argument (malloc'd). */
+/* The default block title for a tool's arguments, and the model's `title`
+ * argument (cut to MEDIA_TITLE_MAX bytes). Both malloc'd. */
 char *media_title_web(const char *url);
 char *media_title_chart(void);
 char *media_title_image(const char *path);
+char *media_title_custom(const char *title);
 
 #endif

@@ -22,6 +22,15 @@
 #define FAKE_PNG_WIDTH 1200
 #define FAKE_PNG_HEIGHT 12
 
+/* fake_tg's snapshot answer: the PNG is a tiny 8x6 image while the event's
+ * width/height report the source picture's pixels (1024x768), so a test can
+ * tell the snapshot apart from the frame and tell the source dimensions from
+ * the PNG's. */
+#define FAKE_PNG_SNAPSHOT_WIDTH 8
+#define FAKE_PNG_SNAPSHOT_HEIGHT 6
+#define FAKE_PNG_SNAPSHOT_SOURCE_WIDTH 1024
+#define FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT 768
+
 /* A stored deflate block carries at most this many bytes. */
 #define FAKE_PNG_BLOCK 65535
 

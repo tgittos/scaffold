@@ -233,10 +233,6 @@ Summarize every message older than the 10 most recent into the rolling summary, 
 
 A conversation of 10 messages or fewer prints `Nothing to compact`. Typed during a running turn, it runs after the turn ends. Stored history is untouched.
 
-### `/web`, `/chart`, `/image` -- Media views
-
-These come from the `media` plugin (see [Plugins](plugins.md), `### Media`): `/web <url>` opens a web page, `/chart <json>` an ECharts option and `/image <path>` an image file, each as a live block in the transcript rendered through tgk's `tg serve`. Each command replies at once (`opening <url> in view v1`, `rendering chart in view v1`, `showing <path> in view v1`) and the block fills in as frames arrive. They need `tg` on `PATH`; without it the command prints the plugin's install hint. They only work in the interactive terminal REPL, not in `--json` or one-shot runs.
-
 ## Image attachments
 
 Attach images to your messages using the `@` prefix:
@@ -250,6 +246,8 @@ Supported formats: PNG, JPEG, GIF, WebP.
 The image is base64-encoded and sent to the LLM alongside your message. This requires a model that supports vision (most modern models do).
 
 The model can also look at an image itself: `read_file` on a PNG, JPEG, GIF or WebP file (up to 20 MB) attaches the image to its result.
+
+When the `media` plugin is installed, the model can open, close and snapshot views (charts, web pages, image files) in the transcript with its `plugin_media_media_*` tools; a snapshot comes back to the model as an image. See [Plugins](plugins.md), `### Media`. The plugin adds no slash commands.
 
 ## Session controls
 
