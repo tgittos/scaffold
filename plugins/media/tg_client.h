@@ -33,9 +33,9 @@
  * `loading`, `console`, `notice`, `selection`, `clipboard`, `theme`,
  * `loaded`, `drawn`, `rendered`, `settled`, `poster`) are only noted in the
  * log: there is no `media/event` to core. `error` becomes a one-line notice
- * and a fatal one also closes the view; `dialog` and `menu` are answered by
- * the plugin's hooks (`on_dialog`/`on_menu`), which dismiss them so a page
- * cannot block.
+ * and a fatal one also closes the view (tg `close` and `media/close`);
+ * `dialog` and `menu` are answered by the plugin's hooks
+ * (`on_dialog`/`on_menu`), which dismiss them so a page cannot block.
  */
 #ifndef TG_CLIENT_H
 #define TG_CLIENT_H
@@ -145,7 +145,7 @@ int tg_client_send_menu(TgClient *c, const char *view, int has_item, unsigned in
 
 /* Append one line to the client's log file (the plugin's notes share
  * tg-serve.log with tg's stderr). */
-void tg_client_log(TgClient *c, const char *fmt, ...);
+void tg_client_log(TgClient *c, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
 
 /* Close stdin (tg exits 0), wait briefly, SIGKILL, reap. Idempotent. */
 void tg_client_stop(TgClient *c);

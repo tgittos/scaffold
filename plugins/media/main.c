@@ -31,7 +31,7 @@
  * `clipboard`, `dialog` and `menu` events have no `media/event` surface: they
  * are logged to tg-serve.log, and a dialog/menu is answered Cancel/dismiss so
  * a page cannot block. An `error` prints a one-line notice and a fatal one
- * also closes the view.
+ * also sends tg `close`, forgets the view and emits `media/close`.
  *
  * Activity that arrives before the view's tg `open` has gone out (tg is still
  * starting, which core does not wait for) is not dropped: the newest value is
@@ -594,6 +594,9 @@ static void on_error(void *ctx, const char *view_id, const char *message, int fa
     char copy[sizeof(view->id)];
     snprintf(copy, sizeof(copy), "%s", view->id);
     const bool headless = view->headless;
+    /* Close the tg view before forgetting it, so tg drops its cached poster
+     * and later dialog/menu events for it have nothing to block on. */
+    if (view->opened && g_tg != NULL && tg_client_running(g_tg)) tg_client_send_close(g_tg, view->id);
     media_views_free(view);
     if (!headless) emit_close(copy, message);
 }
@@ -952,8 +955,8 @@ static void on_media_input(const cJSON *params) {
         number_of(params, "dy", &dy);
         const TgModifiers mods = modifiers_of(params);
         /* tg serve passes `shift` through without inverting it, so the plugin
-         * flips the vertical direction: Shift+wheel scrolls the transcript
-         * rather than the page (positive dy scrolls down). */
+         * flips the vertical direction (positive dy scrolls down) and still
+         * sends the shift flag. */
         if (mods.shift) dy = -dy;
         tg_client_send_wheel(g_tg, view->id, x, y, dx, dy, mods);
     } else if (strcmp(kind, "key") == 0) {

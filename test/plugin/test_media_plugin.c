@@ -1957,6 +1957,57 @@ static void test_plain_sink_snapshot(void) {
     plugin_shutdown(&p);
 }
 
+/* A graphics:none sink still runs tg for a snapshot:true view, but input for
+ * that view is never forwarded: the block is a text fallback with no page
+ * interaction. */
+static void test_plain_sink_input_dropped(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const int id = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready_graphics("chart-1", 40, 8, 100, 40, 10, 20, "none"));
+    char *raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the plain-sink snapshot did not reply");
+    free(raw);
+
+    cJSON *params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "press");
+    cJSON_AddNumberToObject(params, "x", 1.5);
+    cJSON_AddNumberToObject(params, "y", 1.5);
+    send_input(&p, params);
+    params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 1.5);
+    cJSON_AddNumberToObject(params, "y", 1.5);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    send_input(&p, params);
+    params = input_params("chart-1", "key");
+    cJSON_AddStringToObject(params, "key", "a");
+    send_input(&p, params);
+    params = input_params("chart-1", "focus");
+    cJSON_AddBoolToObject(params, "focused", 1);
+    send_input(&p, params);
+    params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "https://example.test/");
+    send_input(&p, params);
+
+    /* media/close is the marker: the plugin sends tg close, and tg reads its
+     * ops in order, so any forwarded input would be logged before it. */
+    cJSON *close = cJSON_CreateObject();
+    cJSON_AddStringToObject(close, "view", "chart-1");
+    plugin_notify(&p, "media/close", close);
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l),
+                             "the plain-sink view sent tg no close");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "pointer"), "input reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "wheel"), "a wheel reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "key"), "a key reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "focus"), "a focus reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "navigate"), "a navigate reached tg for a graphics:none view");
+    log_free(&l);
+    plugin_shutdown(&p);
+}
+
 static void test_fake_tg_hello_ratio_two(void) {
     Plugin p;
     begin_session(&p, 100, 40, 12, 23, 40, 8);
@@ -2740,12 +2791,19 @@ static void test_fake_tg_input_ops(void) {
     send_input(&p, params);
     send_input(&p, input_params("chart-99", "reload")); /* no such view */
 
-    usleep(200000);
+    /* A final valid input is the marker: tg reads its ops in order, so once
+     * it has logged this key every malformed input sent before it has been
+     * processed and dropped. */
+    params = input_params("chart-1", "key");
+    cJSON_AddStringToObject(params, "key", "F1");
+    send_input(&p, params);
+    cJSON_Delete(wait_recv_op("key", 2));
+
     LogEntries l = {0};
     log_load(&l, g_tg_log);
     TEST_ASSERT_EQUAL_INT_MESSAGE(4, log_count_recv_op(&l, "pointer"), "a malformed pointer reached tg");
     TEST_ASSERT_EQUAL_INT_MESSAGE(4, log_count_recv_op(&l, "wheel"), "a malformed wheel reached tg");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(2, log_count_recv_op(&l, "key"), "a malformed key reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(3, log_count_recv_op(&l, "key"), "a malformed key reached tg");
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "text"), "a malformed text reached tg");
     TEST_ASSERT_EQUAL_INT_MESSAGE(2, log_count_recv_op(&l, "focus"), "a malformed focus reached tg");
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "navigate"), "a malformed navigate reached tg");
@@ -2924,6 +2982,12 @@ static void test_fake_tg_events_logged(void) {
     TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "media: tg error view=chart-1 fatal=true: fake fatal error",
                                              3000),
                              "the fatal error was not logged");
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l),
+                             "the fatal error sent tg no close");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(log_find_recv_op(&l, "close", 0), "view"));
+    log_free(&l);
 
     assert_no_media_event(&p, 200);
     plugin_shutdown(&p);
@@ -3210,6 +3274,7 @@ int main(void) {
     RUN_TEST(test_headless_without_snapshot_refused);
     RUN_TEST(test_plain_sink_view_no_tg);
     RUN_TEST(test_plain_sink_snapshot);
+    RUN_TEST(test_plain_sink_input_dropped);
     RUN_TEST(test_fake_tg_hello_ratio_two);
     RUN_TEST(test_fake_tg_full_session);
     RUN_TEST(test_fake_tg_live_ops);
