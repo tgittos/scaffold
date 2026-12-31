@@ -18,6 +18,10 @@
  * when that changed) are forwarded to tg's matching ops; tg's `layout` event
  * becomes media/layout and its `cell` event is only logged.
  *
+ * Activity that arrives before the view's tg `open` has gone out (tg is still
+ * starting, which core does not wait for) is not dropped: the newest value is
+ * kept on the view and sent as the `open`'s activity.
+ *
  * Modes: in `repl` the tools open, close and snapshot views in the transcript;
  * in every other mode (`oneshot`, `json`, `subagent`, `worker`, `supervisor`)
  * there is no transcript block, so only `snapshot: true` works and it runs
@@ -441,11 +445,18 @@ static void apply_pty_winsize(void) {
     g_pty_ch = g_ch;
 }
 
+/* The activity tg's `open` carries: the last media/activity core sent for the
+ * view, or tg's default (hidden for a plain-sink snapshot, visible otherwise)
+ * when core has sent none yet. */
+static const char *open_activity(const MediaView *view) {
+    if (view->activity[0] != '\0') return view->activity;
+    return view->hidden_activity ? "hidden" : "visible";
+}
+
 static void send_view_open(MediaView *view) {
     if (view == NULL || view->opened || !g_hello || g_tg == NULL) return;
     if (!view->graphics && !view->wants_snapshot) return;
-    if (tg_client_send_open(g_tg, view->id, view->spec, view->cols, view->rows,
-                            view->hidden_activity ? "hidden" : "visible") == 0) {
+    if (tg_client_send_open(g_tg, view->id, view->spec, view->cols, view->rows, open_activity(view)) == 0) {
         view->opened = true;
     }
 }
@@ -744,11 +755,19 @@ static int valid_activity(const char *activity) {
                                 strcmp(activity, "background") == 0 || strcmp(activity, "hidden") == 0);
 }
 
+/* Core emits activity only on a transition from a visible default and sends
+ * media/ready then media/activity in the same pump, so a view that opens
+ * off-screen (or less than half in view) sends its activity while tg is still
+ * starting and the view's `open` has not gone out. The value is kept on the
+ * view either way: an unopened view sends it as its `open`'s activity, an
+ * opened one forwards it as an activity op. */
 static void on_media_activity(const cJSON *params) {
     MediaView *view = media_views_find(str_of(params, "view"));
     const char *activity = str_of(params, "activity");
-    if (view == NULL || view->headless || !view->graphics || !view->opened) return;
+    if (view == NULL || view->headless || !view->graphics) return;
     if (!valid_activity(activity)) return;
+    snprintf(view->activity, sizeof(view->activity), "%s", activity);
+    if (!view->opened) return; /* the open carries it */
     if (g_tg == NULL || !tg_client_running(g_tg)) return;
     tg_client_send_activity(g_tg, view->id, activity);
 }

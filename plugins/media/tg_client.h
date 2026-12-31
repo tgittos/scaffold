@@ -72,8 +72,8 @@ void tg_client_resize_pty(TgClient *c, int cols, int rows, int cw, int ch);
 /* Requests. Each returns 0 when written, -1 when the child is gone. */
 int tg_client_send_theme(TgClient *c, const char *scheme, const char *background, int motion);
 int tg_client_send_frames_png(TgClient *c, long limit);
-/* `activity` is tg's activity for the new view ("visible" or "hidden"); NULL
- * means "visible". */
+/* `activity` is tg's activity for the new view (one of focused, visible,
+ * background or hidden; the plugin validates it); NULL means "visible". */
 int tg_client_send_open(TgClient *c, const char *view, const char *spec_json, int cols, int rows,
                         const char *activity);
 int tg_client_send_ack(TgClient *c, const char *view, unsigned long long frame, int shown, int credit);

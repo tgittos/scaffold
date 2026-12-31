@@ -75,6 +75,9 @@ static char g_fake_frame[32];
 static int g_fake_no_snapshot;
 static int g_fake_no_frame;
 static int g_fake_snapshot_non_png;
+/* FAKE_TG_HELLO_DELAY_MS for the next plugin_start(): fake_tg sleeps this long
+ * before its hello, so core notifications can arrive before tg is ready. */
+static int g_fake_hello_delay_ms;
 /* The hard limits this process (and so every plugin child it forks) starts
  * with: -1 for unlimited. A runner may cap them, so the raised soft limits
  * are checked against these rather than assumed to be unlimited. */
@@ -217,6 +220,7 @@ void setUp(void) {
     g_fake_no_snapshot = 0;
     g_fake_no_frame = 0;
     g_fake_snapshot_non_png = 0;
+    g_fake_hello_delay_ms = 0;
     g_hard_cpu = hard_limit_of(RLIMIT_CPU);
     g_hard_as = hard_limit_of(RLIMIT_AS);
     g_hard_fsize = hard_limit_of(RLIMIT_FSIZE);
@@ -346,6 +350,11 @@ static void plugin_start(Plugin *p, int with_tg) {
         if (g_fake_no_snapshot) setenv("FAKE_TG_NO_SNAPSHOT", "1", 1);
         if (g_fake_no_frame) setenv("FAKE_TG_NO_FRAME", "1", 1);
         if (g_fake_snapshot_non_png) setenv("FAKE_TG_SNAPSHOT_NON_PNG", "1", 1);
+        if (g_fake_hello_delay_ms > 0) {
+            char delay[32];
+            snprintf(delay, sizeof(delay), "%d", g_fake_hello_delay_ms);
+            setenv("FAKE_TG_HELLO_DELAY_MS", delay, 1);
+        }
         execl(PLUGIN_PATH, PLUGIN_PATH, (char *)NULL);
         _exit(127);
     }
@@ -2163,19 +2172,21 @@ static void test_fake_tg_full_session(void) {
     g_fake_pid = 0;
 }
 
-/* Phase 5b: live views over a remote terminal. `SSH_CONNECTION` in the
- * environment changes only core's `caps.remote`; the transport is the same PNG
- * path as local (one `frames {as:"png", limit:2097152}` before the first
- * `open`, no shm name anywhere). media/activity is forwarded to tg with its
- * exact field names; while the view is hidden core acks and credits nothing
- * and the plugin injects none of its own; a later visible sends tg
- * activity/credit/refresh, and tg's refresh republishes the same frame number,
- * which the plugin forwards again (no dedupe on frame reuse). A terminal
- * resize sets the fake pty's winsize and sends tg `resize`; tg's `cell` event
- * is logged. An ack without a `frame` field echoes the view's last frame
- * number verbatim. */
+/* Phase 5b: the plugin half of live views, over a `media/ready` with
+ * `caps.remote: true` (what core computes for an SSH or tmux session; the
+ * plugin treats it as informational, the transport is the same PNG path: one
+ * `frames {as:"png", limit:2097152}` before the first `open`, no shm name
+ * anywhere). This test injects the core notifications itself, so it shows
+ * what the plugin forwards, not what core decides to send: media/activity
+ * becomes tg's `activity` with its exact field names, media/credit becomes
+ * tg's `credit` and media/refresh becomes tg's `refresh`. While the view is
+ * hidden the test sends no ack or credit (core sends none then either) and
+ * the plugin invents none; a later visible is forwarded, and tg's refresh
+ * republishes the same frame number, which the plugin forwards again (no
+ * dedupe on frame reuse). A terminal resize sets the fake pty's winsize and
+ * sends tg `resize`; tg's `cell` event is logged. An ack without a `frame`
+ * field echoes the view's last frame number verbatim. */
 static void test_fake_tg_live_ops(void) {
-    setenv("SSH_CONNECTION", "203.0.113.5 40000 198.51.100.9 22", 1);
     Plugin p;
     open_chart(&p);
     plugin_notify(&p, "media/ready", make_ready_remote("chart-1", 40, 8, 100, 40, 10, 20));
@@ -2214,8 +2225,8 @@ static void test_fake_tg_live_ops(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(3, cJSON_GetArraySize(a), "activity op has extra fields");
     log_free(&l);
 
-    /* While hidden core acks and credits nothing, so no ack or credit op may
-     * reach tg. */
+    /* No ack or credit was sent for the hidden view, so none may reach tg:
+     * the plugin sends only what it is told. */
     usleep(200000);
     log_load(&l, g_tg_log);
     TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "ack", 0), "an ack reached tg while hidden");
@@ -2334,7 +2345,38 @@ static void test_fake_tg_live_ops(void) {
     log_free(&l);
 
     plugin_shutdown(&p);
-    unsetenv("SSH_CONNECTION");
+}
+
+/* Phase 5b: media/activity can arrive before tg has said hello. Core sends
+ * media/ready then media/activity in the same pump, so a view that opens
+ * off-screen (or less than half in view) sends its `hidden` activity while tg
+ * is still starting and the view's `open` has not gone out. fake_tg delays its
+ * hello for this test; the plugin keeps the activity and the `open` it sends
+ * once tg is ready carries it, so tg never runs the view at the visible rate. */
+static void test_fake_tg_activity_before_open(void) {
+    g_fake_hello_delay_ms = 700;
+    Plugin p;
+    open_chart(&p);
+    /* media/ready spawns tg (which sleeps before hello) and cannot send the
+     * open yet; the activity that follows at once must not be lost. */
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+    cJSON *act = cJSON_CreateObject();
+    cJSON_AddStringToObject(act, "view", "chart-1");
+    cJSON_AddStringToObject(act, "activity", "hidden");
+    plugin_notify(&p, "media/activity", act);
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "open", 0, 5000, &l),
+                             "fake tg never received open");
+    cJSON *open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(open, "view"));
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("hidden", str_at(open, "activity"),
+                                     "the open did not carry the activity sent before tg's hello");
+    /* The open carried it, so no separate activity op was needed. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "activity"),
+                                  "an activity op duplicated the open's activity");
+    log_free(&l);
+    plugin_shutdown(&p);
 }
 
 /* A frame whose base64 is over the plugin's 8 MiB line cap: tg_client drops
@@ -2621,6 +2663,7 @@ int main(void) {
     RUN_TEST(test_fake_tg_hello_ratio_two);
     RUN_TEST(test_fake_tg_full_session);
     RUN_TEST(test_fake_tg_live_ops);
+    RUN_TEST(test_fake_tg_activity_before_open);
     RUN_TEST(test_fake_tg_over_cap_line);
     RUN_TEST(test_fake_tg_over_cap_line_resync);
     RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);

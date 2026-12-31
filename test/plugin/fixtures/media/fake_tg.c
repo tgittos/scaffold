@@ -30,6 +30,10 @@
  *     TG_LINE_START, so the line-buffer growth path carries it. FAKE_TG_FRAME=
  *     WxH in the environment picks another size (the tests ask for one whose
  *     base64 is over the plugin's 4 MiB line cap).
+ *     FAKE_TG_HELLO_DELAY_MS=N sleeps N milliseconds before the startup
+ *     events, so a test can deliver core notifications to the plugin while
+ *     tg has not said hello yet (the pid, winsize and args files are written
+ *     before the sleep).
  *
  * Every received op is logged verbatim and parsed to $FAKE_TG_LOG; the startup
  * winsize is written to $FAKE_TG_ARGS_FILE and the pid to $FAKE_TG_PID_FILE.
@@ -527,6 +531,14 @@ int main(int argc, char **argv) {
     Geom geom = compute_geom();
     log_winsize(&geom, "start");
     write_args_file(&geom);
+
+    /* FAKE_TG_HELLO_DELAY_MS: stall before hello so a test can deliver core
+     * notifications while tg is still starting. */
+    const char *hello_delay = getenv("FAKE_TG_HELLO_DELAY_MS");
+    if (hello_delay != NULL) {
+        const long ms = atol(hello_delay);
+        if (ms > 0 && ms <= 30000) usleep((useconds_t)(ms * 1000));
+    }
     emit_startup(&geom);
 
     size_t frame_w = 0, frame_h = 0;
