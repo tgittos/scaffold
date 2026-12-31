@@ -218,7 +218,8 @@ LIB_TUI_SOURCES := $(LIBDIR)/ui/tui/text/utf8.cpp $(LIBDIR)/ui/tui/text/width.cp
     $(LIBDIR)/ui/tui/components/basic.cpp \
     $(LIBDIR)/ui/tui/components/history.cpp $(LIBDIR)/ui/tui/components/line_editor.cpp $(LIBDIR)/ui/tui/components/text_input.cpp $(LIBDIR)/ui/tui/components/scroll_view.cpp $(LIBDIR)/ui/tui/components/select_list.cpp $(LIBDIR)/ui/tui/components/confirm.cpp $(LIBDIR)/ui/tui/components/table.cpp $(LIBDIR)/ui/tui/components/highlight.cpp $(LIBDIR)/ui/tui/components/code_block.cpp $(LIBDIR)/ui/tui/components/markdown_parse.cpp $(LIBDIR)/ui/tui/components/markdown.cpp \
     $(LIBDIR)/ui/tui/app/reducer.cpp $(LIBDIR)/ui/tui/app/ui.cpp $(LIBDIR)/ui/tui/app/sinks.cpp $(LIBDIR)/ui/tui/app/view.cpp \
-    $(LIBDIR)/ui/tui/app/capture.cpp $(LIBDIR)/ui/tui/app/config_bridge.cpp
+    $(LIBDIR)/ui/tui/app/capture.cpp $(LIBDIR)/ui/tui/app/config_bridge.cpp \
+    $(LIBDIR)/ui/tui/media/kitty_graphics.cpp $(LIBDIR)/ui/tui/media/shm_frame.cpp $(LIBDIR)/ui/tui/media/frame_host.cpp
 
 LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES) $(LIB_TUI_SOURCES)
 

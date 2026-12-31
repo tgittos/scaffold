@@ -1,0 +1,234 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "../geometry.hpp"
+#include "../input/events.hpp"
+#include "../render/writer.hpp"
+#include "../style/theme.hpp"
+#include "../term/backend.hpp"
+#include "shm_frame.hpp"
+
+namespace tui {
+
+/* One media block's geometry for the current frame, collected by the painter
+ * from the block's Box (its absolute on-screen rect and the active clip).
+ * `tag` is the MediaView::tag pointer returned by FrameHost::view_tag(). */
+struct MediaGeometryEntry {
+    const void* tag = nullptr;
+    Rect abs_rect;
+    Rect clip;
+};
+
+struct MediaGeometrySet {
+    std::vector<MediaGeometryEntry> entries;
+
+    void clear() { entries.clear(); }
+    void add(const void* tag, Rect abs_rect, Rect clip) { entries.push_back({tag, abs_rect, clip}); }
+    const MediaGeometryEntry* find(const void* tag) const;
+};
+
+/* How core sends id-less media notifications to a plugin. ui.cpp wires
+ * notify to plugin_manager_notify so lib/ui/tui never includes lib/plugin. */
+struct MediaTransport {
+    void (*notify)(void* ctx, const char* plugin, const char* json_line) = nullptr;
+    void* ctx = nullptr;
+
+    void send(std::string_view plugin, std::string_view json_line) const;
+};
+
+enum class MediaTransportPreference { Auto, Raw, Png };
+
+/* Terminal facts the host needs; ui.cpp computes them once at session start. */
+struct MediaHostConfig {
+    bool terminal_graphics = false;  // interactive terminal sink (not plain, --json, one-shot)
+    bool dumb_terminal = false;      // TERM=dumb
+    bool tmux = false;               // TMUX set
+    bool remote = false;             // SSH or non-local pty
+    bool shm_available = false;      // shm_available_probe() succeeded
+    MediaTransportPreference transport = MediaTransportPreference::Auto;
+};
+
+struct MediaCaps {
+    bool graphics_kitty = false;  // graphics is "kitty" when true, "none" otherwise
+    bool remote = false;
+    bool shm = false;
+    bool raw = false;
+    bool png = false;
+    bool operator==(const MediaCaps&) const = default;
+};
+
+enum class ProbeState { NotStarted, Pending, Kitty, None };
+
+/* The media/theme payload. Theme has no scheme/background yet, so
+ * media_theme_from() reports dark with no background; the theme keys arrive
+ * with the UI wiring. */
+struct MediaTheme {
+    std::string scheme = "dark";
+    std::string background;  // empty means JSON null
+    bool motion = true;
+    bool operator==(const MediaTheme&) const = default;
+};
+
+MediaTheme media_theme_from(const Theme& theme);
+
+enum class MediaViewState { Pending, Live, Hidden };
+
+struct MediaPlacement {
+    int cell_x = 0, cell_y = 0;
+    int cols = 0, rows = 0;
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    bool valid = false;
+    bool operator==(const MediaPlacement&) const = default;
+};
+
+struct MediaAck {
+    std::string plugin;
+    std::string view;
+    uint64_t frame = 0;
+    bool shown = false;
+    bool credit = false;
+};
+
+/* One open media view. The public fields are the planner's state; the rest
+ * track what the terminal currently holds. */
+struct MediaView {
+    std::string id;
+    std::string plugin;
+    std::string title;
+    int cols = 0, rows = 0;
+    std::string kind;
+    MediaViewState state = MediaViewState::Pending;
+    uint64_t generation = 0;
+    uint64_t placed_generation = 0;
+    ImageBuffer placed;
+    ImageBuffer pending;
+    uint64_t pending_frame = 0;
+    bool shown = false;
+    bool focused = false;
+    bool credit = false;
+    MediaCaps caps;
+    MediaPlacement placement;
+    const void* tag = nullptr;  // stable; MediaGeometryEntry.tag matches this
+
+    int slot = 0;
+    int image_id = 1000;
+    int placement_id = 1;
+    bool has_pending = false;
+    bool ready_sent = false;
+    bool image_present = false;
+    bool activity_hidden = false;
+    bool geometry_known = false;
+    bool visible = false;
+    Rect abs_rect;
+    Rect visible_rect;
+    uint64_t placed_seq = 0;
+    bool repaint_dirty = false;
+    bool refresh_requested = false;
+};
+
+enum class FrameIngestResult {
+    Accepted,
+    DroppedHidden,
+    DroppedDims,
+    DroppedBadName,
+    DroppedBadFormat,
+    DroppedShm,
+    DroppedBudget,
+    NoView,
+};
+
+/* tg-agnostic registry of media views and the per-frame planner.
+ *
+ * Lifecycle per FrameHost::pump() + plan():
+ *   pump()  - probe start/deadline, caps, media/resize, media/theme then the
+ *             gated media/ready, media/activity, all via MediaTransport.
+ *   plan()  - writes the probe query (first time), deletes, transmissions and
+ *             placements into the frame Writer in D14's order, and queues the
+ *             acks for that write.
+ *   take_acks()/flush_acks() - after the backend write, hand back or send the
+ *             queued media/ack lines.
+ */
+class FrameHost {
+public:
+    static constexpr size_t kMaxViews = 4;
+    static constexpr size_t kMaxHeldBytes = 64u * 1024u * 1024u;
+    static constexpr uint64_t kProbeTimeoutMs = 200;
+
+    FrameHost(MediaHostConfig config, MediaTransport transport);
+    ~FrameHost();
+    FrameHost(const FrameHost&) = delete;
+    FrameHost& operator=(const FrameHost&) = delete;
+
+    // Plugin-driven, UI thread.
+    bool open_view(std::string_view plugin, std::string_view view, std::string_view title, int cols, int rows,
+                   std::string_view kind = {});
+    void layout_view(std::string_view view, int cols, int rows);
+    void close_view(std::string_view view);
+    void set_focused(std::string_view view, bool focused);
+    FrameIngestResult ingest_image(std::string_view view, uint64_t frame, ImageBuffer buffer, int cols, int rows);
+    FrameIngestResult ingest_shm_frame(std::string_view view, uint64_t frame, std::string_view suffix,
+                                       std::string_view format, int width, int height, int cols, int rows);
+    FrameIngestResult ingest_png_frame(std::string_view view, uint64_t frame, std::string_view base64, int width,
+                                       int height, int cols, int rows);
+    /* The renderer wrote cells inside `region` this frame: force a re-place. */
+    void mark_repaint(const Rect& region);
+
+    // Terminal replies (probe only).
+    void on_apc(const ApcEvent& event);
+    void on_da1(const Da1Event& event);
+
+    // Frame cycle.
+    void pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Theme& theme, const CellMetrics& metrics);
+    void plan(Writer& writer, const MediaGeometrySet& geometry, const Theme& theme);
+    std::vector<MediaAck> take_acks();
+    void flush_acks();
+
+    // State queries.
+    ProbeState probe_state() const { return probe_; }
+    MediaCaps caps() const { return caps_; }
+    size_t held_bytes() const;
+    size_t view_count() const { return views_.size(); }
+    const MediaView* find_view(std::string_view view) const;
+    const void* view_tag(std::string_view view) const;
+
+private:
+    MediaView* find(std::string_view view);
+    const MediaView* find_const(std::string_view view) const;
+    MediaCaps compute_caps() const;
+    void update_geometry(const MediaGeometrySet& geometry);
+    void emit(const std::string& plugin, const std::string& line) const;
+    void queue_ack(const MediaView& view, uint64_t frame, bool shown, bool credit);
+    void emit_resize(const MediaView& view) const;
+    void emit_close(const MediaView& view, std::string_view reason) const;
+    void emit_refresh(const MediaView& view) const;
+    void emit_ready(const MediaView& view) const;
+    void emit_theme(const std::string& plugin, const MediaTheme& theme) const;
+    bool within_budget(size_t incoming_bytes);
+    bool compute_placement(const MediaView& view, MediaPlacement& out) const;
+
+    MediaHostConfig cfg_;
+    MediaTransport transport_;
+    ProbeState probe_ = ProbeState::NotStarted;
+    uint64_t probe_deadline_ms_ = 0;
+    bool probe_query_pending_ = false;
+    MediaCaps caps_;
+    CellMetrics metrics_;
+    int cw_ = 0;
+    int ch_ = 0;
+    bool metrics_seen_ = false;
+    std::vector<std::unique_ptr<MediaView>> views_;
+    std::vector<std::pair<std::string, MediaTheme>> plugin_themes_;
+    std::vector<int> pending_deletes_;
+    std::vector<MediaAck> closed_acks_;
+    std::vector<MediaAck> ack_queue_;
+    uint64_t seq_ = 0;
+};
+
+}  // namespace tui
