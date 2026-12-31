@@ -5,12 +5,20 @@
  * controlling tty for the pty winsize, computes hello, logs every op it
  * receives and answers open/resize/close/theme. The plugin is started with a
  * temp PATH holding the fake as `tg` (or an empty dir for the missing case),
- * a temp SCAFFOLD_HOME and soft rlimits a child would see, so the test can
- * assert the plugin raised its own limits before spawning tg.
+ * a temp SCAFFOLD_HOME and the soft rlimits core gives a plugin, so the test
+ * can assert the plugin raised its own limits before spawning tg.
+ *
+ * The frames it serves are generated 1200x12 PNGs (fixtures/media/fake_png.h):
+ * their base64 is 76,908 chars, over the plugin's 64 KiB TG_LINE_START, so
+ * every frame here rides the line buffer's growth path and is checked to
+ * arrive byte for byte. One test asks for a 1200x700 frame instead, whose
+ * base64 is over the plugin's 4 MiB TG_LINE_CAP, and checks that line is
+ * dropped and the client carries on.
  */
 #define _GNU_SOURCE
 #include "unity/unity.h"
 #include "plugins/media/tg_probe.h"
+#include "test/plugin/fixtures/media/fake_png.h"
 #include <cJSON.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,11 +38,6 @@
 #define PLUGIN_PATH "out/plugins/media"
 #define FIXTURE_PATH "test/plugin/fixtures/media/fake_tg"
 
-/* The standard padded base64 of fake_tg's 1x1 RGBA PNG (a multiple of 4 chars,
- * ending "==": the padding rule is part of the PNG transport). */
-#define FAKE_PNG_B64 \
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mMwTpv5HwAENAIyhHMY8AAAAABJRU5ErkJggg=="
-
 #define MEDIA_NOTIFY_PREFIX "{\"jsonrpc\":\"2.0\",\"method\":\"media/"
 
 static char g_root[128];
@@ -49,6 +52,20 @@ static char g_direct_log[PATH_MAX + 64];
 static char g_tg_serve_log[PATH_MAX + 64];
 static pid_t g_plugin_pid;
 static pid_t g_fake_pid;
+/* FAKE_TG_FRAME for the next plugin_start(), empty for fake_tg's default. */
+static char g_fake_frame[32];
+/* The hard limits this process (and so every plugin child it forks) starts
+ * with: -1 for unlimited. A runner may cap them, so the raised soft limits
+ * are checked against these rather than assumed to be unlimited. */
+static long long g_hard_cpu;
+static long long g_hard_as;
+static long long g_hard_fsize;
+
+static long long hard_limit_of(int resource) {
+    struct rlimit lim;
+    if (getrlimit(resource, &lim) != 0) return -2;
+    return lim.rlim_max == RLIM_INFINITY ? -1 : (long long)lim.rlim_max;
+}
 
 static long now_ms(void) {
     struct timespec ts;
@@ -166,6 +183,10 @@ void setUp(void) {
     snprintf(g_pid_file, sizeof(g_pid_file), "%s/fake-tg.pid", g_root);
     snprintf(g_direct_log, sizeof(g_direct_log), "%s/direct.log", g_root);
     snprintf(g_tg_serve_log, sizeof(g_tg_serve_log), "%s/logs/tg-serve.log", g_scaffold_home);
+    g_fake_frame[0] = '\0';
+    g_hard_cpu = hard_limit_of(RLIMIT_CPU);
+    g_hard_as = hard_limit_of(RLIMIT_AS);
+    g_hard_fsize = hard_limit_of(RLIMIT_FSIZE);
     TEST_ASSERT_EQUAL_INT(0, mkdir(g_bin, 0755));
     TEST_ASSERT_EQUAL_INT(0, mkdir(g_empty, 0755));
     TEST_ASSERT_EQUAL_INT(0, mkdir(g_home, 0755));
@@ -245,8 +266,9 @@ static void write_all(int fd, const char *text, size_t len) {
     }
 }
 
-/* The rlimits a plugin gated by core sees before it raises its own: the
- * capped soft limits and unlimited hard limits core gives every plugin. */
+/* The rlimits a plugin gated by core sees before it raises its own: capped
+ * soft limits, and the hard limits it inherited (unlimited in the devcontainer;
+ * a runner that caps them leaves them capped). */
 static void child_lower_soft_limits(void) {
     struct rlimit lim;
     if (getrlimit(RLIMIT_CPU, &lim) == 0) {
@@ -287,6 +309,7 @@ static void plugin_start(Plugin *p, int with_tg) {
         setenv("FAKE_TG_ARGS_FILE", g_args_file, 1);
         setenv("FAKE_TG_LOG", g_tg_log, 1);
         setenv("FAKE_TG_PID_FILE", g_pid_file, 1);
+        if (g_fake_frame[0] != '\0') setenv("FAKE_TG_FRAME", g_fake_frame, 1);
         execl(PLUGIN_PATH, PLUGIN_PATH, (char *)NULL);
         _exit(127);
     }
@@ -443,6 +466,13 @@ static int int_at(cJSON *obj, const char *key) {
     return (int)it->valuedouble;
 }
 
+static long long ll_at(cJSON *obj, const char *key) {
+    const cJSON *it = obj ? cJSON_GetObjectItem(obj, key) : NULL;
+    TEST_ASSERT_NOT_NULL_MESSAGE(it, key);
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsNumber(it), key);
+    return (long long)it->valuedouble;
+}
+
 static int bool_at(cJSON *obj, const char *key) {
     const cJSON *it = obj ? cJSON_GetObjectItem(obj, key) : NULL;
     TEST_ASSERT_NOT_NULL_MESSAGE(it, key);
@@ -549,6 +579,153 @@ static int wait_log_match(const char *path, LogFindFn fn, const char *key, int n
     }
 }
 
+/* --- The PNG frames fake_tg serves --- */
+
+static int b64_val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* Strict base64 decode: a length that is not a multiple of 4, a stray
+ * character, padding anywhere but the last group or a lone '=' in slot 2 is
+ * malformed. Returns the decoded length, or 0 for a malformed string. */
+static size_t b64_decode(const char *text, unsigned char *out, size_t cap) {
+    const size_t n = strlen(text);
+    if (n == 0 || n % 4 != 0) return 0;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 4) {
+        const int last = i + 4 == n;
+        int v[4];
+        for (int k = 0; k < 4; k++) {
+            const char c = text[i + k];
+            if (c == '=') {
+                if (!last || k < 2) return 0;
+                v[k] = -1;
+            } else {
+                v[k] = b64_val(c);
+                if (v[k] < 0) return 0;
+            }
+        }
+        if (v[2] < 0 && v[3] >= 0) return 0; /* "x=y=" is malformed */
+        const unsigned triple = ((unsigned)v[0] << 18) | ((unsigned)v[1] << 12) |
+                                ((unsigned)(v[2] < 0 ? 0 : v[2]) << 6) | (unsigned)(v[3] < 0 ? 0 : v[3]);
+        const size_t take = 3 - (size_t)(v[2] < 0) - (size_t)(v[3] < 0);
+        if (o + take > cap) return 0;
+        for (size_t k = 0; k < take; k++) out[o++] = (unsigned char)(triple >> (16 - 8 * k));
+    }
+    return o;
+}
+
+/* Verifies `png` is a well-formed PNG of fake_tg's frame: every chunk CRC,
+ * the IHDR, and the uncompressed IDAT against the fixture's scanlines. */
+static void assert_png_is_fixture_frame(const unsigned char *png, size_t len, size_t width, size_t height) {
+    static const unsigned char signature[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    TEST_ASSERT_TRUE_MESSAGE(len > 8, "frame is too short to be a PNG");
+    TEST_ASSERT_EQUAL_MEMORY(signature, png, 8);
+    unsigned char *idat = malloc(len);
+    TEST_ASSERT_NOT_NULL(idat);
+    size_t idat_len = 0, at = 8;
+    int saw_ihdr = 0, saw_iend = 0;
+    while (at + 12 <= len && !saw_iend) {
+        const unsigned chunk_len = fake_png_u32(png + at);
+        const char *type = (const char *)(png + at + 4);
+        TEST_ASSERT_TRUE_MESSAGE(at + 12 + chunk_len <= len, "a chunk runs past the end of the frame");
+        TEST_ASSERT_EQUAL_MESSAGE(fake_png_crc32(png + at + 4, 4 + chunk_len), fake_png_u32(png + at + 8 + chunk_len),
+                                  "chunk CRC");
+        if (memcmp(type, "IHDR", 4) == 0) {
+            TEST_ASSERT_EQUAL_UINT(13, chunk_len);
+            TEST_ASSERT_EQUAL_UINT((unsigned)width, fake_png_u32(png + at + 8));
+            TEST_ASSERT_EQUAL_UINT((unsigned)height, fake_png_u32(png + at + 12));
+            TEST_ASSERT_EQUAL_UINT(8, png[at + 16]); /* bit depth */
+            TEST_ASSERT_EQUAL_UINT(6, png[at + 17]); /* colour type: RGBA */
+            saw_ihdr = 1;
+        } else if (memcmp(type, "IDAT", 4) == 0) {
+            memcpy(idat + idat_len, png + at + 8, chunk_len);
+            idat_len += chunk_len;
+        } else if (memcmp(type, "IEND", 4) == 0) {
+            saw_iend = 1;
+        }
+        at += 12 + chunk_len;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(saw_ihdr, "no IHDR chunk");
+    TEST_ASSERT_TRUE_MESSAGE(saw_iend, "no IEND chunk");
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(len, at, "bytes after IEND");
+
+    /* IDAT is a zlib stream of stored deflate blocks; inflate it by hand. */
+    const size_t raw_size = fake_png_raw_size(width, height);
+    TEST_ASSERT_TRUE_MESSAGE(idat_len > 6, "IDAT is too short");
+    TEST_ASSERT_EQUAL_UINT(0x78, idat[0]); /* deflate, 32 KiB window */
+    TEST_ASSERT_EQUAL_UINT(0, ((unsigned)idat[0] * 256u + idat[1]) % 31u);
+    unsigned char *raw = malloc(raw_size);
+    unsigned char *want = malloc(raw_size);
+    TEST_ASSERT_NOT_NULL(raw);
+    TEST_ASSERT_NOT_NULL(want);
+    size_t raw_len = 0, i = 2;
+    int final = 0;
+    while (!final) {
+        TEST_ASSERT_TRUE_MESSAGE(i + 5 <= idat_len - 4, "deflate block header runs past IDAT");
+        final = idat[i] & 1;
+        TEST_ASSERT_EQUAL_UINT(0, (idat[i] >> 1) & 3); /* stored, not compressed */
+        const unsigned block_len = (unsigned)idat[i + 1] | ((unsigned)idat[i + 2] << 8);
+        const unsigned nlen = (unsigned)idat[i + 3] | ((unsigned)idat[i + 4] << 8);
+        TEST_ASSERT_EQUAL_UINT(0xffff, nlen ^ block_len);
+        i += 5;
+        TEST_ASSERT_TRUE_MESSAGE(i + block_len <= idat_len - 4, "deflate block runs past IDAT");
+        TEST_ASSERT_TRUE_MESSAGE(raw_len + block_len <= raw_size, "inflated data is larger than the frame");
+        memcpy(raw + raw_len, idat + i, block_len);
+        raw_len += block_len;
+        i += block_len;
+    }
+    TEST_ASSERT_EQUAL_size_t(raw_size, raw_len);
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(i + 4, idat_len, "trailing IDAT bytes");
+    TEST_ASSERT_EQUAL_UINT32((UNITY_UINT32)fake_png_adler32(raw, raw_len), fake_png_u32(idat + i));
+    fake_png_raw(want, width, height);
+    for (size_t k = 0; k < raw_size; k++) {
+        if (want[k] != raw[k]) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "scanline byte %zu: fixture %u, frame %u", k, (unsigned)want[k],
+                     (unsigned)raw[k]);
+            TEST_FAIL_MESSAGE(msg);
+        }
+    }
+    free(want);
+    free(raw);
+    free(idat);
+}
+
+/* The media/frame `png` field carries fake_tg's whole default frame: the
+ * full-length base64, decoding to exactly the PNG the fixture built. */
+static void assert_frame_png(cJSON *params) {
+    const char *b64 = str_at(params, "png");
+    const size_t want_len = fake_png_bytes(FAKE_PNG_WIDTH, FAKE_PNG_HEIGHT);
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(fake_png_b64_len(FAKE_PNG_WIDTH, FAKE_PNG_HEIGHT), strlen(b64),
+                                     "media/frame png is not the whole frame");
+    unsigned char *got = malloc(want_len);
+    unsigned char *want = malloc(want_len);
+    unsigned char *raw = malloc(fake_png_raw_size(FAKE_PNG_WIDTH, FAKE_PNG_HEIGHT));
+    TEST_ASSERT_NOT_NULL(got);
+    TEST_ASSERT_NOT_NULL(want);
+    TEST_ASSERT_NOT_NULL(raw);
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(want_len, b64_decode(b64, got, want_len), "media/frame png is not base64");
+    fake_png_raw(raw, FAKE_PNG_WIDTH, FAKE_PNG_HEIGHT);
+    TEST_ASSERT_EQUAL_size_t(want_len, fake_png_build(want, want_len, raw, FAKE_PNG_WIDTH, FAKE_PNG_HEIGHT));
+    for (size_t i = 0; i < want_len; i++) {
+        if (got[i] != want[i]) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "png byte %zu: fixture %u, frame %u", i, (unsigned)want[i], (unsigned)got[i]);
+            TEST_FAIL_MESSAGE(msg);
+        }
+    }
+    assert_png_is_fixture_frame(got, want_len, FAKE_PNG_WIDTH, FAKE_PNG_HEIGHT);
+    free(raw);
+    free(want);
+    free(got);
+}
+
 /* --- Session helpers --- */
 
 static void session_init(Plugin *p) {
@@ -596,9 +773,9 @@ static cJSON *make_resize(int cols, int rows, int term_cols, int term_rows, int 
     return params;
 }
 
-/* Runs /chart with fake tg, answers media/ready, and drains media/layout and
- * media/frame. Leaves the plugin running with view v1 open and one frame sent. */
-static void begin_session(Plugin *p, int term_cols, int term_rows, int cw, int ch, int cols, int rows) {
+/* Starts the plugin and runs /chart: checks the media/open it sends asks for a
+ * 60x12 block, and that no tg serve child exists before media/ready. */
+static void open_chart(Plugin *p) {
     plugin_start(p, 1);
     session_init(p);
 
@@ -630,10 +807,15 @@ static void begin_session(Plugin *p, int term_cols, int term_rows, int cw, int c
 
     /* No tg serve child until core grants graphics in media/ready. */
     TEST_ASSERT_TRUE_MESSAGE(access(g_args_file, F_OK) != 0, "tg started before media/ready");
+}
 
+/* Sends media/ready for a `cols` x `rows` block in a `term_cols` x `term_rows`
+ * terminal with `cw` x `ch` px cells, and drains the media/layout and
+ * media/frame it produces. */
+static void grant_ready(Plugin *p, int term_cols, int term_rows, int cw, int ch, int cols, int rows) {
     plugin_notify(p, "media/ready", make_ready(cols, rows, term_cols, term_rows, cw, ch));
 
-    raw = wait_line_method(p, "media/layout", 5000);
+    char *raw = wait_line_method(p, "media/layout", 5000);
     TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout");
     cJSON *layout = cJSON_Parse(raw);
     free(raw);
@@ -655,14 +837,21 @@ static void begin_session(Plugin *p, int term_cols, int term_rows, int cw, int c
     TEST_ASSERT_EQUAL_STRING("v1", str_at(fp, "view"));
     TEST_ASSERT_EQUAL(1, int_at(fp, "frame"));
     TEST_ASSERT_EQUAL_STRING("png", str_at(fp, "transport"));
-    TEST_ASSERT_EQUAL_STRING(FAKE_PNG_B64, str_at(fp, "png"));
-    TEST_ASSERT_EQUAL(1, int_at(fp, "width"));
-    TEST_ASSERT_EQUAL(1, int_at(fp, "height"));
+    assert_frame_png(fp);
+    TEST_ASSERT_EQUAL(FAKE_PNG_WIDTH, int_at(fp, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_HEIGHT, int_at(fp, "height"));
     TEST_ASSERT_EQUAL(cols, int_at(fp, "cols"));
     TEST_ASSERT_EQUAL(rows, int_at(fp, "rows"));
     TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(fp, "format"), "PNG frames carry no format key");
     TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(fp, "shm"), "the PNG path has no shm name");
     cJSON_Delete(frame);
+}
+
+/* Runs /chart, grants graphics and drains the layout and frame: leaves the
+ * plugin running with view v1 open and one frame sent. */
+static void begin_session(Plugin *p, int term_cols, int term_rows, int cw, int ch, int cols, int rows) {
+    open_chart(p);
+    grant_ready(p, term_cols, term_rows, cw, ch, cols, rows);
 }
 
 /* --- Tests --- */
@@ -761,7 +950,9 @@ static void test_manifest_missing_tg(void) {
     cJSON *cap = cJSON_GetObjectItem(cJSON_GetObjectItem(result, "capabilities"), "media");
     TEST_ASSERT_NOT_NULL(cap);
     TEST_ASSERT_EQUAL_STRING("missing", str_at(cap, "status"));
-    const char *hint = str_at(cap, "hint");
+    /* Copy it: the string lives in the tree cJSON_Delete(r) frees. */
+    char hint[512];
+    snprintf(hint, sizeof(hint), "%s", str_at(cap, "hint"));
     TEST_ASSERT_EQUAL_STRING(tg_platform_hint(tg_platform_id()), hint);
     TEST_ASSERT_TRUE(strlen(hint) <= 200);
     TEST_ASSERT_NULL(strchr(hint, '\n'));
@@ -1077,17 +1268,20 @@ static void test_fake_tg_full_session(void) {
     TEST_ASSERT_EQUAL(12, int_at(cJSON_GetObjectItem(layout, "params"), "rows"));
     cJSON_Delete(layout);
 
-    /* Limits: the plugin raised its own soft limits to the unlimited hard ones
-     * before spawning fake_tg, which inherited them. */
+    /* Limits: core starts the plugin with the capped soft limits and the
+     * inherited hard ones; the plugin raised its own soft limits to those hard
+     * ones before spawning fake_tg, which inherited them. (Unlimited in the
+     * devcontainer, so the soft ones are only unlimited because the plugin
+     * raised them; a runner that caps the hard limits gives soft == hard.) */
     log_load(&l, g_tg_log);
     cJSON *lim = log_find_type(&l, "limits", 0);
     TEST_ASSERT_NOT_NULL(lim);
-    TEST_ASSERT_EQUAL(-1, int_at(lim, "cpu_hard"));
-    TEST_ASSERT_EQUAL(-1, int_at(lim, "cpu_soft"));
-    TEST_ASSERT_EQUAL(-1, int_at(lim, "as_hard"));
-    TEST_ASSERT_EQUAL(-1, int_at(lim, "as_soft"));
-    TEST_ASSERT_EQUAL(-1, int_at(lim, "fsize_hard"));
-    TEST_ASSERT_EQUAL(-1, int_at(lim, "fsize_soft"));
+    TEST_ASSERT_EQUAL_INT64(g_hard_cpu, ll_at(lim, "cpu_hard"));
+    TEST_ASSERT_EQUAL_INT64(g_hard_cpu, ll_at(lim, "cpu_soft"));
+    TEST_ASSERT_EQUAL_INT64(g_hard_as, ll_at(lim, "as_hard"));
+    TEST_ASSERT_EQUAL_INT64(g_hard_as, ll_at(lim, "as_soft"));
+    TEST_ASSERT_EQUAL_INT64(g_hard_fsize, ll_at(lim, "fsize_hard"));
+    TEST_ASSERT_EQUAL_INT64(g_hard_fsize, ll_at(lim, "fsize_soft"));
     log_free(&l);
 
     /* Closing the block sends tg close. */
@@ -1104,6 +1298,39 @@ static void test_fake_tg_full_session(void) {
     plugin_shutdown(&p);
     TEST_ASSERT_TRUE_MESSAGE(pid_gone(fake_pid, 3000), "fake tg outlived the plugin");
     g_fake_pid = 0;
+}
+
+/* A frame whose base64 is over the plugin's 4 MiB line cap: tg_client drops
+ * the line, notes it in tg-serve.log, and the next event still gets through. */
+static void test_fake_tg_over_cap_line(void) {
+    snprintf(g_fake_frame, sizeof(g_fake_frame), "1200x700"); /* 4,481,364 base64 chars */
+    Plugin p;
+    open_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready(40, 8, 100, 40, 10, 20));
+
+    /* The layout is a small line and arrives; the frame line is dropped. */
+    char *raw = wait_line_method(&p, "media/layout", 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout");
+    cJSON *layout = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(layout);
+    TEST_ASSERT_EQUAL(40, int_at(cJSON_GetObjectItem(layout, "params"), "cols"));
+    cJSON_Delete(layout);
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "over 4194304 bytes; dropped", 5000),
+                             "the over-cap line was not logged as dropped");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/frame", 500), "an over-cap frame was forwarded");
+
+    /* The client recovered: a resize's cell and layout come through. */
+    plugin_notify(&p, "media/resize", make_resize(30, 6, 100, 40, 10, 20));
+    raw = wait_line_method(&p, "media/layout", 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout after the dropped line");
+    layout = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(layout);
+    TEST_ASSERT_EQUAL(30, int_at(cJSON_GetObjectItem(layout, "params"), "cols"));
+    TEST_ASSERT_EQUAL(6, int_at(cJSON_GetObjectItem(layout, "params"), "rows"));
+    cJSON_Delete(layout);
+    plugin_shutdown(&p);
 }
 
 /* --- fake_tg fixture itself --- */
@@ -1197,6 +1424,45 @@ static void test_fake_tg_no_ctty_fallback_and_args(void) {
     TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fake_tg did not exit 0 on EOF");
 }
 
+/* An op line over fake_tg's own 4 MiB cap is dropped up to its newline (the
+ * buffer stops growing) and the next op is still handled. */
+static void test_fake_tg_drops_over_cap_op_line(void) {
+    char *serve_argv[] = {(char *)FIXTURE_PATH, "serve", NULL};
+    int in_fd = -1, out_fd = -1;
+    const pid_t pid = spawn_fake(serve_argv, 1, &in_fd, &out_fd);
+    TEST_ASSERT_TRUE(pid > 0);
+    for (int i = 0; i < 3; i++) { /* hello, theme, ladybird */
+        TEST_ASSERT_GREATER_THAN(0, read_line(out_fd, g_line, sizeof(g_line), 2000));
+    }
+    const size_t big_len = 5u * 1024u * 1024u;
+    char *big = malloc(big_len + 4);
+    TEST_ASSERT_NOT_NULL(big);
+    const char *head = "{\"op\":\"frames\",\"pad\":\"";
+    const size_t head_len = strlen(head);
+    memcpy(big, head, head_len);
+    memset(big + head_len, 'a', big_len - head_len);
+    memcpy(big + big_len, "\"}\n", 3);
+    write_all(in_fd, big, big_len + 3);
+    free(big);
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_direct_log, log_find_type, "drop", 0, 2000, &l),
+                             "fake_tg never logged dropping the over-cap op line");
+    TEST_ASSERT_EQUAL(4 * 1024 * 1024, int_at(log_find_type(&l, "drop", 0), "cap"));
+    log_free(&l);
+    const char *close_op = "{\"op\":\"close\",\"view\":\"v1\"}\n";
+    write_all(in_fd, close_op, strlen(close_op));
+    TEST_ASSERT_GREATER_THAN_MESSAGE(0, read_line(out_fd, g_line, sizeof(g_line), 3000),
+                                     "no closed event after the over-cap op line");
+    cJSON *closed = cJSON_Parse(g_line);
+    TEST_ASSERT_NOT_NULL(closed);
+    TEST_ASSERT_EQUAL_STRING("closed", str_at(closed, "event"));
+    cJSON_Delete(closed);
+    close(in_fd);
+    close(out_fd);
+    const int status = spawn_wait(pid, 3000);
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fake_tg did not exit 0 on EOF");
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_platform_hint_table);
@@ -1205,7 +1471,9 @@ int main(void) {
     RUN_TEST(test_manifest_ready_tg);
     RUN_TEST(test_command_validation_errors);
     RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);
+    RUN_TEST(test_fake_tg_drops_over_cap_op_line);
     RUN_TEST(test_fake_tg_hello_ratio_two);
     RUN_TEST(test_fake_tg_full_session);
+    RUN_TEST(test_fake_tg_over_cap_line);
     return UNITY_END();
 }

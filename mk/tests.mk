@@ -489,10 +489,13 @@ $(TEST_speaker_TARGET): $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(Z
 	$(CC) -o $@ $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) -lpthread
 
 # fake_tg stands in for tgk's `tg serve` (protocol 1.3, PNG frames); the media
-# plugin test copies it onto a temp PATH as `tg`.
+# plugin test copies it onto a temp PATH as `tg`. fake_png.h is the 1200x12
+# frame it serves, shared with the test that checks the frame arrives whole.
+# CFLAGS carries -MMD, which would leave a stray a-fake_tg.d in the repo root;
+# the rule lists its own prerequisites, so the dep file goes to /dev/null.
 FAKE_TG_FIXTURE := $(TESTDIR)/plugin/fixtures/media/fake_tg
-$(FAKE_TG_FIXTURE): $(TESTDIR)/plugin/fixtures/media/fake_tg.c | $(CJSON_LIB)
-	$(CC) $(CFLAGS) $(TEST_INCLUDES) -o $@ $< $(CJSON_LIB)
+$(FAKE_TG_FIXTURE): $(TESTDIR)/plugin/fixtures/media/fake_tg.c $(TESTDIR)/plugin/fixtures/media/fake_png.h | $(CJSON_LIB)
+	$(CC) $(CFLAGS) $(TEST_INCLUDES) -MF /dev/null -o $@ $< $(CJSON_LIB)
 
 # Drives the built out/plugins/media binary against fake_tg, so the plugins
 # target runs first. tg_probe.c is compiled in so the per-platform hint table

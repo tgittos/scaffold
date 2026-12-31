@@ -12,6 +12,11 @@
  *     events on stdout.
  *   - open -> layout then a PNG frame; resize -> re-reads the tty and emits
  *     cell + layout; close -> closed; a second theme op -> theme event.
+ *     The frame is a generated 1200x12 RGBA PNG (fake_png.h): wide enough and
+ *     large enough that its base64 line is over the plugin's 64 KiB
+ *     TG_LINE_START, so the line-buffer growth path carries it. FAKE_TG_FRAME=
+ *     WxH in the environment picks another size (the tests ask for one whose
+ *     base64 is over the plugin's 4 MiB line cap).
  *
  * Every received op is logged verbatim and parsed to $FAKE_TG_LOG; the startup
  * winsize is written to $FAKE_TG_ARGS_FILE and the pid to $FAKE_TG_PID_FILE.
@@ -21,6 +26,7 @@
  * Exits 0 on stdin EOF or SIGTERM.
  */
 #include <cJSON.h>
+#include "test/plugin/fixtures/media/fake_png.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -32,17 +38,15 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-/* A valid 1x1 RGBA PNG (R=0x33, G=0x66, B=0x99, A=0xff). Its standard padded
- * base64 is 96 chars and ends "==", so the padding rule is exercised. */
-static const unsigned char kPng[] = {
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x30, 0x4e, 0x9b, 0xf9,
-    0x1f, 0x00, 0x04, 0x34, 0x02, 0x32, 0x84, 0x73, 0x18, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
-    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-};
-#define PNG_WIDTH 1
-#define PNG_HEIGHT 1
+/* Mirror tg_client.c's line cap: an op line longer than this is dropped up to
+ * its newline rather than growing the buffer without bound. */
+#define FAKE_TG_LINE_CAP (4u * 1024u * 1024u)
+
+/* The PNG frame: its base64 and the size it was generated at. */
+typedef struct {
+    const char *b64;
+    size_t width, height;
+} Frame;
 
 typedef struct {
     int cols, rows, xpixel, ypixel;
@@ -222,6 +226,15 @@ static void write_pid_file(void) {
     fclose(f);
 }
 
+/* Notes in the log that an op line was over the cap and thrown away. */
+static void log_dropped_line(void) {
+    cJSON *e = cJSON_CreateObject();
+    if (e == NULL) return;
+    cJSON_AddStringToObject(e, "type", "drop");
+    cJSON_AddNumberToObject(e, "cap", (double)FAKE_TG_LINE_CAP);
+    log_entry(e);
+}
+
 /* --- Events --- */
 
 static cJSON *hello_event(const Geom *g) {
@@ -293,16 +306,16 @@ static void emit_cell(const Geom *g) {
     emit_json(ev);
 }
 
-static void emit_frame(const char *view, unsigned long long frame, int cols, int rows, const char *png_b64) {
+static void emit_frame(const char *view, unsigned long long frame, int cols, int rows, const Frame *png) {
     cJSON *ev = cJSON_CreateObject();
     if (ev == NULL) return;
     cJSON_AddStringToObject(ev, "event", "frame");
     cJSON_AddStringToObject(ev, "view", view);
     cJSON_AddNumberToObject(ev, "frame", (double)frame);
     /* PNG only, no "format" key — the PNG transport shape. */
-    cJSON_AddStringToObject(ev, "png", png_b64);
-    cJSON_AddNumberToObject(ev, "width", PNG_WIDTH);
-    cJSON_AddNumberToObject(ev, "height", PNG_HEIGHT);
+    cJSON_AddStringToObject(ev, "png", png->b64);
+    cJSON_AddNumberToObject(ev, "width", (double)png->width);
+    cJSON_AddNumberToObject(ev, "height", (double)png->height);
     cJSON_AddNumberToObject(ev, "cols", cols);
     cJSON_AddNumberToObject(ev, "rows", rows);
     emit_json(ev);
@@ -342,7 +355,7 @@ static int json_int(const cJSON *obj, const char *key, int fallback) {
 }
 
 static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned long long *frame_no,
-                        const char *png_b64) {
+                        const Frame *png) {
     cJSON *parsed = cJSON_Parse(line);
     cJSON *entry = cJSON_CreateObject();
     if (entry != NULL) {
@@ -370,7 +383,7 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
         const int cols = json_int(parsed, "cols", 1);
         const int rows = json_int(parsed, "rows", 1);
         emit_layout(view, cols, rows);
-        emit_frame(view, ++(*frame_no), cols, rows, png_b64);
+        emit_frame(view, ++(*frame_no), cols, rows, png);
     } else if (strcmp(op, "resize") == 0) {
         const char *view = json_string(parsed, "view", "v1");
         *geom = compute_geom();
@@ -383,6 +396,20 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
     }
     /* frames, ack, activity, refresh: logged above, nothing else to do. */
     cJSON_Delete(parsed);
+}
+
+/* The frame size: FAKE_PNG_WIDTH x FAKE_PNG_HEIGHT unless FAKE_TG_FRAME=WxH
+ * in the environment says otherwise. */
+static void frame_dims(size_t *width, size_t *height) {
+    *width = FAKE_PNG_WIDTH;
+    *height = FAKE_PNG_HEIGHT;
+    const char *spec = getenv("FAKE_TG_FRAME");
+    if (spec == NULL) return;
+    unsigned long w = 0, h = 0;
+    if (sscanf(spec, "%lux%lu", &w, &h) != 2) return;
+    if (w < 1 || h < 1 || w > 8192 || h > 8192) return;
+    *width = (size_t)w;
+    *height = (size_t)h;
 }
 
 int main(int argc, char **argv) {
@@ -412,24 +439,50 @@ int main(int argc, char **argv) {
     write_args_file(&geom);
     emit_startup(&geom);
 
-    char *png_b64 = base64_encode(kPng, sizeof(kPng));
+    size_t frame_w = 0, frame_h = 0;
+    frame_dims(&frame_w, &frame_h);
+    const size_t raw_size = fake_png_raw_size(frame_w, frame_h);
+    const size_t png_size = fake_png_bytes(frame_w, frame_h);
+    unsigned char *raw = malloc(raw_size);
+    unsigned char *png = malloc(png_size);
+    if (raw == NULL || png == NULL) {
+        free(raw);
+        free(png);
+        return 1;
+    }
+    fake_png_raw(raw, frame_w, frame_h);
+    const size_t built = fake_png_build(png, png_size, raw, frame_w, frame_h);
+    free(raw);
+    if (built != png_size) return 1;
+    char *png_b64 = base64_encode(png, png_size);
+    free(png);
     if (png_b64 == NULL) return 1;
+    Frame frame = {.b64 = png_b64, .width = frame_w, .height = frame_h};
     int theme_ops = 0;
     unsigned long long frame_no = 0;
 
     size_t cap = 65536, len = 0;
+    int skipping = 0;
     char *buf = malloc(cap);
     if (buf == NULL) {
         free(png_b64);
         return 1;
     }
     while (!g_stop) {
-        if (len + 1 >= cap) {
-            const size_t next = cap * 2;
-            char *grown = realloc(buf, next);
-            if (grown == NULL) break;
-            buf = grown;
-            cap = next;
+        if (!skipping && len + 1 >= cap) {
+            if (cap >= FAKE_TG_LINE_CAP) {
+                skipping = 1; /* over the cap: drop the rest of the line */
+                len = 0;
+                buf[0] = '\0';
+                log_dropped_line();
+            } else {
+                size_t next = cap * 2;
+                if (next > FAKE_TG_LINE_CAP) next = FAKE_TG_LINE_CAP;
+                char *grown = realloc(buf, next);
+                if (grown == NULL) break;
+                buf = grown;
+                cap = next;
+            }
         }
         struct pollfd p = {.fd = 0, .events = POLLIN};
         const int pr = poll(&p, 1, 200);
@@ -446,6 +499,18 @@ int main(int argc, char **argv) {
         }
         len += (size_t)n;
         buf[len] = '\0';
+        if (skipping) {
+            char *nl = memchr(buf, '\n', len);
+            if (nl == NULL) {
+                len = 0;
+                continue;
+            }
+            skipping = 0;
+            const size_t drop = (size_t)(nl - buf) + 1;
+            memmove(buf, nl + 1, len - drop);
+            len -= drop;
+            buf[len] = '\0';
+        }
         char *start = buf;
         for (;;) {
             char *nl = memchr(start, '\n', len - (size_t)(start - buf));
@@ -453,7 +518,7 @@ int main(int argc, char **argv) {
             *nl = '\0';
             size_t l = strlen(start);
             if (l > 0 && start[l - 1] == '\r') start[l - 1] = '\0';
-            if (start[0] != '\0') handle_line(start, &geom, &theme_ops, &frame_no, png_b64);
+            if (start[0] != '\0') handle_line(start, &geom, &theme_ops, &frame_no, &frame);
             start = nl + 1;
         }
         const size_t consumed = (size_t)(start - buf);
