@@ -37,6 +37,17 @@ static void free_model_configs(agent_config_t *config)
     config->model_config_count = 0;
 }
 
+static void free_plugin_unrestricted(agent_config_t *config)
+{
+    if (!config) return;
+    for (size_t i = 0; i < config->plugin_unrestricted_count; i++) {
+        free(config->plugin_unrestricted[i]);
+    }
+    free(config->plugin_unrestricted);
+    config->plugin_unrestricted = NULL;
+    config->plugin_unrestricted_count = 0;
+}
+
 /* Valid "effort" values accepted by providers that support a reasoning-effort
  * knob. Anything else is rejected with a warning and treated as unset. */
 static int effort_is_valid(const char *value) {
@@ -66,6 +77,8 @@ static int config_set_defaults(agent_config_t *config)
     config->config_loaded = false;
     config->model_configs = NULL;
     config->model_config_count = 0;
+    config->plugin_unrestricted = NULL;
+    config->plugin_unrestricted_count = 0;
 
     config->api_url = strdup(DEFAULT_API_URL);
     if (!config->api_url) return -1;
@@ -335,6 +348,32 @@ int config_load_from_file(const char *filepath)
         g_config->model_config_count = count;
     }
 
+    /* plugin_unrestricted: array of plugin executable basenames whose hard
+     * rlimits are unlimited at spawn. Invalid entries are ignored. */
+    item = cJSON_GetObjectItem(json, "plugin_unrestricted");
+    if (cJSON_IsArray(item)) {
+        char **names = NULL;
+        size_t count = 0;
+        cJSON *child;
+        cJSON_ArrayForEach(child, item) {
+            if (!cJSON_IsString(child) || !child->valuestring[0] ||
+                strchr(child->valuestring, '/') != NULL) {
+                LOG_WARN("Ignoring invalid \"plugin_unrestricted\" entry: expected a plugin "
+                         "executable name without '/'");
+                continue;
+            }
+            char **grown = realloc(names, (count + 1) * sizeof(*grown));
+            if (!grown) break;
+            names = grown;
+            char *dup = strdup(child->valuestring);
+            if (!dup) break;
+            names[count++] = dup;
+        }
+        free_plugin_unrestricted(g_config);
+        g_config->plugin_unrestricted = names;
+        g_config->plugin_unrestricted_count = count;
+    }
+
     item = cJSON_GetObjectItem(json, "system_prompt");
     if (cJSON_IsString(item)) {
         new_val = strdup(item->valuestring);
@@ -518,6 +557,17 @@ int config_save_to_file(const char *filepath)
         }
     }
 
+    if (g_config->plugin_unrestricted_count > 0 && g_config->plugin_unrestricted) {
+        cJSON *names = cJSON_CreateArray();
+        if (names) {
+            for (size_t i = 0; i < g_config->plugin_unrestricted_count; i++) {
+                if (g_config->plugin_unrestricted[i])
+                    cJSON_AddItemToArray(names, cJSON_CreateString(g_config->plugin_unrestricted[i]));
+            }
+            cJSON_AddItemToObject(json, "plugin_unrestricted", names);
+        }
+    }
+
     char *json_string = cJSON_Print(json);
     cJSON_Delete(json);
 
@@ -617,6 +667,7 @@ void config_cleanup(void)
     free(g_config->color);
     free(g_config->keybindings_json);
     free_model_configs(g_config);
+    free_plugin_unrestricted(g_config);
 
     free(g_config);
     g_config = NULL;

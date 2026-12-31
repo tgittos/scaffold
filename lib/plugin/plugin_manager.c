@@ -3,6 +3,7 @@
 #include "../util/log.h"
 #include "plugin_manager.h"
 #include "../util/app_home.h"
+#include "../util/config.h"
 #include "../util/interrupt.h"
 #include "../ui/tui/app/ui.h"
 #include <cJSON.h>
@@ -29,6 +30,9 @@ void plugin_manager_init(PluginManager *mgr) {
     if (!mgr) return;
     memset(mgr, 0, sizeof(PluginManager));
     pthread_mutex_init(&mgr->events_lock, NULL);
+    for (int i = 0; i < MAX_PLUGINS; i++) {
+        pthread_mutex_init(&mgr->plugins[i].outbox_lock, NULL);
+    }
     mgr->wake.read_fd = -1;
     mgr->wake.write_fd = -1;
 }
@@ -95,8 +99,29 @@ int plugin_manager_discover(PluginManager *mgr) {
     return discovered;
 }
 
+/* The plugin executable's basename: the only identity known before execve
+ * (the manifest name arrives in the initialize reply). */
+static const char *plugin_basename(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+/* Plugins that get unlimited hard rlimits: the built-in "media" plus the
+ * config key plugin_unrestricted. Every other plugin keeps soft = hard. */
+static int plugin_is_unrestricted(const char *path) {
+    const char *base = plugin_basename(path);
+    if (strcmp(base, "media") == 0) return 1;
+    const agent_config_t *cfg = config_get();
+    if (!cfg) return 0;
+    for (size_t i = 0; i < cfg->plugin_unrestricted_count; i++) {
+        if (cfg->plugin_unrestricted[i] && strcmp(cfg->plugin_unrestricted[i], base) == 0) return 1;
+    }
+    return 0;
+}
+
 static int spawn_plugin(PluginProcess *plugin) {
     if (!plugin || !plugin->path) return -1;
+    const int unrestricted = plugin_is_unrestricted(plugin->path);
 
     int stdin_pipe[2], stdout_pipe[2];
 
@@ -129,13 +154,18 @@ static int spawn_plugin(PluginProcess *plugin) {
          * from the plugin; scaffold decides what a Ctrl+C cancels. */
         setsid();
 
-        /* Cap resources for the plugin subprocess */
+        /* Cap resources for the plugin subprocess. A gated plugin keeps the
+         * same soft limits with an unlimited hard limit, so it can raise its
+         * own soft limits before the handshake; every other plugin cannot. */
         struct rlimit rl;
-        rl.rlim_cur = 512 * 1024 * 1024; rl.rlim_max = 512 * 1024 * 1024;
+        rl.rlim_cur = 512 * 1024 * 1024;
+        rl.rlim_max = unrestricted ? RLIM_INFINITY : rl.rlim_cur;
         setrlimit(RLIMIT_AS, &rl);    /* 512MB virtual memory */
-        rl.rlim_cur = 30; rl.rlim_max = 30;
+        rl.rlim_cur = 30;
+        rl.rlim_max = unrestricted ? RLIM_INFINITY : rl.rlim_cur;
         setrlimit(RLIMIT_CPU, &rl);   /* 30s CPU time */
-        rl.rlim_cur = 50 * 1024 * 1024; rl.rlim_max = 50 * 1024 * 1024;
+        rl.rlim_cur = 50 * 1024 * 1024;
+        rl.rlim_max = unrestricted ? RLIM_INFINITY : rl.rlim_cur;
         setrlimit(RLIMIT_FSIZE, &rl); /* 50MB file size */
 
         dup2(stdin_pipe[0], STDIN_FILENO);
@@ -180,9 +210,11 @@ static int spawn_plugin(PluginProcess *plugin) {
             "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
             "TMPDIR", "TZ", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID",
             "XDG_RUNTIME_DIR", "PULSE_SERVER",
+            "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "KITTY_WINDOW_ID",
+            "LC_TERMINAL", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY",
             NULL
         };
-        char *safe_env[sizeof(safe_vars) / sizeof(safe_vars[0])] = {0};
+        char *safe_env[sizeof(safe_vars) / sizeof(safe_vars[0]) + 1] = {0};
         int env_idx = 0;
         for (int v = 0; safe_vars[v]; v++) {
             char *val = getenv(safe_vars[v]);
@@ -196,6 +228,19 @@ static int spawn_plugin(PluginProcess *plugin) {
                     memcpy(entry + klen + 1, val, vlen + 1);
                     safe_env[env_idx++] = entry;
                 }
+            }
+        }
+        /* Always set, even when the parent has none, because --home overrides
+         * the default location. */
+        const char *home = app_home_get();
+        if (home) {
+            static const char home_var[] = "SCAFFOLD_HOME=";
+            size_t hlen = strlen(home);
+            char *entry = malloc(sizeof(home_var) - 1 + hlen + 1);
+            if (entry) {
+                memcpy(entry, home_var, sizeof(home_var) - 1);
+                memcpy(entry + sizeof(home_var) - 1, home, hlen + 1);
+                safe_env[env_idx++] = entry;
             }
         }
         safe_env[env_idx] = NULL;
@@ -310,6 +355,32 @@ static void handle_notification(PluginProcess *plugin, const char *line) {
     free(text);
 }
 
+/* --- Media notification routing (plugin -> host) --- */
+
+static PluginMediaRouteFn g_media_route;
+
+void plugin_manager_set_media_route(PluginMediaRouteFn fn) {
+    g_media_route = fn;
+}
+
+/* One debug log per plugin for media lines that go nowhere: no route hook is
+ * installed, or the plugin did not declare the media capability. */
+static void log_media_dropped(PluginProcess *plugin) {
+    if (plugin->media_drop_logged) return;
+    plugin->media_drop_logged = 1;
+    LOG_DEBUG("Plugin %s: dropping media/... notifications", plugin->path ? plugin->path : "?");
+}
+
+/* An id-less line starting with PLUGIN_MEDIA_NOTIFY_PREFIX. Only a plugin
+ * whose manifest declares the "media" capability may send one. */
+static void route_media_line(PluginProcess *plugin, const char *line) {
+    if (!plugin_manifest_capability(&plugin->manifest, "media") || !g_media_route) {
+        log_media_dropped(plugin);
+        return;
+    }
+    g_media_route(plugin->manifest.name ? plugin->manifest.name : "?", line);
+}
+
 /* Consumes the complete lines in plugin->rbuf, leaving a partial one.
  * Id-less lines are handled; returns a heap copy of the first whose numeric
  * "id" is expected_id (< 0: none is awaited), dropping other replies. */
@@ -322,19 +393,24 @@ static char *drain_lines(PluginProcess *plugin, int expected_id, int *oom) {
         if (!nl) break;
         size_t len = (size_t)(nl - line);
         *nl = '\0';
-        cJSON *msg = cJSON_Parse(line);
-        const cJSON *id = msg ? cJSON_GetObjectItemCaseSensitive(msg, "id") : NULL;
-        if (!id) {
-            handle_notification(plugin, line);
-        } else if (!match && expected_id >= 0 && cJSON_IsNumber(id) &&
-                   id->valuedouble == (double)expected_id) {
-            match = malloc(len + 1);
-            if (match) memcpy(match, line, len + 1);
-            else *oom = 1;
+        if (strncmp(line, PLUGIN_MEDIA_NOTIFY_PREFIX, sizeof(PLUGIN_MEDIA_NOTIFY_PREFIX) - 1) == 0) {
+            /* The media route matches the prefix before any JSON parse. */
+            route_media_line(plugin, line);
         } else {
-            LOG_DEBUG("Plugin %s: discarding a reply no request is waiting for", plugin->path);
+            cJSON *msg = cJSON_Parse(line);
+            const cJSON *id = msg ? cJSON_GetObjectItemCaseSensitive(msg, "id") : NULL;
+            if (!id) {
+                handle_notification(plugin, line);
+            } else if (!match && expected_id >= 0 && cJSON_IsNumber(id) &&
+                       id->valuedouble == (double)expected_id) {
+                match = malloc(len + 1);
+                if (match) memcpy(match, line, len + 1);
+                else *oom = 1;
+            } else {
+                LOG_DEBUG("Plugin %s: discarding a reply no request is waiting for", plugin->path);
+            }
+            cJSON_Delete(msg);
         }
-        cJSON_Delete(msg);
         start += len + 1;
     }
     memmove(plugin->rbuf, plugin->rbuf + start, plugin->rbuf_used - start);
@@ -342,34 +418,95 @@ static char *drain_lines(PluginProcess *plugin, int expected_id, int *oom) {
     return match;
 }
 
-/* One nonblocking read into plugin->rbuf: 1 read bytes, 0 nothing to read,
- * -1 error or over PLUGIN_MAX_RESPONSE_BYTES, -2 end of file. */
-static int read_more(PluginProcess *plugin) {
-    if (plugin->rbuf_used + 4096 >= plugin->rbuf_size) {
-        size_t size = plugin->rbuf_size ? plugin->rbuf_size * 2 : 8192;
-        if (size > PLUGIN_MAX_RESPONSE_BYTES) {
-            LOG_ERROR("Plugin %s: response exceeds %d byte limit",
-                      plugin->path, PLUGIN_MAX_RESPONSE_BYTES);
-            plugin->rbuf_used = 0;
+/* A line filled plugin->rbuf to PLUGIN_MAX_RESPONSE_BYTES with no newline:
+ * keep its first PLUGIN_LINE_PREFIX_MAX bytes for identification and start
+ * discarding the rest of it. */
+static void begin_overlong_line(PluginProcess *plugin) {
+    size_t n = plugin->rbuf_used < PLUGIN_LINE_PREFIX_MAX ? plugin->rbuf_used
+                                                          : PLUGIN_LINE_PREFIX_MAX;
+    memcpy(plugin->line_prefix, plugin->rbuf, n);
+    plugin->line_prefix[n] = '\0';
+    plugin->rbuf_used = 0;
+    plugin->overlong = 1;
+    LOG_ERROR("Plugin %s: dropping a line over %d bytes",
+              plugin->path ? plugin->path : "?", PLUGIN_MAX_RESPONSE_BYTES);
+}
+
+/* Consumes the rest of an overlong line. Returns 2 when its newline was found
+ * (bytes after it, if any, are in rbuf), 0 when nothing more is readable, -1
+ * on a read error and -2 at end of file. */
+static int discard_overlong_line(PluginProcess *plugin) {
+    char discard[4096];
+    for (;;) {
+        ssize_t nr = read(plugin->stdout_fd, discard, sizeof(discard));
+        if (nr < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+        if (nr < 0) {
+            LOG_ERROR("Plugin %s: read error: %s", plugin->path, strerror(errno));
             return -1;
         }
-        char *grown = realloc(plugin->rbuf, size);
-        if (!grown) return -1;
-        plugin->rbuf = grown;
-        plugin->rbuf_size = size;
+        if (nr == 0) return -2;
+        char *nl = memchr(discard, '\n', (size_t)nr);
+        if (!nl) continue;
+        plugin->overlong = 0;
+        size_t after = (size_t)(discard + nr - (nl + 1));
+        if (after > plugin->rbuf_size) after = plugin->rbuf_size;
+        if (after > 0) memcpy(plugin->rbuf, nl + 1, after);
+        plugin->rbuf_used = after;
+        return 2;
     }
-    ssize_t nr = read(plugin->stdout_fd, plugin->rbuf + plugin->rbuf_used,
-                      plugin->rbuf_size - plugin->rbuf_used);
-    if (nr > 0) {
-        plugin->rbuf_used += (size_t)nr;
-        return 1;
+}
+
+/* One nonblocking read into plugin->rbuf: 1 read bytes, 2 an overlong line
+ * was finished and dropped (its prefix is in plugin->line_prefix), 0 nothing
+ * to read, -1 error, -2 end of file. */
+static int read_more(PluginProcess *plugin) {
+    for (;;) {
+        if (plugin->overlong) return discard_overlong_line(plugin);
+
+        if (plugin->rbuf_size - plugin->rbuf_used < 4096) {
+            size_t size = plugin->rbuf_size ? plugin->rbuf_size * 2 : 8192;
+            if (size > PLUGIN_MAX_RESPONSE_BYTES) size = PLUGIN_MAX_RESPONSE_BYTES;
+            if (size > plugin->rbuf_size) {
+                char *grown = realloc(plugin->rbuf, size);
+                if (!grown) return -1;
+                plugin->rbuf = grown;
+                plugin->rbuf_size = size;
+            } else if (plugin->rbuf_used == plugin->rbuf_size) {
+                /* At the cap and full. A newline at the end would have been
+                 * drained by the caller; no newline means the line is too
+                 * long, so drop it and resync at the next one. */
+                if (memchr(plugin->rbuf, '\n', plugin->rbuf_used)) return 1;
+                begin_overlong_line(plugin);
+                continue;
+            }
+        }
+
+        ssize_t nr = read(plugin->stdout_fd, plugin->rbuf + plugin->rbuf_used,
+                          plugin->rbuf_size - plugin->rbuf_used);
+        if (nr > 0) {
+            plugin->rbuf_used += (size_t)nr;
+            return 1;
+        }
+        if (nr < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+        if (nr < 0) {
+            LOG_ERROR("Plugin %s: read error: %s", plugin->path, strerror(errno));
+            return -1;
+        }
+        return -2;
     }
-    if (nr < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
-    if (nr < 0) {
-        LOG_ERROR("Plugin %s: read error: %s", plugin->path, strerror(errno));
-        return -1;
+}
+
+/* Reports a line the reader dropped for exceeding the cap: a media line's
+ * prefix goes to the media route so the frame host can fail that view. */
+static void report_dropped_line(PluginProcess *plugin) {
+    char prefix[PLUGIN_LINE_PREFIX_MAX + 1];
+    memcpy(prefix, plugin->line_prefix, sizeof(prefix));
+    plugin->line_prefix[0] = '\0';
+    if (strncmp(prefix, PLUGIN_MEDIA_NOTIFY_PREFIX, sizeof(PLUGIN_MEDIA_NOTIFY_PREFIX) - 1) == 0) {
+        route_media_line(plugin, prefix);
+    } else {
+        LOG_DEBUG("Plugin %s: dropped an overlong line", plugin->path ? plugin->path : "?");
     }
-    return -2;
 }
 
 static void release_rbuf(PluginProcess *plugin) {
@@ -377,10 +514,13 @@ static void release_rbuf(PluginProcess *plugin) {
     plugin->rbuf = NULL;
     plugin->rbuf_used = 0;
     plugin->rbuf_size = 0;
+    plugin->overlong = 0;
+    plugin->line_prefix[0] = '\0';
 }
 
-/* Never blocks: a line shorter than PIPE_BUF is written whole or not at all,
- * so a full pipe drops it without splitting a line. Caller holds ipc_lock. */
+/* Never blocks: a line shorter than PIPE_BUF is written whole or not at all.
+ * Returns 0 when written, 1 when the pipe is full (nothing was written) and
+ * -1 on any other write error. Caller holds ipc_lock. */
 static int write_notification(PluginProcess *plugin, const char *line, size_t n) {
     int flags = fcntl(plugin->stdin_fd, F_GETFL, 0);
     if (flags < 0 || fcntl(plugin->stdin_fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
@@ -388,8 +528,149 @@ static int write_notification(PluginProcess *plugin, const char *line, size_t n)
     do {
         w = write(plugin->stdin_fd, line, n);
     } while (w < 0 && errno == EINTR);
+    int err = errno;
     fcntl(plugin->stdin_fd, F_SETFL, flags);
-    return w == (ssize_t)n ? 0 : -1;
+    if (w == (ssize_t)n) return 0;
+    if (w < 0 && (err == EAGAIN || err == EWOULDBLOCK)) return 1;
+    return -1;
+}
+
+/* --- Host-to-plugin notifications (outbox) --- */
+
+static PluginProcess *find_plugin(PluginManager *mgr, const char *name) {
+    for (int i = 0; i < mgr->count; i++) {
+        PluginProcess *p = &mgr->plugins[i];
+        if (p->initialized && p->manifest.name && strcmp(p->manifest.name, name) == 0) return p;
+    }
+    return NULL;
+}
+
+/* A copy of line with its trailing newline. */
+static char *line_with_newline(const char *line) {
+    size_t n = strlen(line);
+    char *out = malloc(n + 2);
+    if (!out) return NULL;
+    memcpy(out, line, n);
+    out[n] = '\n';
+    out[n + 1] = '\0';
+    return out;
+}
+
+/* Caller holds outbox_lock. */
+static void clear_outbox_locked(PluginProcess *plugin) {
+    for (int i = 0; i < plugin->outbox_count; i++) {
+        free(plugin->outbox[i].line);
+        free(plugin->outbox[i].view);
+        free(plugin->outbox[i].method);
+    }
+    free(plugin->outbox);
+    plugin->outbox = NULL;
+    plugin->outbox_count = 0;
+}
+
+int plugin_manager_notify(PluginManager *mgr, const char *plugin_name, const char *json_line) {
+    if (!mgr || !plugin_name || !json_line) return -1;
+    PluginProcess *plugin = find_plugin(mgr, plugin_name);
+    if (!plugin) return -1;
+
+    cJSON *root = cJSON_Parse(json_line);
+    if (!root) return -1;
+    const char *method = cJSON_GetStringValue(cJSON_GetObjectItem(root, "method"));
+    const char *view = cJSON_GetStringValue(
+        cJSON_GetObjectItem(cJSON_GetObjectItem(root, "params"), "view"));
+    int has_key = method && method[0] && view && view[0];
+
+    int rc = 0;
+    pthread_mutex_lock(&plugin->outbox_lock);
+    if (plugin->channel_dead || plugin->stdin_fd < 0) {
+        rc = -1;
+    } else {
+        for (int i = 0; has_key && i < plugin->outbox_count; i++) {
+            PluginOutboxLine *e = &plugin->outbox[i];
+            if (e->view && e->method && strcmp(e->view, view) == 0 &&
+                strcmp(e->method, method) == 0) {
+                /* Same view and method: supersede the queued line in place. */
+                char *line = line_with_newline(json_line);
+                if (line) {
+                    free(e->line);
+                    e->line = line;
+                } else {
+                    rc = -1;
+                }
+                goto unlock;
+            }
+        }
+        if (plugin->outbox_count >= PLUGIN_OUTBOX_MAX) {
+            LOG_WARN("Plugin %s: outbox is full; dropping a notification", plugin_name);
+            rc = -1;
+            goto unlock;
+        }
+        PluginOutboxLine *grown = realloc(plugin->outbox,
+                                          (size_t)(plugin->outbox_count + 1) * sizeof(*grown));
+        if (!grown) {
+            rc = -1;
+            goto unlock;
+        }
+        plugin->outbox = grown;
+        PluginOutboxLine *e = &plugin->outbox[plugin->outbox_count];
+        memset(e, 0, sizeof(*e));
+        e->line = line_with_newline(json_line);
+        if (has_key) {
+            e->view = strdup(view);
+            e->method = strdup(method);
+        }
+        if (e->line && (!has_key || (e->view && e->method))) {
+            plugin->outbox_count++;
+        } else {
+            free(e->line);
+            free(e->view);
+            free(e->method);
+            memset(e, 0, sizeof(*e));
+            rc = -1;
+        }
+    }
+unlock:
+    pthread_mutex_unlock(&plugin->outbox_lock);
+    cJSON_Delete(root);
+    if (rc == 0) pipe_notifier_send(&mgr->wake, 'o');
+    return rc;
+}
+
+/* Writes queued lines from the head until one cannot be written now. A line
+ * leaves the queue only after a full write; a permanent write error marks the
+ * channel dead and clears the queue. Caller holds ipc_lock. */
+static void flush_outbox(PluginProcess *plugin) {
+    if (plugin->stdin_fd < 0) return;
+    for (;;) {
+        pthread_mutex_lock(&plugin->outbox_lock);
+        if (plugin->outbox_count == 0 || plugin->channel_dead) {
+            pthread_mutex_unlock(&plugin->outbox_lock);
+            return;
+        }
+        const char *line = plugin->outbox[0].line;
+        int rc = write_notification(plugin, line, strlen(line));
+        if (rc == 0) {
+            free(plugin->outbox[0].line);
+            free(plugin->outbox[0].view);
+            free(plugin->outbox[0].method);
+            plugin->outbox_count--;
+            memmove(plugin->outbox, plugin->outbox + 1,
+                    (size_t)plugin->outbox_count * sizeof(*plugin->outbox));
+            pthread_mutex_unlock(&plugin->outbox_lock);
+            continue;
+        }
+        if (rc == 1) {
+            /* Pipe full: the head stays queued for the next flush. */
+            pthread_mutex_unlock(&plugin->outbox_lock);
+            return;
+        }
+        clear_outbox_locked(plugin);
+        plugin->channel_dead = 1;
+        pthread_mutex_unlock(&plugin->outbox_lock);
+        LOG_WARN("Plugin %s: could not send a queued notification; channel closed",
+                 plugin->path ? plugin->path : "?");
+        return;
+    }
 }
 
 static void notify_cancelled(PluginProcess *plugin, int request_id, const char *reason) {
@@ -473,6 +754,7 @@ static int await_response(PluginProcess *plugin, int expected_id, int timeout_ms
             return -1;
         }
         if (got < 0) return -1;
+        if (got == 2) report_dropped_line(plugin);
 
         int oom = 0;
         char *line = drain_lines(plugin, expected_id, &oom);
@@ -552,6 +834,7 @@ int plugin_send_stamped_request(PluginProcess *plugin, const char *json_template
     int rc = plugin_manager_send_request(plugin, json, id, timeout_ms, interruptible, response);
     free(json);
     flush_owed_interrupt(plugin);
+    flush_outbox(plugin);
 
     pthread_mutex_unlock(&plugin->ipc_lock);
     /* The REPL left this plugin out of its select set while the lock was held. */
@@ -650,6 +933,10 @@ static int handshake_plugin(PluginProcess *plugin, const PluginManager *mgr) {
 
 int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
     if (!mgr) return -1;
+
+    /* The rlimit gate reads plugin_unrestricted from the config, which is
+     * otherwise loaded after the plugins start. */
+    (void)config_init();
 
     for (int i = 0; i < mgr->count; i++) {
         PluginProcess *p = &mgr->plugins[i];
@@ -754,6 +1041,11 @@ int plugin_manager_start_all(PluginManager *mgr, ToolRegistry *registry) {
 static void shutdown_plugin(PluginProcess *plugin) {
     if (!plugin) return;
 
+    pthread_mutex_lock(&plugin->outbox_lock);
+    clear_outbox_locked(plugin);
+    plugin->channel_dead = 1;
+    pthread_mutex_unlock(&plugin->outbox_lock);
+
     if (plugin->stdin_fd >= 0 && plugin->initialized) {
         char *shutdown_msg = plugin_protocol_build_shutdown();
         if (shutdown_msg) {
@@ -815,6 +1107,9 @@ void plugin_manager_shutdown_all(PluginManager *mgr) {
     }
     mgr->count = 0;
     plugin_manager_disable_input(mgr);
+    for (int i = 0; i < MAX_PLUGINS; i++) {
+        pthread_mutex_destroy(&mgr->plugins[i].outbox_lock);
+    }
     pthread_mutex_destroy(&mgr->events_lock);
 }
 
@@ -931,6 +1226,7 @@ void plugin_manager_pump(PluginManager *mgr) {
         if (!p->path || pthread_mutex_trylock(&p->ipc_lock) != 0) continue;
         int got = 0;
         while (p->initialized && p->stdout_fd >= 0 && (got = read_more(p)) > 0) {
+            if (got == 2) report_dropped_line(p);
             int oom = 0;
             drain_lines(p, -1, &oom);
         }
@@ -942,6 +1238,7 @@ void plugin_manager_pump(PluginManager *mgr) {
             set_status(p, "");
         }
         flush_owed_interrupt(p);
+        flush_outbox(p);
         pthread_mutex_unlock(&p->ipc_lock);
     }
 }
@@ -972,4 +1269,17 @@ int plugin_manager_send_interrupt(PluginManager *mgr) {
         pthread_mutex_unlock(&p->ipc_lock);
     }
     return sent;
+}
+
+int plugin_manager_media_capable(const PluginManager *mgr, const char *plugin_name) {
+    if (!mgr || !plugin_name) return 0;
+    for (int i = 0; i < mgr->count; i++) {
+        const PluginProcess *p = &mgr->plugins[i];
+        if (!p->initialized || !p->manifest.name) continue;
+        if (strcmp(p->manifest.name, plugin_name) != 0) continue;
+        const PluginCapability *cap = plugin_manifest_capability(&p->manifest, "media");
+        if (!cap || !cap->status) return 0;
+        return strcmp(cap->status, "ready") == 0 || strcmp(cap->status, "partial") == 0;
+    }
+    return 0;
 }

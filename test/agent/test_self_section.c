@@ -102,6 +102,74 @@ static PluginManifest *add_fake(const char *name, const char *description,
 static const char *SPEAK_COMMANDS =
     "[{\"name\":\"speak\",\"description\":\"Toggle reading replies aloud\"}]";
 
+static void add_capability(PluginManifest *m, const char *name, const char *status,
+                           const char *hint) {
+    m->capabilities = realloc(m->capabilities,
+                              (size_t)(m->capability_count + 1) * sizeof(*m->capabilities));
+    TEST_ASSERT_NOT_NULL(m->capabilities);
+    PluginCapability *cap = &m->capabilities[m->capability_count++];
+    cap->name = strdup(name);
+    cap->status = strdup(status);
+    cap->hint = strdup(hint ? hint : "");
+}
+
+/* The hint of the first capability that is not ready is appended to the
+ * plugin's line; the capability name itself is never printed. */
+void test_capability_hint_appended_to_plugin_line(void) {
+    const char *cmds[] = {"web", "Open a web view"};
+    PluginManifest *m = add_fake("media", "Media views", cmds, 1);
+    add_capability(m, "media", "missing", "Install tgk to use /web.");
+    char *s = session_configurator_self_section(&g_fake, 1);
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_NOT_NULL(strstr(s,
+        "- media 0.1.0: Media views. \xe2\x80\x94 Install tgk to use /web. "
+        "Commands: /web (Open a web view).\n"));
+    free(s);
+}
+
+void test_ready_capability_hint_is_omitted(void) {
+    PluginManifest *m = add_fake("media", "Media views", NULL, 0);
+    add_capability(m, "media", "ready", "Not needed when ready.");
+    char *s = session_configurator_self_section(&g_fake, 0);
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_NOT_NULL(strstr(s, "- media 0.1.0: Media views.\n"));
+    TEST_ASSERT_NULL(strstr(s, "Not needed when ready."));
+    TEST_ASSERT_NULL(strstr(s, "\xe2\x80\x94"));
+    free(s);
+}
+
+void test_first_unready_capability_hint_wins(void) {
+    PluginManifest *m = add_fake("cap", "Two capabilities", NULL, 0);
+    add_capability(m, "first", "partial", "First hint.");
+    add_capability(m, "second", "missing", "Second hint.");
+    char *s = session_configurator_self_section(&g_fake, 0);
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_NOT_NULL(strstr(s, " \xe2\x80\x94 First hint."));
+    TEST_ASSERT_NULL(strstr(s, "Second hint."));
+    free(s);
+}
+
+void test_capability_hint_is_one_line_and_capped(void) {
+    char long_hint[400];
+    memset(long_hint, 'h', 300);
+    long_hint[300] = '\0';
+    char hint[512];
+    snprintf(hint, sizeof(hint), "Install\n# Heading\t%s", long_hint);
+    PluginManifest *m = add_fake("cap", "D", NULL, 0);
+    add_capability(m, "media", "missing", hint);
+    char *s = session_configurator_self_section(&g_fake, 0);
+    TEST_ASSERT_NOT_NULL(s);
+    const char *h = strstr(s, "\xe2\x80\x94 ");
+    TEST_ASSERT_NOT_NULL(h);
+    h += 4;
+    const char *end = strchr(h, '\n');
+    TEST_ASSERT_NOT_NULL(end);
+    TEST_ASSERT_EQUAL_INT(200, (int)(end - h));
+    /* Whitespace runs collapse to one space: the hint stays on one line. */
+    TEST_ASSERT_NOT_NULL(strstr(s, "\xe2\x80\x94 Install # Heading "));
+    free(s);
+}
+
 void test_repl_lists_builtins_with_descriptions(void) {
     char *s = session_configurator_self_section(&g_mgr, 1);
     TEST_ASSERT_NOT_NULL(s);
@@ -266,6 +334,10 @@ int main(void) {
     RUN_TEST(test_command_with_empty_description);
     RUN_TEST(test_command_declared_by_two_plugins_lists_first);
     RUN_TEST(test_alias_lists_only_its_target);
+    RUN_TEST(test_capability_hint_appended_to_plugin_line);
+    RUN_TEST(test_ready_capability_hint_is_omitted);
+    RUN_TEST(test_first_unready_capability_hint_wins);
+    RUN_TEST(test_capability_hint_is_one_line_and_capped);
     RUN_TEST(test_session_prompt_lists_started_plugin_in_repl);
     RUN_TEST(test_session_prompt_without_repl_lists_tools_only);
     RUN_TEST(test_prompt_override_gets_no_section);

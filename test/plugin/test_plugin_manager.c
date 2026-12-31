@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -562,7 +563,429 @@ static void test_status_cleared_when_plugin_exits(void) {
     stop_notifier(&mgr);
 }
 
+/* --- Media route hook and overlong lines --- */
+
+static int g_media_calls;
+static size_t g_media_len;
+static char g_media_head[PLUGIN_LINE_PREFIX_MAX + 1];
+
+static void reset_media_hook(void) {
+    g_media_calls = 0;
+    g_media_len = 0;
+    g_media_head[0] = '\0';
+}
+
+static void test_media_hook(const char *plugin_name, const char *line) {
+    (void)plugin_name;
+    g_media_calls++;
+    g_media_len = strlen(line);
+    snprintf(g_media_head, sizeof(g_media_head), "%s", line);
+}
+
+/* A plugin that declares the media capability and writes lines far over
+ * PLUGIN_MAX_RESPONSE_BYTES before answering the request: huge9 writes a 9 MiB
+ * media line, overmedia an 11 MB media line, overplain 11 MB of plain text. */
+static void start_bigtalk(PluginManager *mgr, char *home) {
+    strcpy(home, "/tmp/scaffold_plugin_big_XXXXXX");
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_init(home);
+    char *dir = join_path(home, "plugins");
+    mkdir(dir, 0755);
+    char *path = join_path(dir, "bigtalk");
+    FILE *f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("#!/bin/bash\n"
+          "while IFS= read -r line; do\n"
+          "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+          "  case \"$line\" in\n"
+          "    *'\"method\":\"initialize\"'*)\n"
+          "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"bigtalk\",\"version\":\"1.0.0\",\"capabilities\":{\"media\":{\"status\":\"ready\"}},\"hooks\":[],\"tools\":[]}}' ;;\n"
+          "    *'\"method\":\"huge9\"'*)\n"
+          "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"media/frame\",\"params\":{\"view\":\"v9\",\"frame\":1,\"png\":\"'\n"
+          "      head -c 9000000 /dev/zero | tr '\\0' 'A'\n"
+          "      printf '\"}}\\n'\n"
+          "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"ok\":true}}' ;;\n"
+          "    *'\"method\":\"overmedia\"'*)\n"
+          "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"media/frame\",\"params\":{\"view\":\"v7\",\"frame\":3,\"png\":\"'\n"
+          "      head -c 11000000 /dev/zero | tr '\\0' 'A'\n"
+          "      printf '\"}}\\n'\n"
+          "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"ok\":true}}' ;;\n"
+          "    *'\"method\":\"overplain\"'*)\n"
+          "      head -c 11000000 /dev/zero | tr '\\0' 'a'\n"
+          "      printf '\\n'\n"
+          "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"ok\":true}}' ;;\n"
+          "    *'\"method\":\"ping\"'*)\n"
+          "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"pong\":true}}' ;;\n"
+          "    *'\"method\":\"shutdown\"'*)\n"
+          "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+          "  esac\n"
+          "done\n", f);
+    fclose(f);
+    chmod(path, 0755);
+    free(path);
+    free(dir);
+
+    plugin_manager_init(mgr);
+    TEST_ASSERT_EQUAL(1, plugin_manager_discover(mgr));
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(mgr, NULL));
+    TEST_ASSERT_EQUAL(1, mgr->plugins[0].initialized);
+}
+
+static void stop_bigtalk(PluginManager *mgr, const char *home) {
+    plugin_manager_shutdown_all(mgr);
+    char *dir = join_path(home, "plugins");
+    char *path = join_path(dir, "bigtalk");
+    char *cfg = join_path(home, "config.json");
+    unlink(path);
+    unlink(cfg);
+    rmdir(dir);
+    rmdir(home);
+    free(cfg);
+    free(path);
+    free(dir);
+}
+
+static void bigtalk_request(PluginManager *mgr, const char *method) {
+    char req[128];
+    snprintf(req, sizeof(req),
+             "{\"jsonrpc\":\"2.0\",\"method\":\"%s\",\"params\":{},\"id\":0}", method);
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(0, plugin_send_stamped_request(&mgr->plugins[0], req, 0, 0, &response));
+    TEST_ASSERT_NOT_NULL(response);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"ok\":true"));
+    free(response);
+}
+
+static void bigtalk_ping(PluginManager *mgr) {
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(0, plugin_send_stamped_request(&mgr->plugins[0],
+        "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{},\"id\":0}", 0, 0, &response));
+    TEST_ASSERT_NOT_NULL(response);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"pong\":true"));
+    free(response);
+}
+
+/* The reader's cap is the full PLUGIN_MAX_RESPONSE_BYTES, so a 9 MiB line
+ * reaches the media route. */
+static void test_media_line_up_to_cap_delivered(void) {
+    char home[256];
+    PluginManager mgr;
+    start_bigtalk(&mgr, home);
+    plugin_manager_set_media_route(test_media_hook);
+    reset_media_hook();
+
+    bigtalk_request(&mgr, "huge9");
+
+    TEST_ASSERT_EQUAL(1, g_media_calls);
+    TEST_ASSERT_TRUE(g_media_len > 9000000);
+    TEST_ASSERT_EQUAL(1, plugin_manager_media_capable(&mgr, "bigtalk"));
+    TEST_ASSERT_EQUAL(0, plugin_manager_media_capable(&mgr, "nope"));
+    TEST_ASSERT_EQUAL(0, plugin_manager_media_capable(NULL, "bigtalk"));
+    TEST_ASSERT_EQUAL(0, strncmp(g_media_head, PLUGIN_MEDIA_NOTIFY_PREFIX,
+                                 strlen(PLUGIN_MEDIA_NOTIFY_PREFIX)));
+    TEST_ASSERT_NOT_NULL(strstr(g_media_head, "\"view\":\"v9\""));
+    TEST_ASSERT_EQUAL(1, plugin_check_alive(&mgr.plugins[0]));
+    bigtalk_ping(&mgr);
+
+    plugin_manager_set_media_route(NULL);
+    stop_bigtalk(&mgr, home);
+}
+
+/* A media line over the cap is dropped, resynced at its newline, and its
+ * captured prefix (naming the view) reaches the media route. */
+static void test_overlong_media_line_reported_with_view(void) {
+    char home[256];
+    PluginManager mgr;
+    start_bigtalk(&mgr, home);
+    plugin_manager_set_media_route(test_media_hook);
+    reset_media_hook();
+
+    bigtalk_request(&mgr, "overmedia");
+
+    TEST_ASSERT_EQUAL(1, g_media_calls);
+    TEST_ASSERT_EQUAL_size_t(PLUGIN_LINE_PREFIX_MAX, g_media_len);
+    TEST_ASSERT_EQUAL(0, strncmp(g_media_head, PLUGIN_MEDIA_NOTIFY_PREFIX,
+                                 strlen(PLUGIN_MEDIA_NOTIFY_PREFIX)));
+    TEST_ASSERT_NOT_NULL(strstr(g_media_head, "\"view\":\"v7\""));
+    TEST_ASSERT_NOT_NULL(strstr(g_media_head, "\"frame\":3"));
+    TEST_ASSERT_EQUAL(1, plugin_check_alive(&mgr.plugins[0]));
+    bigtalk_ping(&mgr);
+
+    plugin_manager_set_media_route(NULL);
+    stop_bigtalk(&mgr, home);
+}
+
+/* An overlong non-media line is dropped and the reader resyncs; nothing is
+ * routed and the connection stays usable. */
+static void test_overlong_plain_line_resyncs(void) {
+    char home[256];
+    PluginManager mgr;
+    start_bigtalk(&mgr, home);
+    plugin_manager_set_media_route(test_media_hook);
+    reset_media_hook();
+
+    bigtalk_request(&mgr, "overplain");
+
+    TEST_ASSERT_EQUAL(0, g_media_calls);
+    TEST_ASSERT_EQUAL(1, plugin_check_alive(&mgr.plugins[0]));
+    bigtalk_ping(&mgr);
+
+    plugin_manager_set_media_route(NULL);
+    stop_bigtalk(&mgr, home);
+}
+
+/* --- Host-to-plugin outbox --- */
+
+static char g_outbox_home[256];
+static char g_outbox_log[300];
+static char g_outbox_sentinel[300];
+
+/* A plugin that handles initialize, then does not read its stdin until the
+ * sentinel file exists; every other line it reads is appended to the log. */
+static void start_staller(PluginManager *mgr) {
+    strcpy(g_outbox_home, "/tmp/scaffold_plugin_outbox_XXXXXX");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_outbox_home));
+    app_home_init(g_outbox_home);
+    snprintf(g_outbox_log, sizeof(g_outbox_log), "/tmp/scaffold_outbox_log_%d", (int)getpid());
+    snprintf(g_outbox_sentinel, sizeof(g_outbox_sentinel), "/tmp/scaffold_outbox_go_%d",
+             (int)getpid());
+    unlink(g_outbox_log);
+    unlink(g_outbox_sentinel);
+
+    char *dir = join_path(g_outbox_home, "plugins");
+    mkdir(dir, 0755);
+    char *path = join_path(dir, "staller");
+    FILE *f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fprintf(f,
+            "#!/bin/bash\n"
+            "while IFS= read -r line; do\n"
+            "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*)\n"
+            "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"staller\",\"version\":\"1.0.0\",\"hooks\":[],\"tools\":[]}}'\n"
+            "      while [ ! -f '%s' ]; do sleep 0.01; done ;;\n"
+            "    *'\"method\":\"shutdown\"'*)\n"
+            "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'; exit 0 ;;\n"
+            "    *) printf '%%s\\n' \"$line\" >> '%s' ;;\n"
+            "  esac\n"
+            "done\n",
+            g_outbox_sentinel, g_outbox_log);
+    fclose(f);
+    chmod(path, 0755);
+    free(path);
+    free(dir);
+
+    plugin_manager_init(mgr);
+    TEST_ASSERT_EQUAL(1, plugin_manager_discover(mgr));
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(mgr, NULL));
+    TEST_ASSERT_EQUAL(1, mgr->plugins[0].initialized);
+}
+
+static void stop_staller(PluginManager *mgr) {
+    plugin_manager_shutdown_all(mgr);
+    char *dir = join_path(g_outbox_home, "plugins");
+    char *path = join_path(dir, "staller");
+    char *cfg = join_path(g_outbox_home, "config.json");
+    unlink(path);
+    unlink(cfg);
+    rmdir(dir);
+    rmdir(g_outbox_home);
+    unlink(g_outbox_log);
+    unlink(g_outbox_sentinel);
+    free(cfg);
+    free(path);
+    free(dir);
+}
+
+static void touch_sentinel(void) {
+    FILE *f = fopen(g_outbox_sentinel, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fclose(f);
+}
+
+static int outbox_log_lines(void) {
+    FILE *f = fopen(g_outbox_log, "r");
+    if (!f) return 0;
+    int lines = 0, c;
+    while ((c = fgetc(f)) != EOF) {
+        if (c == '\n') lines++;
+    }
+    fclose(f);
+    return lines;
+}
+
+static int pump_until_lines(PluginManager *mgr, int want) {
+    for (int i = 0; i < 500; i++) {
+        plugin_manager_pump(mgr);
+        if (outbox_log_lines() >= want) return 1;
+        usleep(10000);
+    }
+    return 0;
+}
+
+/* Lines for one (view, method) coalesce in place to the newest; other lines
+ * keep their order and none is dropped. */
+static void test_outbox_coalesces_and_keeps_order(void) {
+    PluginManager mgr;
+    start_staller(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_media_capable(&mgr, "staller"));
+
+    char line[256];
+    for (int frame = 1; frame <= 10; frame++) {
+        snprintf(line, sizeof(line),
+                 "{\"jsonrpc\":\"2.0\",\"method\":\"media/ack\",\"params\":{\"view\":\"v1\","
+                 "\"frame\":%d,\"shown\":true,\"credit\":true}}", frame);
+        TEST_ASSERT_EQUAL(0, plugin_manager_notify(&mgr, "staller", line));
+    }
+    const char *activities[] = {"v1", "v2", "v3"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(line, sizeof(line),
+                 "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"%s\","
+                 "\"activity\":\"hidden\"}}", activities[i]);
+        TEST_ASSERT_EQUAL(0, plugin_manager_notify(&mgr, "staller", line));
+    }
+    TEST_ASSERT_EQUAL(-1, plugin_manager_notify(&mgr, "nope", line));
+    TEST_ASSERT_EQUAL(-1, plugin_manager_notify(NULL, "staller", line));
+    TEST_ASSERT_EQUAL(-1, plugin_manager_notify(&mgr, "staller", "not json"));
+
+    touch_sentinel();
+    TEST_ASSERT_TRUE(pump_until_lines(&mgr, 4));
+    TEST_ASSERT_EQUAL(4, outbox_log_lines());
+
+    static const char *expected[] = {
+        "\"method\":\"media/ack\",\"params\":{\"view\":\"v1\",\"frame\":10,",
+        "\"method\":\"media/activity\",\"params\":{\"view\":\"v1\",",
+        "\"method\":\"media/activity\",\"params\":{\"view\":\"v2\",",
+        "\"method\":\"media/activity\",\"params\":{\"view\":\"v3\",",
+    };
+    FILE *f = fopen(g_outbox_log, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    char buf[1024];
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_NOT_NULL(fgets(buf, sizeof(buf), f));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, expected[i]), buf);
+    }
+    fclose(f);
+
+    stop_staller(&mgr);
+}
+
+/* A full pipe keeps the head queued; once the plugin reads, every line is
+ * delivered in order. */
+static void test_outbox_retries_full_pipe(void) {
+    PluginManager mgr;
+    start_staller(&mgr);
+    enum { N = 120 };
+    char pad[900];
+    memset(pad, 'x', sizeof(pad) - 1);
+    pad[sizeof(pad) - 1] = '\0';
+    for (int i = 0; i < N; i++) {
+        char line[1200];
+        snprintf(line, sizeof(line),
+                 "{\"jsonrpc\":\"2.0\",\"method\":\"media/ack\",\"params\":{\"view\":\"v%d\","
+                 "\"frame\":%d,\"shown\":true,\"credit\":true,\"pad\":\"%s\"}}",
+                 i, i, pad);
+        TEST_ASSERT_EQUAL(0, plugin_manager_notify(&mgr, "staller", line));
+    }
+
+    /* The first flush fills the pipe; the rest stays queued for later pumps. */
+    TEST_ASSERT_EQUAL(N, mgr.plugins[0].outbox_count);
+    plugin_manager_pump(&mgr);
+    TEST_ASSERT_TRUE(mgr.plugins[0].outbox_count > 0);
+    TEST_ASSERT_TRUE(mgr.plugins[0].outbox_count < N);
+    TEST_ASSERT_EQUAL(0, outbox_log_lines());
+
+    touch_sentinel();
+    TEST_ASSERT_TRUE(pump_until_lines(&mgr, N));
+    TEST_ASSERT_EQUAL(N, outbox_log_lines());
+
+    FILE *f = fopen(g_outbox_log, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    char buf[2048];
+    for (int i = 0; i < N; i++) {
+        TEST_ASSERT_NOT_NULL(fgets(buf, sizeof(buf), f));
+        char want[64];
+        snprintf(want, sizeof(want), "\"view\":\"v%d\"", i);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, want), buf);
+        snprintf(want, sizeof(want), "\"frame\":%d,", i);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, want), buf);
+    }
+    fclose(f);
+
+    stop_staller(&mgr);
+}
+
+/* A plugin that closed its stdin makes the next queued write fail with EPIPE:
+ * the channel is dead and takes no more lines. */
+static void test_outbox_dead_channel_on_epipe(void) {
+    char home[] = "/tmp/scaffold_plugin_epipe_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(home));
+    app_home_init(home);
+    char marker[300];
+    snprintf(marker, sizeof(marker), "/tmp/scaffold_plugin_closer_%d", (int)getpid());
+    unlink(marker);
+    char *dir = join_path(home, "plugins");
+    mkdir(dir, 0755);
+    char *path = join_path(dir, "closer");
+    FILE *f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fprintf(f,
+            "#!/bin/bash\n"
+            "while IFS= read -r line; do\n"
+            "  id=$(printf '%%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+            "  case \"$line\" in\n"
+            "    *'\"method\":\"initialize\"'*)\n"
+            "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"closer\",\"version\":\"1.0.0\",\"hooks\":[],\"tools\":[]}}' ;;\n"
+            "    *'\"method\":\"closeread\"'*)\n"
+            "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"ok\":true}}'\n"
+            "      exec 0<&-\n"
+            "      touch '%s'\n"
+            "      sleep 5\n"
+            "      exit 0 ;;\n"
+            "  esac\n"
+            "done\n",
+            marker);
+    fclose(f);
+    chmod(path, 0755);
+    free(path);
+    free(dir);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    TEST_ASSERT_EQUAL(1, plugin_manager_discover(&mgr));
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL(1, mgr.plugins[0].initialized);
+
+    char *response = NULL;
+    TEST_ASSERT_EQUAL(0, plugin_send_stamped_request(&mgr.plugins[0],
+        "{\"jsonrpc\":\"2.0\",\"method\":\"closeread\",\"params\":{},\"id\":0}", 0, 0, &response));
+    free(response);
+    for (int i = 0; i < 300 && access(marker, F_OK) != 0; i++) usleep(10000);
+    TEST_ASSERT_EQUAL(0, access(marker, F_OK));
+
+    const char *line = "{\"jsonrpc\":\"2.0\",\"method\":\"media/ack\",\"params\":{\"view\":\"v1\","
+                       "\"frame\":1,\"shown\":true,\"credit\":true}}";
+    TEST_ASSERT_EQUAL(0, plugin_manager_notify(&mgr, "closer", line));
+    plugin_manager_pump(&mgr);
+    TEST_ASSERT_EQUAL(-1, plugin_manager_notify(&mgr, "closer", line));
+
+    plugin_manager_shutdown_all(&mgr);
+    dir = join_path(home, "plugins");
+    path = join_path(dir, "closer");
+    char *cfg = join_path(home, "config.json");
+    unlink(marker);
+    unlink(path);
+    unlink(cfg);
+    rmdir(dir);
+    rmdir(home);
+    free(cfg);
+    free(path);
+    free(dir);
+}
+
 int main(void) {
+    signal(SIGPIPE, SIG_IGN);
     UNITY_BEGIN();
 
     RUN_TEST(test_interrupt_written_to_plugin);
@@ -572,6 +995,12 @@ int main(void) {
     RUN_TEST(test_input_dropped_unless_enabled);
     RUN_TEST(test_idle_pump_reads_notification);
     RUN_TEST(test_status_cleared_when_plugin_exits);
+    RUN_TEST(test_media_line_up_to_cap_delivered);
+    RUN_TEST(test_overlong_media_line_reported_with_view);
+    RUN_TEST(test_overlong_plain_line_resyncs);
+    RUN_TEST(test_outbox_coalesces_and_keeps_order);
+    RUN_TEST(test_outbox_retries_full_pipe);
+    RUN_TEST(test_outbox_dead_channel_on_epipe);
 
     RUN_TEST(test_init_zeroes);
     RUN_TEST(test_init_null);

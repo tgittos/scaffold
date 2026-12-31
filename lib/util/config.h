@@ -48,6 +48,11 @@ typedef struct {
     model_config_t *model_configs;
     size_t model_config_count;
 
+    /* Plugin executable basenames that get unlimited hard rlimits at spawn
+     * (the built-in "media" entry is always included too). */
+    char **plugin_unrestricted;
+    size_t plugin_unrestricted_count;
+
     char *config_file_path;
     bool config_loaded;
 } agent_config_t;

@@ -419,6 +419,7 @@ int agent_run(Agent* agent) {
             status_line_set_model(agent->session.session_data.config.model,
                                   agent->session.session_data.config.context_window);
             repl_show_greeting(&agent->session, agent->config.json_mode, 0, 0);
+            repl_announce_plugin_hints(&agent->session);
 
             session_mcp_start_background(&agent->session);
 

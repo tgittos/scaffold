@@ -34,12 +34,13 @@ Each plugin is versioned independently using namespaced git tags in the format `
 
 ### Plugin protocol
 
-Scaffold sends its plugin protocol version in `initialize`; this scaffold sends `2`. A plugin that needs a newer protocol than the one it is sent answers `initialize` with a JSON-RPC error and is not loaded; scaffold prints `Warning: plugin <path> not loaded: <message>`. A plugin names the protocol it needs in its manifest's `protocol_version`.
+Scaffold sends its plugin protocol version in `initialize`; this scaffold sends `3`. A plugin that needs a newer protocol than the one it is sent answers `initialize` with a JSON-RPC error and is not loaded; scaffold prints `Warning: plugin <path> not loaded: <message>`. A plugin names the protocol it needs in its manifest's `protocol_version`.
 
 | Protocol | Adds |
 |----------|------|
 | 1 | Hooks, tools, `priority` |
 | 2 | Commands, plugin-initiated messages (`input/submit`, `status/set`, `notice`), `notice` in replies, `notifications/cancelled` and `notifications/interrupt` |
+| 3 | Capabilities manifest field (`capabilities`), `media/*` notifications, id-less host-to-plugin notifications, gated plugin rlimits (`plugin_unrestricted`), extra environment variables (`SCAFFOLD_HOME`, terminal and display variables) |
 
 ### GitHub Releases
 
@@ -55,8 +56,8 @@ Scaffold checks for plugin updates at startup by querying GitHub Releases for ea
 ## How it works
 
 1. Scaffold scans `~/.local/scaffold/plugins/` for executable files (hidden files are skipped)
-2. Each plugin is spawned as a child process with stdin/stdout pipes. Its environment holds only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, `HERDR_ENV`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `XDG_RUNTIME_DIR` and `PULSE_SERVER`; stderr goes to `/dev/null`
-3. Scaffold sends an `initialize` request; the plugin responds with its manifest (name, hooks, tools, commands, priority)
+2. Each plugin is spawned as a child process with stdin/stdout pipes. Its environment holds only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, `HERDR_ENV`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `XDG_RUNTIME_DIR`, `PULSE_SERVER`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `COLORTERM`, `KITTY_WINDOW_ID`, `LC_TERMINAL`, `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` and `SCAFFOLD_HOME` (always set to scaffold's home directory); stderr goes to `/dev/null`
+3. Scaffold sends an `initialize` request; the plugin responds with its manifest (name, hooks, tools, commands, capabilities, priority)
 4. Plugin-provided tools are registered in the tool registry as `plugin_<name>_<tool>`
 5. During the agent loop, scaffold dispatches hook events to subscribed plugins
 6. On shutdown, scaffold sends a `shutdown` message, then SIGTERM, then SIGKILL if needed
@@ -70,7 +71,7 @@ All messages are JSON-RPC 2.0, newline-terminated, over stdin/stdout. One JSON o
 Scaffold sends:
 
 ```json
-{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":2,"mode":"repl","session_id":"3f2c..."},"id":1}
+{"jsonrpc":"2.0","method":"initialize","params":{"protocol_version":3,"mode":"repl","session_id":"3f2c..."},"id":1}
 ```
 
 `mode` is the kind of session the plugin runs in; `session_id` is the session's UUID. Both are omitted when unknown (for example, when scaffold starts plugins only to check for updates).
@@ -111,6 +112,9 @@ Plugin responds with its manifest:
       ]
     }
   ],
+  "capabilities":{
+    "media":{"status":"missing","hint":"Install tgk to use /web, /chart and /image."}
+  },
   "priority":500
 }}
 ```
@@ -126,7 +130,33 @@ Manifest fields:
 | `hooks` | no | `[]` | Hook names this plugin subscribes to |
 | `tools` | no | `[]` | Tools this plugin provides |
 | `commands` | no | `[]` | Slash commands this plugin provides |
+| `capabilities` | no | `{}` | Named capabilities and their status (see [Capabilities](#capabilities)) |
 | `priority` | no | `500` | Execution order (lower runs first) |
+
+### Capabilities
+
+A plugin declares what it can do as a `capabilities` object in its manifest. Each key is a capability name (1–32 bytes) and its value an object:
+
+```json
+{
+  "capabilities": {
+    "media": {"status": "partial", "hint": "Install tgk to use /web, /chart and /image."}
+  }
+}
+```
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `status` | no | `"missing"` | One of `ready`, `partial`, `missing`, `disabled`. Anything else drops that capability entry |
+| `hint` | no | `""` | One line, at most 200 bytes: what the user can do about a capability that is not ready |
+
+At most 8 capabilities are read. Core never interprets a capability name; it only reports it back to the model and the user:
+
+- A plugin whose first capability that is not `ready` carries a non-empty `hint` has ` — <hint>` appended to its line in the system prompt's plugin list.
+- In an interactive terminal session, scaffold prints `<plugin>: <hint>` once at startup for each such plugin. `--json`, one-shot, subagents and non-terminal runs print nothing.
+- A plugin re-probes at any time and reports the new state with `media/status` (see [Plugin-initiated messages](#plugin-initiated-messages)).
+
+Core admits `media/*` notifications only from a plugin whose manifest declares a `capabilities.media` object; a `media/*` line from any other plugin is dropped. A media line must be one JSON object on one line with the keys in the order `jsonrpc`, `method`, `params`, so the line starts exactly with `{"jsonrpc":"2.0","method":"media/`: scaffold matches that prefix before parsing JSON. Anything else goes through the normal notification path.
 
 ### Commands
 
@@ -229,7 +259,7 @@ When scaffold abandons a request without an answer while the plugin's stdout is 
 {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5,"reason":"cancelled"}}
 ```
 
-- `requestId` is the `id` of the abandoned request; `reason` is `cancelled` (Ctrl-C), `timeout` (no answer within the request's timeout) or `error` (scaffold could not read an answer, for example one over the 10 MB response limit). This is MCP's cancellation notification.
+- `requestId` is the `id` of the abandoned request; `reason` is `cancelled` (Ctrl-C), `timeout` (no answer within the request's timeout) or `error` (scaffold could not read an answer, for example after a read error). This is MCP's cancellation notification.
 - The plugin should stop the work for `requestId`. An answer it still sends is discarded.
 - An answered request never gets one.
 - It carries no `id`, so the plugin must not reply to it; a plugin that does not know the method ignores it.
@@ -250,6 +280,8 @@ The plugin should exit after responding.
 ### Plugin-initiated messages
 
 A plugin may write these JSON-RPC notifications (no `id`) on stdout at any time, between requests, while a request is in progress, and while scaffold is idle at the prompt. The interactive REPL reads them as they arrive; other modes read them only while a request to that plugin is in progress. Scaffold handles each plugin's messages in the order it wrote them and never replies to them. A line without an `id` that is none of these is discarded.
+
+`media/*` notifications (`media/open`, `media/frame`, `media/layout`, `media/close`, `media/status`) are routed to scaffold's frame host instead of the parser below, and only from a plugin whose manifest declares `capabilities.media`. They must start with `{"jsonrpc":"2.0","method":"media/` (key order `jsonrpc`, `method`, `params`); a line that does not is treated as an ordinary notification and discarded. See [Capabilities](#capabilities).
 
 ```json
 {"jsonrpc":"2.0","method":"input/submit","params":{"text":"..."}}
@@ -284,6 +316,8 @@ Scaffold sends one notification of its own, on every Ctrl-C press in the interac
 - It is in addition to Ctrl-C's usual effect, including `notifications/cancelled` for an abandoned request.
 - It never arrives while a request to that plugin is in progress: a press during one is sent when the request ends.
 - Scaffold never blocks on the write: when the plugin's stdin pipe is full, it is dropped with a warning.
+
+Scaffold also sends id-less notifications to a plugin whose manifest declares the `media` capability (`media/ready`, `media/theme`, `media/ack`, `media/credit`, `media/refresh`, `media/activity`, `media/input`, `media/resize`, `media/close`). They are queued and written between requests, never as a stamped request, and are never dropped for a full pipe: the head of the queue stays queued until the plugin reads. Two queued lines for the same view and method coalesce to the newest, so a `media/ack` for frame N is superseded by one for frame N+1. If the write fails for any reason other than a full pipe (the plugin closed its stdin), the queued lines are discarded and no further notifications are sent to it.
 
 ## Hooks
 
@@ -383,19 +417,33 @@ Plugin names must not contain underscores, forward slashes, or backslashes, and 
 
 ## Environment and limits
 
-The plugin process's environment holds only the variables listed under "How it works"; every other variable, including credentials, is withheld. `XDG_RUNTIME_DIR` and `PULSE_SERVER` let a plugin reach the user's audio server.
+The plugin process's environment holds only the variables listed under "How it works"; every other variable, including credentials, API keys and tokens, is withheld. `SCAFFOLD_HOME` is always set to scaffold's home directory (the `--home` directory when given), so a plugin can find `$SCAFFOLD_HOME/logs/` and other state. `XDG_RUNTIME_DIR` and `PULSE_SERVER` let a plugin reach the user's audio server; `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `COLORTERM`, `KITTY_WINDOW_ID`, `LC_TERMINAL`, `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY` and `WAYLAND_DISPLAY` describe the terminal and display session.
 
-Each plugin process runs with these resource limits:
+Each plugin process starts with these soft resource limits:
 
 - `RLIMIT_AS`: 512 MB of virtual memory
 - `RLIMIT_CPU`: 30 seconds of CPU time. This is the plugin process's lifetime budget, not a per-request limit; the kernel kills the process when it is spent.
 - `RLIMIT_FSIZE`: 50 MB per file
+
+The hard limits depend on the plugin's executable name (its file name in the plugins directory, which is all scaffold knows before starting it):
+
+- An **ordinary** plugin has the same values as its hard limits (`rlim_cur = rlim_max`), so it cannot raise any of them.
+- A **gated** plugin has the same soft limits with **unlimited** hard limits. It raises its own soft limits with `setrlimit` at the top of its `main`, before it answers `initialize` and before it starts any child processes, which inherit the raised limits. Scaffold never raises limits for a plugin. The gate is the built-in name `media` plus the `plugin_unrestricted` array in `$SCAFFOLD_HOME/config.json`:
+
+```json
+{
+  "plugin_unrestricted": ["my-long-running-plugin"]
+}
+```
+
+  Entries are plugin executable names (basenames, no `/`); invalid entries are ignored with a warning. The built-in `media` entry cannot be removed. These limits are accident guards, not a security boundary.
 
 There is no process-count limit, so a plugin can spawn child processes. They share the plugin's process group, and shutdown signals the whole group (SIGTERM, then SIGKILL after up to 1 s), so they stop with the plugin. If scaffold dies without shutting down, the plugin sees EOF on stdin; a plugin that starts long-running children should stop them when that happens.
 
 ## Limits
 
 - Maximum 16 plugins
+- A line over 10 MB from a plugin is dropped whole (its first 512 bytes are kept to identify it) and reading resumes at the next newline; the connection stays usable and the request it was answering, if any, times out
 - 5-second timeout per hook response (plugin is skipped on timeout)
 - Ctrl+C abandons the hook or tool request in flight: the plugin has already received it, gets `notifications/cancelled`, and its answer is discarded. A plugin tool cut short returns `{"error": "interrupted", "message": "Cancelled by user"}`, and a tool whose `pre_tool_execute` hook was cut short does not run
 - Each plugin runs in its own session, so the terminal's Ctrl+C and Ctrl+Z reach scaffold, not the plugin

@@ -34,6 +34,13 @@ int repl_run_session(AgentSession* session, bool json_mode);
  */
 void repl_show_greeting(AgentSession* session, bool json_mode, time_t last_time, time_t now);
 
+/**
+ * Print `<plugin>: <hint>` once for every loaded plugin whose first non-ready
+ * capability carries a hint. Only on the interactive terminal sink: --json,
+ * one-shot, subagents and a plain (non-tty) run print nothing.
+ */
+void repl_announce_plugin_hints(AgentSession* session);
+
 #ifdef __cplusplus
 }
 #endif

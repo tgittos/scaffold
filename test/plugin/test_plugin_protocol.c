@@ -207,6 +207,145 @@ static void test_parse_manifest_invalid(void) {
     TEST_ASSERT_EQUAL(-1, plugin_protocol_parse_manifest(NULL, &m));
 }
 
+static void test_protocol_version_is_3(void) {
+    TEST_ASSERT_EQUAL_INT(3, PLUGIN_PROTOCOL_VERSION);
+}
+
+static void test_media_notify_prefix(void) {
+    TEST_ASSERT_EQUAL_STRING("{\"jsonrpc\":\"2.0\",\"method\":\"media/",
+                             PLUGIN_MEDIA_NOTIFY_PREFIX);
+    const char *line = "{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v1\"}}";
+    TEST_ASSERT_EQUAL(0, strncmp(line, PLUGIN_MEDIA_NOTIFY_PREFIX,
+                                 strlen(PLUGIN_MEDIA_NOTIFY_PREFIX)));
+    /* A different key order is not the prefix the router matches. */
+    const char *other = "{\"method\":\"media/open\",\"jsonrpc\":\"2.0\",\"params\":{}}";
+    TEST_ASSERT_NOT_EQUAL(0, strncmp(other, PLUGIN_MEDIA_NOTIFY_PREFIX,
+                                     strlen(PLUGIN_MEDIA_NOTIFY_PREFIX)));
+}
+
+/* --- Capabilities --- */
+
+static int parse_caps(const char *caps_json, PluginManifest *m) {
+    char buf[2048];
+    snprintf(buf, sizeof(buf),
+             "{\"result\":{\"name\":\"p\",\"capabilities\":%s}}", caps_json);
+    return plugin_protocol_parse_manifest(buf, m);
+}
+
+static void test_parse_manifest_capabilities(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_caps(
+        "{\"media\":{\"status\":\"ready\"},\"audio\":{\"status\":\"missing\",\"hint\":\"install foo\"}}",
+        &m));
+    TEST_ASSERT_EQUAL(2, m.capability_count);
+    TEST_ASSERT_EQUAL_STRING("media", m.capabilities[0].name);
+    TEST_ASSERT_EQUAL_STRING("ready", m.capabilities[0].status);
+    TEST_ASSERT_EQUAL_STRING("", m.capabilities[0].hint);
+    TEST_ASSERT_EQUAL_STRING("audio", m.capabilities[1].name);
+    TEST_ASSERT_EQUAL_STRING("missing", m.capabilities[1].status);
+    TEST_ASSERT_EQUAL_STRING("install foo", m.capabilities[1].hint);
+
+    const PluginCapability *media = plugin_manifest_capability(&m, "media");
+    TEST_ASSERT_NOT_NULL(media);
+    TEST_ASSERT_EQUAL_STRING("ready", media->status);
+    TEST_ASSERT_EQUAL(1, plugin_capability_is_ready(media));
+    TEST_ASSERT_NULL(plugin_manifest_capability(&m, "Media"));
+    TEST_ASSERT_NULL(plugin_manifest_capability(&m, "nope"));
+    TEST_ASSERT_NULL(plugin_manifest_capability(NULL, "media"));
+
+    const PluginCapability *audio = plugin_manifest_capability(&m, "audio");
+    TEST_ASSERT_NOT_NULL(audio);
+    TEST_ASSERT_EQUAL(0, plugin_capability_is_ready(audio));
+    TEST_ASSERT_EQUAL_STRING("install foo", plugin_manifest_unready_hint(&m));
+
+    plugin_manifest_cleanup(&m);
+    TEST_ASSERT_NULL(m.capabilities);
+    TEST_ASSERT_EQUAL(0, m.capability_count);
+}
+
+static void test_parse_manifest_capability_missing_status(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_caps("{\"media\":{}}", &m));
+    TEST_ASSERT_EQUAL(1, m.capability_count);
+    TEST_ASSERT_EQUAL_STRING("media", m.capabilities[0].name);
+    TEST_ASSERT_EQUAL_STRING("missing", m.capabilities[0].status);
+    TEST_ASSERT_EQUAL_STRING("", m.capabilities[0].hint);
+    TEST_ASSERT_EQUAL(0, plugin_capability_is_ready(&m.capabilities[0]));
+    TEST_ASSERT_NULL(plugin_manifest_unready_hint(&m));
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_capability_hint_sanitized(void) {
+    PluginManifest m;
+    char long_hint[600];
+    for (int i = 0; i < 500; i++) long_hint[i] = 'x';
+    long_hint[500] = '\0';
+    char buf[1024];
+    snprintf(buf, sizeof(buf),
+             "{\"result\":{\"name\":\"p\",\"capabilities\":{\"media\":{\"status\":\"partial\","
+             "\"hint\":\"first\\tline\\u001b[31m %s\\nsecond\"}}}}", long_hint);
+    TEST_ASSERT_EQUAL(0, plugin_protocol_parse_manifest(buf, &m));
+    TEST_ASSERT_EQUAL(1, m.capability_count);
+    const char *hint = m.capabilities[0].hint;
+    TEST_ASSERT_NOT_NULL(hint);
+    /* The ESC is cut as a cell before controls are removed, so the result is
+     * at most 200 bytes. */
+    TEST_ASSERT_TRUE(strlen(hint) <= 200);
+    TEST_ASSERT_TRUE(strlen(hint) >= 198);
+    TEST_ASSERT_EQUAL_STRING_LEN("first line", hint, 10);
+    TEST_ASSERT_NULL(strchr(hint, '\n'));
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_capability_invalid_entries(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_caps(
+        "{\"weird\":{\"status\":\"maybe\"},\"notobj\":\"ready\","
+        "\"\":{\"status\":\"ready\"},\"ok\":{\"status\":\"disabled\"}}", &m));
+    TEST_ASSERT_EQUAL(1, m.capability_count);
+    TEST_ASSERT_EQUAL_STRING("ok", m.capabilities[0].name);
+    TEST_ASSERT_EQUAL_STRING("disabled", m.capabilities[0].status);
+    plugin_manifest_cleanup(&m);
+
+    TEST_ASSERT_EQUAL(0, parse_caps("[\"media\"]", &m));
+    TEST_ASSERT_EQUAL(0, m.capability_count);
+    TEST_ASSERT_NULL(m.capabilities);
+    plugin_manifest_cleanup(&m);
+
+    /* A name longer than 32 bytes is ignored. */
+    TEST_ASSERT_EQUAL(0, parse_caps(
+        "{\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":{\"status\":\"ready\"}}", &m));
+    TEST_ASSERT_EQUAL(0, m.capability_count);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_ignores_unknown_fields(void) {
+    const char *json =
+        "{\"jsonrpc\":\"2.0\",\"result\":{\"name\":\"future\","
+        "\"future_field\":{\"a\":1},\"another\":[1,2,3]},\"id\":1}";
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, plugin_protocol_parse_manifest(json, &m));
+    TEST_ASSERT_EQUAL_STRING("future", m.name);
+    TEST_ASSERT_EQUAL(0, m.capability_count);
+    plugin_manifest_cleanup(&m);
+}
+
+static void test_parse_manifest_unready_hint_picks_first(void) {
+    PluginManifest m;
+    TEST_ASSERT_EQUAL(0, parse_caps(
+        "{\"a\":{\"status\":\"ready\",\"hint\":\"ignored\"},"
+        "\"b\":{\"status\":\"partial\",\"hint\":\"\"},"
+        "\"c\":{\"status\":\"missing\",\"hint\":\"first hint\"},"
+        "\"d\":{\"status\":\"disabled\",\"hint\":\"second hint\"}}", &m));
+    TEST_ASSERT_EQUAL_STRING("first hint", plugin_manifest_unready_hint(&m));
+    plugin_manifest_cleanup(&m);
+
+    TEST_ASSERT_EQUAL(0, parse_caps("{\"a\":{\"status\":\"ready\",\"hint\":\"x\"}}", &m));
+    TEST_ASSERT_NULL(plugin_manifest_unready_hint(&m));
+    plugin_manifest_cleanup(&m);
+    TEST_ASSERT_NULL(plugin_manifest_unready_hint(NULL));
+}
+
 static void test_parse_hook_response_continue(void) {
     const char *json =
         "{\"jsonrpc\":\"2.0\",\"result\":{"
@@ -590,6 +729,14 @@ int main(void) {
     RUN_TEST(test_parse_manifest_with_tools);
     RUN_TEST(test_parse_manifest_defaults);
     RUN_TEST(test_parse_manifest_invalid);
+    RUN_TEST(test_protocol_version_is_3);
+    RUN_TEST(test_media_notify_prefix);
+    RUN_TEST(test_parse_manifest_capabilities);
+    RUN_TEST(test_parse_manifest_capability_missing_status);
+    RUN_TEST(test_parse_manifest_capability_hint_sanitized);
+    RUN_TEST(test_parse_manifest_capability_invalid_entries);
+    RUN_TEST(test_parse_manifest_ignores_unknown_fields);
+    RUN_TEST(test_parse_manifest_unready_hint_picks_first);
     RUN_TEST(test_parse_manifest_commands_full);
     RUN_TEST(test_parse_manifest_commands_defaults);
     RUN_TEST(test_parse_manifest_commands_timeout_clamped);
