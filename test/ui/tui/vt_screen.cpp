@@ -245,11 +245,25 @@ void VtScreen::csi(std::string_view params, char final) {
 }
 
 void VtScreen::feed(std::string_view bytes) {
+    /* A chunk that ended on an ESC left it undecided: it may introduce a
+     * sequence or terminate the string the next chunk continues. */
+    std::string held;
+    if (pending_esc_) {
+        held = '\x1b';
+        held.append(bytes);
+        bytes = held;
+        pending_esc_ = false;
+    }
     for (size_t pos = 0; pos < bytes.size();) {
         if (string_kind_ != 0) {
             const std::optional<StringEnd> end = string_end(bytes, pos, string_kind_);
             if (!end) {
-                pending_string_.append(bytes.substr(pos));
+                /* Still inside the string. A trailing ESC may be the first
+                 * half of the ST the next chunk completes, so hold it out of
+                 * the body rather than counting it in. */
+                const bool trailing_esc = bytes.back() == '\x1b';
+                pending_string_.append(bytes.substr(pos, bytes.size() - pos - (trailing_esc ? 1 : 0)));
+                pending_esc_ = trailing_esc;
                 return;  // still inside the string
             }
             pending_string_.append(bytes.substr(pos, end->body_len));
@@ -262,6 +276,10 @@ void VtScreen::feed(std::string_view bytes) {
         const Cluster c = next_cluster(bytes, pos);
         const std::string_view piece = bytes.substr(pos, c.len);
         pos += c.len;
+        if (piece == "\x1b" && pos == bytes.size()) {
+            pending_esc_ = true;  // introducer split across feeds
+            break;
+        }
         if (piece[0] == '\x1b') {
             if (piece.size() == 2 && (piece[1] == '_' || piece[1] == 'P')) {
                 /* APC and DCS strings write nothing to the grid. */

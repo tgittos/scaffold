@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../input/events.hpp"
+#include "../render/writer.hpp"
 
 namespace tui {
 
@@ -41,8 +42,12 @@ int rows_per_chunk(int width, int bpp);
 std::string transmit_png(int image_id, std::string_view base64);
 
 /* One a=t,f=24|32 transmission, row-aligned; the first chunk carries the
- * image header, continuations carry only m. Empty for an invalid format or a
- * byte count short of width*height*bpp. */
+ * image header, continuations carry only m. Writes straight into the frame
+ * Writer (each chunk base64-encoded in place); nothing is emitted for an
+ * invalid format or a byte count short of width*height*bpp. */
+void transmit_raw(Writer& writer, int image_id, int format, int width, int height, std::string_view bytes);
+
+/* The same output as one string, for tests and callers without a Writer. */
 std::string transmit_raw(int image_id, int format, int width, int height, std::string_view bytes);
 
 std::string delete_image(int image_id);

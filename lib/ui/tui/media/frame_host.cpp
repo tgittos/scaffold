@@ -51,19 +51,39 @@ bool valid_view_id(std::string_view id) {
 }
 
 /* One display line, at most kMaxTitleBytes bytes without splitting a UTF-8
- * sequence; control bytes become spaces. */
+ * sequence; control bytes become spaces and invalid bytes are dropped. */
 std::string sanitize_title(std::string_view title) {
     std::string out;
     out.reserve(std::min(title.size(), (size_t)kMaxTitleBytes));
-    for (unsigned char c : title) {
-        if (out.size() >= kMaxTitleBytes) break;
+    size_t i = 0;
+    while (i < title.size()) {
+        const unsigned char c = (unsigned char)title[i];
         if (c < 0x20 || c == 0x7f) {
+            if (out.size() >= (size_t)kMaxTitleBytes) break;
             out += ' ';
-        } else if ((c & 0xC0) != 0x80) {
-            out += (char)c;
-        } else if (!out.empty()) {
-            out += (char)c;
+            i++;
+            continue;
         }
+        size_t seq = 0;
+        if (c < 0x80) seq = 1;
+        else if ((c & 0xE0) == 0xC0) seq = 2;
+        else if ((c & 0xF0) == 0xE0) seq = 3;
+        else if ((c & 0xF8) == 0xF0) seq = 4;
+        if (seq == 0 || i + seq > title.size()) {
+            i++;
+            continue;
+        }
+        bool valid = true;
+        for (size_t k = 1; k < seq; k++) {
+            if (((unsigned char)title[i + k] & 0xC0) != 0x80) valid = false;
+        }
+        if (!valid) {
+            i++;
+            continue;
+        }
+        if (out.size() + seq > (size_t)kMaxTitleBytes) break;
+        out.append(title.data() + i, seq);
+        i += seq;
     }
     return out;
 }
@@ -149,10 +169,6 @@ FrameHost::~FrameHost() = default;
 
 void FrameHost::emit(const std::string& plugin, const std::string& line) const { transport_.send(plugin, line); }
 
-void FrameHost::queue_ack(const MediaView& view, uint64_t frame, bool shown, bool credit) {
-    ack_queue_.push_back({view.plugin, view.id, frame, shown, credit});
-}
-
 void FrameHost::emit_theme(const std::string& plugin, const MediaTheme& theme) const {
     emit(plugin, theme_json(theme));
 }
@@ -218,10 +234,10 @@ void FrameHost::emit_close(const MediaView& view, std::string_view reason) const
 
 MediaCaps FrameHost::compute_caps() const {
     MediaCaps caps;
-    caps.remote = cfg_.remote;
+    caps.remote = cfg_.remote || cfg_.tmux;
     caps.graphics_kitty = cfg_.terminal_graphics && probe_ == ProbeState::Kitty;
     if (!caps.graphics_kitty) return caps;
-    caps.shm = !cfg_.remote && cfg_.shm_available;
+    caps.shm = !caps.remote && cfg_.shm_available;
     caps.raw = caps.shm && cfg_.transport != MediaTransportPreference::Png;
     caps.png = true;
     return caps;
@@ -390,9 +406,14 @@ bool FrameHost::compute_placement(const MediaView& view, MediaPlacement& out) co
     return true;
 }
 
-bool FrameHost::within_budget(size_t incoming_bytes) {
+bool FrameHost::within_budget(const MediaView& incoming_view, size_t incoming_bytes) {
     size_t total = 0;
-    for (const auto& up : views_) total += up->placed.held_bytes() + up->pending.held_bytes();
+    for (const auto& up : views_) {
+        total += up->placed.held_bytes();
+        /* The incoming frame replaces incoming_view's pending slot, so its
+         * held bytes are not part of the total it has to fit into. */
+        if (up.get() != &incoming_view) total += up->pending.held_bytes();
+    }
     while (total + incoming_bytes > kMaxHeldBytes) {
         MediaView* oldest = nullptr;
         for (auto& up : views_) {
@@ -453,7 +474,7 @@ FrameIngestResult FrameHost::ingest_image(std::string_view view, uint64_t frame,
         }
     }
 
-    if (!within_budget(buffer.held_bytes())) {
+    if (!within_budget(*v, buffer.held_bytes())) {
         ack_queue_.push_back({v->plugin, v->id, frame, false, false});
         return FrameIngestResult::DroppedBudget;
     }
@@ -682,8 +703,6 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
                 v.has_pending = false;
                 v.pending = ImageBuffer{};
                 v.pending_frame = 0;
-                v.shown = false;
-                v.credit = false;
             }
             v.placed = ImageBuffer{};
             v.placement.valid = false;
@@ -697,8 +716,6 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
                 v.has_pending = false;
                 v.pending = ImageBuffer{};
                 v.pending_frame = 0;
-                v.shown = false;
-                v.credit = false;
             }
             v.placement.valid = false;
             v.state = MediaViewState::Hidden;
@@ -716,21 +733,18 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
             if (next.format == ImageFormat::Png) {
                 writer.text(transmit_png(v.image_id, next.base64));
             } else {
-                writer.text(transmit_raw(v.image_id, (int)next.format, next.width, next.height,
-                                         std::string_view((const char*)next.pixels.data(), next.pixels.size())));
+                transmit_raw(writer, v.image_id, (int)next.format, next.width, next.height,
+                             std::string_view((const char*)next.pixels.data(), next.pixels.size()));
             }
             v.image_present = true;
             transmitted_now = true;
             v.placed = std::move(v.pending);
             v.pending = ImageBuffer{};
-            v.placed_generation = v.generation;
             v.placed_seq = ++seq_;
             v.has_pending = false;
             const uint64_t placed_frame = v.pending_frame;
             v.pending_frame = 0;
             ack_queue_.push_back({v.plugin, v.id, placed_frame, true, true});
-            v.shown = true;
-            v.credit = true;
             v.refresh_requested = false;
             v.repaint_dirty = true;
         } else if (!v.image_present && !v.placed.empty()) {
@@ -739,8 +753,8 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
             if (kept.format == ImageFormat::Png) {
                 writer.text(transmit_png(v.image_id, kept.base64));
             } else {
-                writer.text(transmit_raw(v.image_id, (int)kept.format, kept.width, kept.height,
-                                         std::string_view((const char*)kept.pixels.data(), kept.pixels.size())));
+                transmit_raw(writer, v.image_id, (int)kept.format, kept.width, kept.height,
+                             std::string_view((const char*)kept.pixels.data(), kept.pixels.size()));
             }
             v.image_present = true;
             transmitted_now = true;

@@ -260,6 +260,55 @@ static void test_da1_reply(void) {
     TEST_ASSERT_EQUAL_STRING("z", std::get<KeyEvent>(ev[1]).text.c_str());
 }
 
+/* A string dropped as incomplete at the flush timeout still has its
+ * terminator on the way: the late ST is swallowed, never decoded as Alt+\. */
+static void test_string_terminator_after_flush_is_swallowed(void) {
+    Decoder d;
+    d.feed("\x1b_Gi=31;OK", 0);
+    d.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+    d.feed("\x1b\\", 600);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+
+    /* The ST itself may be split across two feeds. */
+    Decoder e;
+    e.feed("\x1b_Gi=31;OK", 0);
+    e.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, e.take().size());
+    e.feed("\x1b", 600);
+    TEST_ASSERT_EQUAL_UINT(0, e.take().size());
+    e.feed("\\", 601);
+    TEST_ASSERT_EQUAL_UINT(0, e.take().size());
+
+    /* BEL ends a flushed APC too. */
+    Decoder b;
+    b.feed("\x1b_Ga=t", 0);
+    b.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, b.take().size());
+    b.feed("\x07", 600);
+    TEST_ASSERT_EQUAL_UINT(0, b.take().size());
+
+    /* A flushed DCS swallows ST as well. */
+    Decoder c;
+    c.feed("\x1bP1+r544e", 0);
+    c.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, c.take().size());
+    c.feed("\x1b\\q", 600);
+    std::vector<InputEvent> ev = c.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("q", std::get<KeyEvent>(ev[0]).text.c_str());
+
+    /* Anything else after the flush is a key as usual. */
+    Decoder x;
+    x.feed("\x1b_Gi=31;OK", 0);
+    x.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, x.take().size());
+    x.feed("z", 600);
+    ev = x.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("z", std::get<KeyEvent>(ev[0]).text.c_str());
+}
+
 /* The kitty graphics probe: a graphics query and a DA1 request in one
  * write come back as one APC event followed by one DA1 event. */
 static void test_graphics_probe_pair(void) {
@@ -342,6 +391,7 @@ int main(void) {
     RUN_TEST(test_apc_and_dcs_are_strings);
     RUN_TEST(test_da1_reply);
     RUN_TEST(test_graphics_probe_pair);
+    RUN_TEST(test_string_terminator_after_flush_is_swallowed);
     RUN_TEST(test_lone_escape_after_timeout);
     RUN_TEST(test_split_escape_sequence_is_one_key);
     RUN_TEST(test_split_utf8_waits);

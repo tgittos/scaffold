@@ -81,6 +81,7 @@ private:
     char string_kind_ = 0;  // inside an APC ('_') or DCS ('P') string
     std::string pending_string_;
     std::vector<ApcGraphics> apc_graphics_;
+    bool pending_esc_ = false;  // a chunk ended on an undecided ESC
 };
 
 }  // namespace tui::test
