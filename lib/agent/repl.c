@@ -368,10 +368,12 @@ static int bang_job_start(const char* command, int share, const char* cwd) {
         free(j);
         return 0;
     }
-    ui_printf(UI_OUT, "$ %s\n", command);
-    ui_print_flush(UI_OUT);
+    /* Published before the transcript write, so a signal in between still
+     * reaches the job's group instead of nothing at all. */
     g_bang_job = j;
     g_bang_job_pgid = process_shell_pid(j->proc);
+    ui_printf(UI_OUT, "$ %s\n", command);
+    ui_print_flush(UI_OUT);
     return 1;
 }
 
@@ -1022,9 +1024,12 @@ static void restore_queued_input(void) {
 }
 
 /* Handle one event from the async executor's notification pipe: end the
- * turn the REPL opened (a turn command ends its own), and start the next
- * queued message (if any): a plugin turn command's submit text first, then
- * steering the turn never took, then follow-ups, then agent messages that arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
+ * turn the REPL opened (a turn command ends its own), then record the event
+ * for repl_drain_queued(), which runs the queued `!` lines ahead of the rest
+ * and then, in order, a plugin turn command's submit text, the undelivered
+ * lines of a cancelled turn or the steering the turn never took, the
+ * follow-ups, a shared `!`'s continue turn and the agent messages that
+ * arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
  * INTERRUPTED; 0 means no event was available and -1 means
  * pipe_notifier_recv() itself failed — both are no-ops here. */
 static void repl_handle_executor_event(int event) {

@@ -104,8 +104,10 @@ void process_shell_out_eof(process_shell_job_t *job);
  * wait), reaps with waitpid(WNOHANG), kills the group with SIGKILL as soon
  * as the child is observed reaped (children it left outlive the shell, as
  * with process_spawn_check), and kills the group and reaps when the
- * monotonic deadline has passed. A child observed reaped with the handshake
- * still unresolved after that call's read counts as FAILED_TO_START.
+ * monotonic deadline has passed. A child observed reaped while the
+ * handshake is still unresolved has its verdict read once more: the child
+ * closed the write end by then, so EOF means the exec succeeded and 4 bytes
+ * mean it failed. Reaps that block retry while waitpid() is interrupted.
  *
  * @param job          The job
  * @param exit_status  Output: set when the return value is 1

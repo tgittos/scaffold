@@ -199,6 +199,40 @@ void test_cancel_after_exit_reports_real_status(void) {
     process_shell_destroy(r.job);
 }
 
+/* A command fast enough to exec, run and exit between the handshake read and
+ * waitpid() still reports its real exit code, never FAILED_TO_START. The
+ * first poll runs before the child has exec'd and the loop then polls without
+ * sleeping, so some run lands in that window. */
+void test_fast_command_never_reports_failed_start(void) {
+    for (int run = 0; run < 40; run++) {
+        process_shell_job_t *job = NULL;
+        TEST_ASSERT_EQUAL(0, process_shell_start(&job, "true", "/tmp", 10));
+        int st = -1;
+        int done = 0;
+        const time_t started = time(NULL);
+        while (!done && time(NULL) - started <= 10) {
+            done = process_shell_poll(job, &st);
+        }
+        TEST_ASSERT_TRUE_MESSAGE(done, "fast command never finished");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, st, "fast command misreported as failed to start");
+        process_shell_destroy(job);
+    }
+}
+
+/* A Ctrl+C landing on a just-started fast command reports its real exit code
+ * or the cancel, never a failed start. */
+void test_cancel_on_fresh_job_never_reports_failed_start(void) {
+    for (int run = 0; run < 40; run++) {
+        process_shell_job_t *job = NULL;
+        TEST_ASSERT_EQUAL(0, process_shell_start(&job, "true", "/tmp", 10));
+        int st = -1;
+        TEST_ASSERT_EQUAL(1, process_shell_cancel(job, &st));
+        TEST_ASSERT_TRUE_MESSAGE(st == 0 || st == PROCESS_CHECK_INTERRUPTED,
+                                 "cancel misreported a fast command as failed to start");
+        process_shell_destroy(job);
+    }
+}
+
 /* Children the shell left behind are killed when the shell itself exits. */
 void test_group_killed_when_shell_exits(void) {
     job_run_t r = {0};
@@ -261,6 +295,8 @@ int main(void) {
     RUN_TEST(test_timeout_kills_group);
     RUN_TEST(test_cancel_kills_group);
     RUN_TEST(test_cancel_after_exit_reports_real_status);
+    RUN_TEST(test_fast_command_never_reports_failed_start);
+    RUN_TEST(test_cancel_on_fresh_job_never_reports_failed_start);
     RUN_TEST(test_group_killed_when_shell_exits);
     RUN_TEST(test_out_eof_before_exit);
     RUN_TEST(test_destroy_kills_running_job);

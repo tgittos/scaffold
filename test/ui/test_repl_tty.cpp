@@ -1347,14 +1347,15 @@ static void test_bang_ctrl_c_cancels_job_keeps_typed_text(void) {
 static void test_bang_ctrl_c_without_job_clears_input(void) {
     Tty& t = open_tty();
     TEST_ASSERT_TRUE(t.wait_for(">"));
-    t.type("!!echo bang-cleared-42\r");
+    /* The non-zero exit makes the REPL print `[exit 3]` as the job finishes,
+     * so waiting for it waits for the job itself, not for its echo. */
+    t.type("!!echo bang-cleared-42; exit 3\r");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("bang-cleared-42"), t.screen().c_str());
-    t.pump(200);
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("[exit 3]"), t.screen().c_str());
     t.type("abc");
     TEST_ASSERT_TRUE(t.wait_for("> abc"));
     t.type("\x03");
-    t.pump(300);
-    TEST_ASSERT_EQUAL_STRING_MESSAGE(">", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(wait_until(t, [&] { return t.prompt_row() == ">"; }), t.screen().c_str());
     TEST_ASSERT_EQUAL_MESSAGE(0, g_script->calls.load(), t.screen().c_str());
 }
 

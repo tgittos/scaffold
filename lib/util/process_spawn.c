@@ -413,6 +413,20 @@ static void shell_job_finish(process_shell_job_t *job, int st) {
     }
 }
 
+/* Reaps the child with a blocking waitpid(), retrying while a signal
+ * interrupts the wait: an EINTR must not lose the status and leave the killed
+ * child a zombie, because a finished job is never reaped again. */
+static void shell_job_reap_blocking(process_shell_job_t *job) {
+    if (job->reaped) return;
+    int wstatus = 0;
+    pid_t w;
+    while ((w = waitpid(job->pid, &wstatus, 0)) < 0 && errno == EINTR) {}
+    if (w == job->pid) {
+        job->reaped = 1;
+        job->wstatus = wstatus;
+    }
+}
+
 /* The steps poll and cancel share: resolve the exec handshake, reap with
  * waitpid(WNOHANG), and once the child has settled kill the group and reap
  * a still-unreaped child. Returns 1 with *st set when the job finished. */
@@ -451,21 +465,27 @@ static int shell_job_settle(process_shell_job_t *job, int *st) {
     }
 
     /* The handshake write end is closed once the child is gone, so a child
-     * observed reaped with the handshake still undecided failed to start. */
-    if (job->reaped && job->started == 0) job->started = 2;
+     * seen reaped while the handshake is still undecided has its verdict
+     * waiting in the pipe: 0 bytes means the exec succeeded, 4 bytes the
+     * child's errno. Reading it once more, never EAGAIN now, keeps a fast
+     * successful command from being reported as a failed start. */
+    if (job->reaped && job->started == 0 && job->status_fd >= 0) {
+        int child_errno = 0;
+        ssize_t n;
+        do {
+            n = read(job->status_fd, &child_errno, sizeof(child_errno));
+        } while (n < 0 && errno == EINTR);
+        job->started = (n == 0) ? 1 : 2;
+        close(job->status_fd);
+        job->status_fd = -1;
+    }
 
     if (job->started != 2 && !job->reaped) return 0;
 
     /* The group outlives the reaped shell while any child it left is alive,
      * so the kill still reaches those children. */
     kill(-job->pid, SIGKILL);
-    if (!job->reaped) {
-        int wstatus = 0;
-        if (waitpid(job->pid, &wstatus, 0) == job->pid) {
-            job->reaped = 1;
-            job->wstatus = wstatus;
-        }
-    }
+    shell_job_reap_blocking(job);
     if (job->started == 2) {
         shell_job_finish(job, PROCESS_CHECK_FAILED_TO_START);
     } else {
@@ -486,13 +506,7 @@ int process_shell_poll(process_shell_job_t *job, int *exit_status) {
 
     if (monotonic_seconds() >= job->deadline) {
         kill(-job->pid, SIGKILL);
-        if (!job->reaped) {
-            int wstatus = 0;
-            if (waitpid(job->pid, &wstatus, 0) == job->pid) {
-                job->reaped = 1;
-                job->wstatus = wstatus;
-            }
-        }
+        shell_job_reap_blocking(job);
         shell_job_finish(job, PROCESS_CHECK_TIMED_OUT);
         *st = job->exit_status;
         return 1;
@@ -511,13 +525,7 @@ int process_shell_cancel(process_shell_job_t *job, int *exit_status) {
     if (shell_job_settle(job, st)) return 1;
 
     kill(-job->pid, SIGKILL);
-    if (!job->reaped) {
-        int wstatus = 0;
-        if (waitpid(job->pid, &wstatus, 0) == job->pid) {
-            job->reaped = 1;
-            job->wstatus = wstatus;
-        }
-    }
+    shell_job_reap_blocking(job);
     shell_job_finish(job, PROCESS_CHECK_INTERRUPTED);
     *st = job->exit_status;
     return 1;
@@ -527,10 +535,7 @@ void process_shell_destroy(process_shell_job_t *job) {
     if (job == NULL) return;
     if (!job->finished) {
         kill(-job->pid, SIGKILL);
-        if (!job->reaped) {
-            int wstatus = 0;
-            if (waitpid(job->pid, &wstatus, 0) == job->pid) job->reaped = 1;
-        }
+        shell_job_reap_blocking(job);
     }
     if (job->out_fd >= 0) close(job->out_fd);
     if (job->status_fd >= 0) close(job->status_fd);
