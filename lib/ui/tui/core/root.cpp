@@ -157,7 +157,13 @@ void Root::dispatch_events() {
      * event produced (one read often carries several keys). */
     const std::vector<InputEvent> events = decoder_.take();
     for (size_t i = 0; i < events.size(); i++) {
-        if (std::holds_alternative<ApcEvent>(events[i]) || std::holds_alternative<Da1Event>(events[i])) {
+        /* Terminal replies are never keys: they go to the sink, and only a
+         * kitty-graphics ('G'-prefixed) APC is a reply worth reporting. */
+        if (const ApcEvent* apc = std::get_if<ApcEvent>(&events[i])) {
+            if (!apc->payload.empty() && apc->payload.front() == 'G' && reply_sink_) reply_sink_(events[i]);
+            continue;
+        }
+        if (std::holds_alternative<Da1Event>(events[i])) {
             if (reply_sink_) reply_sink_(events[i]);
             continue;
         }
