@@ -608,6 +608,56 @@ make plugins
 cp out/plugins/voice-capture ~/.local/scaffold/plugins/
 ```
 
+### Media
+
+Renders web pages, charts and image files as live blocks in the transcript. Source is in `plugins/media/`. The plugin drives tgk's `tg serve` and forwards its frames to scaffold's frame host, which places them in the terminal as inline images.
+
+Three slash commands, each opening one view and replying at once (the frames arrive later):
+
+- `/web <url>` — replies `opening <url> in view <id>`.
+- `/chart <json>` — an ECharts option, for example `/chart {"xAxis":{"data":["a","b"]},"yAxis":{},"series":[{"type":"bar","data":[2,1]}]}`; replies `rendering chart in view <id>`. The argument must be a JSON object or array.
+- `/image <path>` — a file path, relative to scaffold's working directory or absolute; replies `showing <path> in view <id>`. The path is resolved and checked for readability before anything is sent.
+
+Errors come back as command errors: `Error: /web: plugin 'media': <reason>`. Up to 4 views can be open at once; the fifth command answers `all 4 media views are in use; close one first`.
+
+Requirements: `tg` (from [tgk](https://github.com/tgittos/tgk)) on `PATH`, speaking `tg serve` protocol `1.3`. The pinned release is **tgk v0.2.0** (v0.2.1 is a newer tag whose serve and protocol code is identical and which has no release). The plugin checks `tg --version` and refuses anything older than 0.2.0. Without `tg` the plugin reports the `media` capability as `missing` (with a one-line install hint printed once at startup, and repeated when a command is run); with an outdated `tg` it reports `partial`.
+
+Install hints, by platform:
+
+| Platform | Hint |
+|----------|------|
+| macOS arm64 | `install tgk with brew install --cask tgk, then restart scaffold; tg doctor checks the install` |
+| Debian/Ubuntu | `install the tgk .deb for Debian/Ubuntu, then restart scaffold; tg doctor checks the install` |
+| Linux x86-64 | `unpack the tgk Linux x86-64 tarball and put tg on PATH, then restart scaffold; tg doctor checks the install` |
+| anywhere else | `tgk has no build for this platform: media views need macOS arm64, Debian/Ubuntu or Linux x86-64` |
+
+`tg doctor` checks an installation and prints what is wrong with it.
+
+How `tg serve` is driven:
+
+- One `tg serve --cache=$SCAFFOLD_HOME/cache/tgk-posters` child is started when the first view is granted graphics, and reused for every view. Its stderr is appended to `$SCAFFOLD_HOME/logs/tg-serve.log` (`$HOME/.local/scaffold/logs/tg-serve.log` without `SCAFFOLD_HOME`).
+- `tg serve` reads its cell size from its **controlling terminal** (`/dev/tty`), never from stdin or stdout. The plugin therefore gives it a pty whose window size carries the terminal's real geometry: `ws_col`/`ws_row` from the terminal's cell count and `ws_xpixel`/`ws_ypixel` from its cell pixel size (cell width × cols, cell height × rows). The block's own cell budget travels separately, in tg's `open {cols, rows}` and `resize {cols, rows}`, so a narrower block never changes tg's cell size.
+- tg's cell size is `floor(ws_xpixel / ws_col) × floor(ws_ypixel / ws_row)`. Its scale factor `ratio` is a **threshold**, not a division: `--scale` when given, otherwise `2.0` if the cell is at least 23 px tall and `1.0` below that. A 100×40 pty whose pixels are 1000×800 (10×20 px cells) reports `cell 10×20` and **ratio 1**; a 1200×920 pty (12×23 px cells) reports ratio 2. With no controlling terminal or zero pixel fields tg reports `cell 16×34`. The plugin never passes `--scale`; a terminal that needs another ratio needs it passed explicitly.
+- Frames travel one way only: **PNG**. The plugin sends `{"op":"frames","as":"png","limit":2097152}` once, before the first `open`, and forwards each frame's `png` base64 string to scaffold as `media/frame {view, frame, transport:"png", png, width, height, cols, rows}`. There is no `media_transport` setting and no raw or shared-memory transport: Cosmopolitan's `shm_open` is its own emulation and cannot open a native `tg serve`'s shared-memory frames, so a PNG passthrough is the only transport scaffold and the plugin both support. The 2 MiB limit is tg's own; tg downscales and compresses a frame to fit.
+- Scaffold's theme is forwarded as a tg `theme` op before the first `open` and again if the theme changes, with the scheme, background and motion sent explicitly every time. A non-null background makes tg infer the scheme from that background's luminance, so the scheme field can be overridden there.
+- Terminal resizes set the pty's window size first and then send tg a `resize`, which is the only moment tg re-reads its cell size. Block resizes send `resize` alone.
+- Scaffold's acks (`media/ack`) are echoed to tg as `ack {view, frame, shown, credit}`, which is what lets tg send the next frame; `media/activity` becomes tg's `activity` and `media/refresh` its `refresh`.
+
+What you see:
+
+- A frame that arrives is drawn by the terminal as an inline image over the block. A page that fails to render is not an event stream: tg's error closes the block with the server's message as its reason, and the message also prints once as a `media:` notice. A view closed by tg (`closed`) closes its block.
+- tg's own `theme`, `cell`, `title`, `url`, `page`, `loading`, `hover`, `selection`, `clipboard`, `console`, `poster`, `loaded` and `settled` events are dropped with only a note on the plugin's stderr; `ladybird {ok:false}` (no browser engine) reports the `media` capability as `partial` with tg's message, and images and charts keep working.
+- `--json`, one-shot runs and non-terminal sessions draw nothing: scaffold answers `media/open` with `media/close {view, reason:"no terminal graphics"}`, and the plugin refuses commands outside the interactive REPL (`media views need an interactive terminal session`). A terminal without graphics gets `media/ready` with `caps.graphics:"none"`, in which case the plugin starts no `tg serve` and the block stays a text fallback.
+
+On shutdown, EOF on its stdin or SIGTERM the plugin closes its views and kills and reaps `tg serve`. Its `tg serve` child inherits the limits the plugin raised for itself (`media` is in the `plugin_unrestricted` gate's built-in names, so its hard limits are unlimited and it raises its own soft ones before starting tg).
+
+Build and install (version is compiled in from git tags via `plugin-media-v*`):
+
+```bash
+make plugins
+cp out/plugins/media ~/.local/scaffold/plugins/
+```
+
 ### Plugin template
 
 Minimal boilerplate for a Cosmopolitan C plugin:

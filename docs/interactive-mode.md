@@ -233,6 +233,10 @@ Summarize every message older than the 10 most recent into the rolling summary, 
 
 A conversation of 10 messages or fewer prints `Nothing to compact`. Typed during a running turn, it runs after the turn ends. Stored history is untouched.
 
+### `/web`, `/chart`, `/image` -- Media views
+
+These come from the `media` plugin (see [Plugins](plugins.md), `### Media`): `/web <url>` opens a web page, `/chart <json>` an ECharts option and `/image <path>` an image file, each as a live block in the transcript rendered through tgk's `tg serve`. Each command replies at once (`opening <url> in view v1`, `rendering chart in view v1`, `showing <path> in view v1`) and the block fills in as frames arrive. They need `tg` on `PATH`; without it the command prints the plugin's install hint. They only work in the interactive terminal REPL, not in `--json` or one-shot runs.
+
 ## Image attachments
 
 Attach images to your messages using the `@` prefix:
