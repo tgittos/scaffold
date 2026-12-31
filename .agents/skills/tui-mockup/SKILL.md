@@ -1,6 +1,6 @@
 ---
 name: tui-mockup
-description: Draw mockup images of a proposed change to scaffold's terminal UI using the local image model (draw-things-cli). Use when the user asks "show me what it would look like if...", wants to see a UX/UI idea for scaffold before implementing it, or wants to compare layout, colour or component directions for the TUI. Does not modify or build scaffold code.
+description: Mock up a proposed change to scaffold's terminal UI: recolour a real screenshot for theme/palette ideas (retheme.py), or draw layout/component sketches with the local image model (draw-things-cli). Use when the user asks "show me what it would look like if...", wants to see a UX/UI idea for scaffold before implementing it, or wants to compare theme, layout or component directions for the TUI. Does not modify or build scaffold code.
 ---
 
 # tui-mockup
@@ -11,6 +11,21 @@ images, rendered locally by `draw-things-cli` (FLUX.2 klein 4B, 6-bit).
 The image is a design sketch: it shows layout, hierarchy, grouping, density and
 colour so the direction can be judged before code is written. It is not a
 specification — the 4B model cannot spell reliably and alignment is approximate.
+
+## Pick the method first
+
+- **Theme / palette proposal** (colours, contrast, "what if scaffold was
+  cyberpunk?") — do **not** use the image model; it will not recolour a seed
+  and cannot spell from scratch. Recolour the real baseline screenshot with
+  `scripts/retheme.py` (palette mapping, real text, exact layout):
+  `retheme.py references/screens/idle.png OUT.png --preset cyberpunk`, or
+  `--set accent=#ff2bd6 --set text=#c9f7ff` for other colours. It needs a
+  python3 with Pillow (`python3`, not scaffold's embedded interpreter).
+- **Layout / component / structure proposal** ("a border around the input",
+  "move the agents line") — `scripts/mockup.sh` seeded from a baseline
+  screenshot (img2img); it keeps the real screen and applies the change.
+- **Loose idea, no need to match the current screen** — text-to-image with
+  `scripts/mockup.sh`; judge shape and mood only.
 
 ## Workflow
 
@@ -76,6 +91,13 @@ highlight*; *aligned to the right edge*; *one blank row of spacing*.
 - Prints `OUT.png (seed N)`; reuse `--seed` to reproduce or to explore nearby.
 - Model: `flux_2_klein_4b_q6p.ckpt` (override with `MOCKUP_MODEL`).
 - Write outputs somewhere disposable like `/tmp/scaffold-mockups/`.
+
+`scripts/retheme.py IN.png OUT.png [--preset cyberpunk] [--set ROLE=#rrggbb ...]`
+
+- Roles: `bg band dim text white accent green magenta yellow red` (defaults are
+  scaffold's real colours; see `--help`).
+- Presets: `cyberpunk` (deep purple-black, hot pink prompt, electric cyan,
+  neon lime). Combine `--preset` with `--set` to adjust one role.
 
 ## Files
 
