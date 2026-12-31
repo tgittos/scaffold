@@ -69,6 +69,17 @@ const char* kSpinCall =
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
     "data: [DONE]\n\n";
 
+/* A background shell task that outlives the delayed reply of the round that
+ * spawned it, so the agents row has something to show while the turn runs. */
+const char* kBackgroundSleepCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"sleep 10\\\",\\\"run_in_background\\\":true}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
 const char* kPluginWaitCall =
     "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
     "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
@@ -401,6 +412,34 @@ static void test_background_task_completion_after_turn(void) {
     for (int i = 0; i < 100 && g_script->calls.load() < 3; i++) t.pump(50);
     TEST_ASSERT_EQUAL_INT_MESSAGE(3, g_script->calls.load(), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(g_script->third_has_result.load(), "third request lacks the task result");
+}
+
+/* A background task spawned during a turn shows on the agents row while that
+ * turn is still running, below the activity row, with its elapsed time
+ * ticking; it stays visible once the reply lands and the prompt returns. */
+static void test_agents_row_while_turn_busy(void) {
+    Tty& t = open_tty(3000, true, "Started");
+    g_script->first_call = kBackgroundSleepCall;
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    /* The background shell call returns at once, then the reply is held back
+     * for 3s: the turn is busy while the 10s task runs, and the task's elapsed
+     * second reaches the screen well before the reply does. */
+    const std::string task_prefix = "1 task: sleep 10 (";
+    const bool seen = wait_until(t, [&] {
+        const std::string screen = t.screen();
+        if (screen.find("Working...") == std::string::npos) return false;
+        const size_t at = screen.find(task_prefix);
+        if (at == std::string::npos) return false;
+        const size_t digit = at + task_prefix.size();
+        return digit < screen.size() && screen[digit] >= '1' && screen[digit] <= '9';
+    }, 8000);
+    TEST_ASSERT_TRUE_MESSAGE(seen, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Started", 6000), t.screen().c_str());
+    /* The task outlives the turn (~7s left), so the line stays and rests on
+     * the prompt. Teardown kills the child's process group, sleep included. */
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("1 task: sleep 10", 2000), t.screen().c_str());
+    t.assert_prompt_and_footer_at_bottom();
 }
 
 static void test_slash_command_output_above_prompt(void) {
@@ -1181,6 +1220,7 @@ int main(void) {
     RUN_TEST(test_footer_after_recap);
     RUN_TEST(test_tool_then_reply);
     RUN_TEST(test_background_task_completion_after_turn);
+    RUN_TEST(test_agents_row_while_turn_busy);
     RUN_TEST(test_cancel_mid_follow_up_round);
     RUN_TEST(test_ctrl_c_stops_running_python_tool);
     RUN_TEST(test_slash_command_output_above_prompt);

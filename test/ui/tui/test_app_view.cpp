@@ -102,6 +102,49 @@ static void test_idle_prompt_and_footer(void) {
     TEST_ASSERT_EQUAL_STRING(">", l[3].c_str());
 }
 
+/* Running subagents and background tasks are listed while a turn runs too,
+ * a blank row below the activity row and resting on the prompt. */
+static void test_agents_row_while_busy(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
+    s.status.agents = {{"review", 25}, {"make test", 61, true}};
+
+    std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL(7, l.size());
+    TEST_ASSERT_EQUAL_STRING("> q", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "1 agent, 1 task: review (25s), make test (1m01s)"));
+    TEST_ASSERT_EQUAL_STRING(">", l[5].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[6].c_str(), "gpt-x"));
+
+    /* A running tool's row replaces the activity row; the agents line stays. */
+    reduce(s, ev::ToolStart{"1", "shell", "ls"}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(7, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "shell (ls) 0s"));
+    TEST_ASSERT_NULL(strstr(l[2].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "1 agent, 1 task: review (25s), make test (1m01s)"));
+    TEST_ASSERT_EQUAL_STRING(">", l[5].c_str());
+
+    /* Nothing running: no agents row, busy or idle. */
+    s.status.agents.clear();
+    l = lines(view(s));
+    for (const std::string& row : l) {
+        TEST_ASSERT_NULL(strstr(row.c_str(), "agent"));
+        TEST_ASSERT_NULL(strstr(row.c_str(), "task"));
+    }
+    reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(8, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "\u2713 shell"));
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[5].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[6].c_str());
+}
+
 static void test_non_interactive_renders_no_prompt(void) {
     /* Idle: no prompt, footer still renders. */
     const std::vector<std::string> idle = lines(view_non_interactive(with_status()));
@@ -657,6 +700,7 @@ int main(void) {
     RUN_TEST(test_table_item_snapshot);
     RUN_TEST(test_footer_text);
     RUN_TEST(test_idle_prompt_and_footer);
+    RUN_TEST(test_agents_row_while_busy);
     RUN_TEST(test_non_interactive_renders_no_prompt);
     RUN_TEST(test_streaming_tail);
     RUN_TEST(test_busy_footer_gap_below_any_row);

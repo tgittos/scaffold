@@ -757,7 +757,7 @@ A subagent's context is its task. `agent_init()` calls `conversation_tracker_set
 - `subagent_status`: Query subagent status with optional blocking wait
 
 ### Subagent Activity Display
-Each pass of the REPL loop hands the running subagents (task, start time), then the running background tasks (command, start time), to `status_line_update_agents()`, which forwards them to `ui_status_agents()` only when the set or the elapsed second changes. While no turn is running, the activity row shows them (`  1 agent, 1 task: <task> (2m14s), <command> (3s)`) until they finish; during a turn it shows `● Working...`.
+Each pass of the REPL loop hands the running subagents (task, start time), then the running background tasks (command, start time), to `status_line_update_agents()`, which forwards them to `ui_status_agents()` only when the set or the elapsed second changes. The loop keeps making those passes while a turn runs, so the elapsed times tick live then too. The agents row (`  1 agent, 1 task: <task> (2m14s), <command> (3s)`) lists them whenever any are running: idle, it rests on the prompt below the activity row; during a turn it sits a blank row below the `● Working...` activity row, or below the running-tool rows, which stand in for that row.
 
 ## Background Shell Tasks
 
