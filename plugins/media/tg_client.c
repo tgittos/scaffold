@@ -211,6 +211,13 @@ int tg_client_send_ack(TgClient *c, const char *view, unsigned long long frame, 
     return send_request(c, root);
 }
 
+int tg_client_send_credit(TgClient *c, const char *view) {
+    cJSON *root = op_object("credit");
+    if (root == NULL) return -1;
+    cJSON_AddStringToObject(root, "view", view);
+    return send_request(c, root);
+}
+
 int tg_client_send_resize(TgClient *c, const char *view, int cols, int rows) {
     cJSON *root = op_object("resize");
     if (root == NULL) return -1;
@@ -276,6 +283,11 @@ static unsigned long long u64_field(const cJSON *obj, const char *key) {
     return (unsigned long long)v;
 }
 
+static double double_field(const cJSON *obj, const char *key) {
+    const cJSON *it = cJSON_GetObjectItem(obj, key);
+    return cJSON_IsNumber(it) ? it->valuedouble : 0.0;
+}
+
 static void handle_event(TgClient *c, const char *line) {
     cJSON *event = cJSON_Parse(line);
     if (event == NULL) {
@@ -296,6 +308,13 @@ static void handle_event(TgClient *c, const char *line) {
         if (view != NULL && c->hooks.on_layout) {
             c->hooks.on_layout(c->hooks.ctx, view, int_field(event, "cols"), int_field(event, "rows"));
         }
+    } else if (strcmp(name, "cell") == 0) {
+        /* tg re-reads its controlling tty on a view resize op and emits `cell`
+         * only when the cell size changed. Core owns the pixel geometry, so
+         * this is only noted (the plugin already set the pty winsize). */
+        const cJSON *cell = cJSON_GetObjectItem(event, "cell");
+        log_note(c, "media: tg cell %dx%d px ratio %.2f", int_field(cell, "width"), int_field(cell, "height"),
+                 double_field(event, "ratio"));
     } else if (strcmp(name, "frame") == 0) {
         const char *view = str_field(event, "view");
         const char *png = str_field(event, "png");
@@ -327,7 +346,7 @@ static void handle_event(TgClient *c, const char *line) {
                                  int_field(event, "height"));
         }
     } else {
-        /* theme, cell, title, url, page, loading, hover, selection, clipboard,
+        /* theme, title, url, page, loading, hover, selection, clipboard,
          * console, poster, loaded, settled: nothing core can show (no
          * media/event stream), so they are only noted for the log. A poster is
          * never used for the model's image: tg deletes posters when the view

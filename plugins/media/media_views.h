@@ -49,7 +49,9 @@ typedef struct {
     bool hidden_activity; /* open tg with activity:"hidden" (plain-sink snapshot) */
 
     /* The newest tg `frame` PNG held for this view, the snapshot deadline
-     * fallback. */
+     * fallback. `frame_no` is that frame's tg sequence number, which is also
+     * the last frame number forwarded to core: a `media/ack` without a `frame`
+     * field echoes it verbatim to tg. */
     char *frame_png; /* base64 */
     int frame_width; /* source pixels, from the frame event */
     int frame_height;

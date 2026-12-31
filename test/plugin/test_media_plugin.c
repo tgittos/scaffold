@@ -604,6 +604,18 @@ static cJSON *log_find_recv_op(const LogEntries *l, const char *op, int nth) {
     return NULL;
 }
 
+static int log_count_recv_op(const LogEntries *l, const char *op) {
+    int n = 0;
+    for (int i = 0; i < l->count; i++) {
+        cJSON *e = l->items[i];
+        const cJSON *t = cJSON_GetObjectItem(e, "type");
+        if (!cJSON_IsString(t) || strcmp(t->valuestring, "recv") != 0) continue;
+        const cJSON *op_item = cJSON_GetObjectItem(cJSON_GetObjectItem(e, "parsed"), "op");
+        if (cJSON_IsString(op_item) && strcmp(op_item->valuestring, op) == 0) n++;
+    }
+    return n;
+}
+
 static int wait_log_match(const char *path, LogFindFn fn, const char *key, int nth, int timeout_ms,
                           LogEntries *out) {
     const long end = now_ms() + timeout_ms;
@@ -911,6 +923,17 @@ static cJSON *make_ready(const char *view, int cols, int rows, int term_cols, in
     return make_ready_graphics(view, cols, rows, term_cols, term_rows, cw, ch, "kitty");
 }
 
+/* The same, with the `caps.remote: true` core computes for an SSH or tmux
+ * session (`SSH_CONNECTION`/`SSH_TTY`/`TMUX`); the transport caps are
+ * identical because PNG is the only transport. */
+static cJSON *make_ready_remote(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
+    cJSON *params = make_ready(view, cols, rows, term_cols, term_rows, cw, ch);
+    cJSON *caps = cJSON_GetObjectItem(params, "caps");
+    cJSON_DeleteItemFromObject(caps, "remote");
+    cJSON_AddBoolToObject(caps, "remote", 1);
+    return params;
+}
+
 static cJSON *make_resize(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
     cJSON *params = make_ready(view, cols, rows, term_cols, term_rows, cw, ch);
     cJSON_DeleteItemFromObject(params, "focused");
@@ -954,13 +977,9 @@ static void open_chart(Plugin *p) {
     TEST_ASSERT_TRUE_MESSAGE(access(g_args_file, F_OK) != 0, "tg started before media/ready");
 }
 
-/* Sends media/ready for `view` (`cols` x `rows` block in a `term_cols` x
- * `term_rows` terminal with `cw` x `ch` px cells), and drains the
- * media/layout and media/frame it produces. */
-static void grant_ready(Plugin *p, const char *view, int term_cols, int term_rows, int cw, int ch, int cols,
-                        int rows) {
-    plugin_notify(p, "media/ready", make_ready(view, cols, rows, term_cols, term_rows, cw, ch));
-
+/* Drains the media/layout and media/frame a media/ready (or a tg resize)
+ * produces for a `cols` x `rows` block. */
+static void drain_ready(Plugin *p, const char *view, int cols, int rows) {
     char *raw = wait_line_method(p, "media/layout", 5000);
     TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout");
     cJSON *layout = cJSON_Parse(raw);
@@ -991,6 +1010,15 @@ static void grant_ready(Plugin *p, const char *view, int term_cols, int term_row
     TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(fp, "format"), "PNG frames carry no format key");
     TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(fp, "shm"), "the PNG path has no shm name");
     cJSON_Delete(frame);
+}
+
+/* Sends media/ready for `view` (`cols` x `rows` block in a `term_cols` x
+ * `term_rows` terminal with `cw` x `ch` px cells), and drains the
+ * media/layout and media/frame it produces. */
+static void grant_ready(Plugin *p, const char *view, int term_cols, int term_rows, int cw, int ch, int cols,
+                        int rows) {
+    plugin_notify(p, "media/ready", make_ready(view, cols, rows, term_cols, term_rows, cw, ch));
+    drain_ready(p, view, cols, rows);
 }
 
 /* Runs media_chart, grants graphics and drains the layout and frame: leaves
@@ -2135,6 +2163,180 @@ static void test_fake_tg_full_session(void) {
     g_fake_pid = 0;
 }
 
+/* Phase 5b: live views over a remote terminal. `SSH_CONNECTION` in the
+ * environment changes only core's `caps.remote`; the transport is the same PNG
+ * path as local (one `frames {as:"png", limit:2097152}` before the first
+ * `open`, no shm name anywhere). media/activity is forwarded to tg with its
+ * exact field names; while the view is hidden core acks and credits nothing
+ * and the plugin injects none of its own; a later visible sends tg
+ * activity/credit/refresh, and tg's refresh republishes the same frame number,
+ * which the plugin forwards again (no dedupe on frame reuse). A terminal
+ * resize sets the fake pty's winsize and sends tg `resize`; tg's `cell` event
+ * is logged. An ack without a `frame` field echoes the view's last frame
+ * number verbatim. */
+static void test_fake_tg_live_ops(void) {
+    setenv("SSH_CONNECTION", "203.0.113.5 40000 198.51.100.9 22", 1);
+    Plugin p;
+    open_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready_remote("chart-1", 40, 8, 100, 40, 10, 20));
+    drain_ready(&p, "chart-1", 40, 8);
+
+    /* Remote transport is identical: one frames {as:"png"} before the open. */
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "open", 0, 3000, &l),
+                             "fake tg never received open");
+    int frames_idx = -1, open_idx = -1;
+    for (int i = 0; i < l.count; i++) {
+        const cJSON *t = cJSON_GetObjectItem(l.items[i], "type");
+        if (!cJSON_IsString(t) || strcmp(t->valuestring, "recv") != 0) continue;
+        const char *op = str_at(cJSON_GetObjectItem(l.items[i], "parsed"), "op");
+        if (strcmp(op, "frames") == 0 && frames_idx < 0) frames_idx = i;
+        if (strcmp(op, "open") == 0 && open_idx < 0) open_idx = i;
+    }
+    TEST_ASSERT_EQUAL(1, log_count_recv_op(&l, "frames"));
+    TEST_ASSERT_TRUE_MESSAGE(frames_idx >= 0 && frames_idx < open_idx, "frames did not precede open");
+    cJSON *frames = log_find_recv_op(&l, "frames", 0);
+    TEST_ASSERT_EQUAL_STRING("png", str_at(frames, "as"));
+    TEST_ASSERT_EQUAL(2097152, int_at(frames, "limit"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(frames, "shm"));
+    log_free(&l);
+
+    /* media/activity hidden reaches tg with exactly op, view and activity. */
+    cJSON *act = cJSON_CreateObject();
+    cJSON_AddStringToObject(act, "view", "chart-1");
+    cJSON_AddStringToObject(act, "activity", "hidden");
+    plugin_notify(&p, "media/activity", act);
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "activity", 0, 3000, &l),
+                             "no tg activity op");
+    cJSON *a = log_find_recv_op(&l, "activity", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(a, "view"));
+    TEST_ASSERT_EQUAL_STRING("hidden", str_at(a, "activity"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(3, cJSON_GetArraySize(a), "activity op has extra fields");
+    log_free(&l);
+
+    /* While hidden core acks and credits nothing, so no ack or credit op may
+     * reach tg. */
+    usleep(200000);
+    log_load(&l, g_tg_log);
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "ack", 0), "an ack reached tg while hidden");
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "credit", 0), "a credit reached tg while hidden");
+    log_free(&l);
+
+    /* An activity value tg does not know is dropped rather than forwarded
+     * (tg would refuse the whole request). */
+    act = cJSON_CreateObject();
+    cJSON_AddStringToObject(act, "view", "chart-1");
+    cJSON_AddStringToObject(act, "activity", "bogus");
+    plugin_notify(&p, "media/activity", act);
+    usleep(200000);
+    log_load(&l, g_tg_log);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "activity"), "an unknown activity was forwarded");
+    log_free(&l);
+
+    /* Back in view: activity visible, tg `credit` (op + view only) and tg
+     * `refresh`. */
+    act = cJSON_CreateObject();
+    cJSON_AddStringToObject(act, "view", "chart-1");
+    cJSON_AddStringToObject(act, "activity", "visible");
+    plugin_notify(&p, "media/activity", act);
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "activity", 1, 3000, &l),
+                             "no second tg activity op");
+    a = log_find_recv_op(&l, "activity", 1);
+    TEST_ASSERT_EQUAL_STRING("visible", str_at(a, "activity"));
+    log_free(&l);
+
+    cJSON *credit = cJSON_CreateObject();
+    cJSON_AddStringToObject(credit, "view", "chart-1");
+    plugin_notify(&p, "media/credit", credit);
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "credit", 0, 3000, &l),
+                             "no tg credit op");
+    cJSON *cr = log_find_recv_op(&l, "credit", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(cr, "view"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, cJSON_GetArraySize(cr), "credit op has extra fields");
+    log_free(&l);
+
+    cJSON *refresh = cJSON_CreateObject();
+    cJSON_AddStringToObject(refresh, "view", "chart-1");
+    plugin_notify(&p, "media/refresh", refresh);
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "refresh", 0, 3000, &l),
+                             "no tg refresh op");
+    cJSON *rf = log_find_recv_op(&l, "refresh", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(rf, "view"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, cJSON_GetArraySize(rf), "refresh op has extra fields");
+    log_free(&l);
+
+    /* fake_tg republishes frame 1 on refresh; the plugin forwards it again
+     * rather than dropping the reused frame number. */
+    char *raw = wait_line_method(&p, "media/frame", 3000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "refresh did not republish the frame");
+    cJSON *frame = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(frame);
+    cJSON *fp = cJSON_GetObjectItem(frame, "params");
+    TEST_ASSERT_EQUAL(1, int_at(fp, "frame"));
+    TEST_ASSERT_EQUAL_STRING("png", str_at(fp, "transport"));
+    assert_frame_png(fp);
+    cJSON_Delete(frame);
+
+    /* An ack without a `frame` field echoes the view's last frame number
+     * verbatim (1, the frame just forwarded). */
+    cJSON *ack = cJSON_CreateObject();
+    cJSON_AddStringToObject(ack, "view", "chart-1");
+    cJSON_AddBoolToObject(ack, "shown", 1);
+    cJSON_AddBoolToObject(ack, "credit", 0);
+    plugin_notify(&p, "media/ack", ack);
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "ack", 0, 3000, &l), "no tg ack");
+    cJSON *ak = log_find_recv_op(&l, "ack", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(ak, "view"));
+    TEST_ASSERT_EQUAL(1, int_at(ak, "frame"));
+    TEST_ASSERT_TRUE(bool_at(ak, "shown"));
+    TEST_ASSERT_FALSE(bool_at(ak, "credit"));
+    log_free(&l);
+
+    /* A terminal resize (as on resume) sets the pty winsize, sends tg resize,
+     * notes tg's `cell` event in tg-serve.log and forwards its layout. */
+    plugin_notify(&p, "media/resize", make_resize("chart-1", 30, 6, 120, 36, 12, 23));
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "resize", 0, 3000, &l),
+                             "no tg resize op");
+    cJSON *rz = log_find_recv_op(&l, "resize", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(rz, "view"));
+    TEST_ASSERT_EQUAL(30, int_at(rz, "cols"));
+    TEST_ASSERT_EQUAL(6, int_at(rz, "rows"));
+    log_free(&l);
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_winsize, "resize", 0, 3000, &l),
+                             "the fake pty's winsize did not change");
+    cJSON *ws = log_find_winsize(&l, "resize", 0);
+    TEST_ASSERT_EQUAL(120, int_at(ws, "cols"));
+    TEST_ASSERT_EQUAL(36, int_at(ws, "rows"));
+    TEST_ASSERT_EQUAL(1440, int_at(ws, "xpixel"));
+    TEST_ASSERT_EQUAL(828, int_at(ws, "ypixel"));
+    log_free(&l);
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "tg cell 12x23 px ratio 2.00", 3000),
+                             "tg's cell event was not noted in tg-serve.log");
+    raw = wait_line_method(&p, "media/layout", 3000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout after the tg cell change");
+    cJSON *layout = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(layout);
+    TEST_ASSERT_EQUAL(30, int_at(cJSON_GetObjectItem(layout, "params"), "cols"));
+    TEST_ASSERT_EQUAL(6, int_at(cJSON_GetObjectItem(layout, "params"), "rows"));
+    cJSON_Delete(layout);
+
+    /* No op sent to tg ever names a shm object: no `shm` substring in any
+     * received line, remote or local. */
+    log_load(&l, g_tg_log);
+    for (int i = 0; i < l.count; i++) {
+        const cJSON *rawf = cJSON_GetObjectItem(l.items[i], "raw");
+        if (cJSON_IsString(rawf) && rawf->valuestring != NULL) {
+            TEST_ASSERT_NULL_MESSAGE(strstr(rawf->valuestring, "shm"), rawf->valuestring);
+        }
+    }
+    log_free(&l);
+
+    plugin_shutdown(&p);
+    unsetenv("SSH_CONNECTION");
+}
+
 /* A frame whose base64 is over the plugin's 8 MiB line cap: tg_client drops
  * the line, notes it in tg-serve.log, and the next event still gets through. */
 static void test_fake_tg_over_cap_line(void) {
@@ -2418,6 +2620,7 @@ int main(void) {
     RUN_TEST(test_plain_sink_snapshot);
     RUN_TEST(test_fake_tg_hello_ratio_two);
     RUN_TEST(test_fake_tg_full_session);
+    RUN_TEST(test_fake_tg_live_ops);
     RUN_TEST(test_fake_tg_over_cap_line);
     RUN_TEST(test_fake_tg_over_cap_line_resync);
     RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);

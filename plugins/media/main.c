@@ -12,6 +12,12 @@
  * Single-threaded: one poll() over stdin (core's requests and its media notifications)
  * and tg serve's stdout (events). No threads, no shm.
  *
+ * Live views: core's media/activity (focused|visible|background|hidden fps),
+ * media/refresh (republish after scroll-back), media/credit (restore publish
+ * credit) and media/resize (view budget, plus the pty's terminal geometry
+ * when that changed) are forwarded to tg's matching ops; tg's `layout` event
+ * becomes media/layout and its `cell` event is only logged.
+ *
  * Modes: in `repl` the tools open, close and snapshot views in the transcript;
  * in every other mode (`oneshot`, `json`, `subagent`, `worker`, `supervisor`)
  * there is no transcript block, so only `snapshot: true` works and it runs
@@ -724,22 +730,45 @@ static void on_media_ack(const cJSON *params) {
     MediaView *view = media_views_find(str_of(params, "view"));
     if (view == NULL || view->headless || !view->graphics) return; /* hidden or headless views send no acks */
     if (g_tg == NULL || !tg_client_running(g_tg)) return;
-    tg_client_send_ack(g_tg, view->id, u64_of(params, "frame"), bool_of(params, "shown"), bool_of(params, "credit"));
+    /* Core sends the frame number it is acking; when it is absent, echo the
+     * view's newest frame number verbatim rather than guessing 0. */
+    unsigned long long frame = u64_of(params, "frame");
+    if (frame == 0) frame = view->frame_no;
+    tg_client_send_ack(g_tg, view->id, frame, bool_of(params, "shown"), bool_of(params, "credit"));
+}
+
+/* tg's activity values (protocol.rs `activity`): anything else would make tg
+ * reject the request, so an unknown value is dropped. */
+static int valid_activity(const char *activity) {
+    return activity != NULL && (strcmp(activity, "focused") == 0 || strcmp(activity, "visible") == 0 ||
+                                strcmp(activity, "background") == 0 || strcmp(activity, "hidden") == 0);
 }
 
 static void on_media_activity(const cJSON *params) {
     MediaView *view = media_views_find(str_of(params, "view"));
     const char *activity = str_of(params, "activity");
-    if (view == NULL || view->headless || !view->graphics || activity == NULL) return;
+    if (view == NULL || view->headless || !view->graphics || !view->opened) return;
+    if (!valid_activity(activity)) return;
     if (g_tg == NULL || !tg_client_running(g_tg)) return;
     tg_client_send_activity(g_tg, view->id, activity);
 }
 
 static void on_media_refresh(const cJSON *params) {
     MediaView *view = media_views_find(str_of(params, "view"));
-    if (view == NULL || view->headless || !view->graphics) return;
+    if (view == NULL || view->headless || !view->graphics || !view->opened) return;
     if (g_tg == NULL || !tg_client_running(g_tg)) return;
+    /* tg resets its `shown` watermark, so the same frame number is published
+     * again and forwarded to core (no dedupe, D8). */
     tg_client_send_refresh(g_tg, view->id);
+}
+
+static void on_media_credit(const cJSON *params) {
+    MediaView *view = media_views_find(str_of(params, "view"));
+    if (view == NULL || view->headless || !view->graphics || !view->opened) return;
+    if (g_tg == NULL || !tg_client_running(g_tg)) return;
+    /* tg's `credit` op restores publishing without touching the in-flight
+     * frame; core sends it when a view comes back with credits withheld. */
+    tg_client_send_credit(g_tg, view->id);
 }
 
 static void on_media_close(const cJSON *params) {
@@ -772,6 +801,8 @@ static void handle_notification(const char *method, const cJSON *params) {
         on_media_activity(params);
     } else if (strcmp(method, "media/refresh") == 0) {
         on_media_refresh(params);
+    } else if (strcmp(method, "media/credit") == 0) {
+        on_media_credit(params);
     } else if (strcmp(method, "media/close") == 0) {
         on_media_close(params);
     }
