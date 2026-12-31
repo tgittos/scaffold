@@ -18,6 +18,21 @@
  * when that changed) are forwarded to tg's matching ops; tg's `layout` event
  * becomes media/layout and its `cell` event is only logged.
  *
+ * Input: core's `media/input {view, kind, ...}` notifications are forwarded
+ * to tg's matching input ops (`pointer`, `wheel`, `key`, `text`, `focus`,
+ * `navigate`, `history`, `reload`, `stop`, `zoom`, `dialog`, `menu`). The
+ * plugin owns the Shift-wheel inversion: when `shift` is set the wheel's
+ * `dy` sign is flipped, because tg serve passes `shift` through without
+ * inverting. `zoom` is clamped to tg's 0.3..5.0 range before it is sent.
+ * Input is only forwarded to an opened graphics view; a malformed input
+ * (unknown kind, missing field) is ignored.
+ *
+ * tg's `hover`, `page` (title/url/loading), `console`, `notice`, `selection`,
+ * `clipboard`, `dialog` and `menu` events have no `media/event` surface: they
+ * are logged to tg-serve.log, and a dialog/menu is answered Cancel/dismiss so
+ * a page cannot block. An `error` prints a one-line notice and a fatal one
+ * also closes the view.
+ *
  * Activity that arrives before the view's tg `open` has gone out (tg is still
  * starting, which core does not wait for) is not dropped: the newest value is
  * kept on the view and sent as the `open`'s activity.
@@ -35,6 +50,7 @@
  */
 
 #include <errno.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -309,6 +325,27 @@ static int bool_of(const cJSON *obj, const char *key) {
     return cJSON_IsTrue(it);
 }
 
+/* A finite JSON number, 1 when found. */
+static int number_of(const cJSON *obj, const char *key, double *out) {
+    const cJSON *it = cJSON_GetObjectItem(obj, key);
+    if (!cJSON_IsNumber(it) || !isfinite(it->valuedouble)) return 0;
+    *out = it->valuedouble;
+    return 1;
+}
+
+/* A string from `src`, or from `fallback` when `src` is not the notification
+ * object (a pointer nested in a `pointer` object). */
+static const char *str_of_either(const cJSON *src, const cJSON *fallback, const char *key) {
+    const char *value = str_of(src, key);
+    if (value != NULL || fallback == NULL) return value;
+    return str_of(fallback, key);
+}
+
+static int number_of_either(const cJSON *src, const cJSON *fallback, const char *key, double *out) {
+    if (number_of(src, key, out)) return 1;
+    return fallback != NULL && number_of(fallback, key, out);
+}
+
 static char *dup_string(const char *text) {
     const size_t len = strlen(text);
     char *out = malloc(len + 1);
@@ -561,6 +598,36 @@ static void on_error(void *ctx, const char *view_id, const char *message, int fa
     if (!headless) emit_close(copy, message);
 }
 
+/* A page dialog: scaffold shows none, so every one is answered Cancel so the
+ * page cannot block, and noted in the log with whether the view was focused
+ * (tg only raises one while a view is focused). */
+static void on_dialog(void *ctx, const char *view_id, const char *kind, const char *message,
+                      const char *default_text) {
+    (void)ctx;
+    MediaView *view = media_views_find(view_id);
+    if (view == NULL) return; /* the view is gone: nothing to answer for */
+    const char *focus = view->focused ? "focused" : "unfocused";
+    if (default_text != NULL) {
+        tg_client_log(g_tg, "media: tg dialog view=%s kind=%s message=%s default=%s (%s, answered cancel)", view->id,
+                      kind, message, default_text, focus);
+    } else {
+        tg_client_log(g_tg, "media: tg dialog view=%s kind=%s message=%s (%s, answered cancel)", view->id, kind,
+                      message, focus);
+    }
+    tg_client_send_dialog(g_tg, view->id, 0, NULL);
+}
+
+/* A page select menu: dismissed (tg `menu` with no `item`) so the page cannot
+ * block, and noted in the log with its item count and focus state. */
+static void on_menu(void *ctx, const char *view_id, int items) {
+    (void)ctx;
+    MediaView *view = media_views_find(view_id);
+    if (view == NULL) return;
+    tg_client_log(g_tg, "media: tg menu view=%s items=%d (%s, dismissed)", view->id, items,
+                  view->focused ? "focused" : "unfocused");
+    tg_client_send_menu(g_tg, view->id, 0, 0);
+}
+
 static void on_ladybird(void *ctx, int ok, const char *message) {
     (void)ctx;
     if (ok) {
@@ -632,6 +699,8 @@ static void tg_hooks_init(TgClientHooks *hooks) {
     hooks->on_frame = on_frame;
     hooks->on_closed = on_closed;
     hooks->on_error = on_error;
+    hooks->on_dialog = on_dialog;
+    hooks->on_menu = on_menu;
     hooks->on_ladybird = on_ladybird;
     hooks->on_snapshot = on_snapshot;
     hooks->on_line_dropped = on_line_dropped;
@@ -666,6 +735,7 @@ static void on_media_ready(const cJSON *params) {
     view->ready = true;
     view->cols = int_of(params, "cols");
     view->rows = int_of(params, "rows");
+    view->focused = bool_of(params, "focused");
     /** The terminal geometry, never the view budget, sizes the pty (D1). */
     const int term_cols = int_of(terminal, "cols");
     const int term_rows = int_of(terminal, "rows");
@@ -805,6 +875,134 @@ static void on_media_close(const cJSON *params) {
     if (reason != NULL && reason[0] != '\0') send_notice("view %s closed: %s", copy, reason);
 }
 
+/* A pointer's action: move, press, release or leave. `action` is the
+ * notification's field; tg's own field name `kind` is accepted inside a
+ * nested `pointer` object, and a bare action `kind` too. */
+static int valid_pointer_action(const char *action) {
+    return action != NULL && (strcmp(action, "move") == 0 || strcmp(action, "press") == 0 ||
+                              strcmp(action, "release") == 0 || strcmp(action, "leave") == 0);
+}
+
+static TgModifiers modifiers_of(const cJSON *obj) {
+    TgModifiers mods;
+    mods.shift = bool_of(obj, "shift");
+    mods.alt = bool_of(obj, "alt");
+    mods.ctrl = bool_of(obj, "ctrl");
+    mods.meta = bool_of(obj, "meta");
+    return mods;
+}
+
+/* Core's media/input -> tg's matching input op. Only an opened graphics view
+ * has a tg view to send to; a malformed input (unknown kind, missing or
+ * wrong-typed field, out-of-range value) is ignored rather than sent, since
+ * tg treats a bad op as an error for the whole line. The focus state is kept
+ * even before the open goes out, so a dialog/menu that arrives while tg is
+ * starting is still noted with the right focus state. */
+static void on_media_input(const cJSON *params) {
+    MediaView *view = media_views_find(str_of(params, "view"));
+    const char *kind = str_of(params, "kind");
+    if (view == NULL || kind == NULL || view->headless) return;
+    if (strcmp(kind, "focus") == 0) {
+        const cJSON *focused = cJSON_GetObjectItem(params, "focused");
+        if (!cJSON_IsBool(focused)) return;
+        view->focused = cJSON_IsTrue(focused);
+        if (view->graphics && view->opened && g_tg != NULL && tg_client_running(g_tg)) {
+            tg_client_send_focus(g_tg, view->id, view->focused);
+        }
+        return;
+    }
+    if (!view->graphics || !view->opened || g_tg == NULL || !tg_client_running(g_tg)) return;
+
+    if (strcmp(kind, "pointer") == 0 || valid_pointer_action(kind)) {
+        const char *action = kind;
+        const cJSON *src = params;
+        const cJSON *nested = cJSON_GetObjectItem(params, "pointer");
+        if (strcmp(kind, "pointer") == 0) {
+            action = str_of(params, "action");
+            if (action == NULL && cJSON_IsString(nested)) action = nested->valuestring;
+            if (action == NULL && cJSON_IsObject(nested)) {
+                src = nested;
+                action = str_of(nested, "kind");
+                if (action == NULL) action = str_of(nested, "action");
+            }
+        }
+        if (!valid_pointer_action(action)) return;
+        const cJSON *fallback = src != params ? params : NULL;
+        double x = 0.0, y = 0.0;
+        if (!number_of_either(src, fallback, "x", &x) || !number_of_either(src, fallback, "y", &y)) return;
+        const char *button = str_of_either(src, fallback, "button");
+        if (button == NULL) button = "left";
+        if (strcmp(button, "left") != 0 && strcmp(button, "middle") != 0 && strcmp(button, "right") != 0) return;
+        TgModifiers mods = modifiers_of(src);
+        if (fallback != NULL) {
+            const TgModifiers outer = modifiers_of(fallback);
+            mods.shift |= outer.shift;
+            mods.alt |= outer.alt;
+            mods.ctrl |= outer.ctrl;
+            mods.meta |= outer.meta;
+        }
+        /* tg reads `button` only for a press or release. */
+        const int click = strcmp(action, "press") == 0 || strcmp(action, "release") == 0;
+        tg_client_send_pointer(g_tg, view->id, action, click ? button : NULL, x, y, mods);
+    } else if (strcmp(kind, "wheel") == 0) {
+        double x = 0.0, y = 0.0;
+        if (!number_of(params, "x", &x) || !number_of(params, "y", &y)) return;
+        double dx = 0.0, dy = 0.0;
+        number_of(params, "dx", &dx);
+        number_of(params, "dy", &dy);
+        const TgModifiers mods = modifiers_of(params);
+        /* tg serve passes `shift` through without inverting it, so the plugin
+         * flips the vertical direction: Shift+wheel scrolls the transcript
+         * rather than the page (positive dy scrolls down). */
+        if (mods.shift) dy = -dy;
+        tg_client_send_wheel(g_tg, view->id, x, y, dx, dy, mods);
+    } else if (strcmp(kind, "key") == 0) {
+        const char *key = str_of(params, "key");
+        if (key == NULL) key = str_of(params, "char");
+        if (key == NULL) key = str_of(params, "text");
+        if (key == NULL || key[0] == '\0') return;
+        tg_client_send_key(g_tg, view->id, key, modifiers_of(params));
+    } else if (strcmp(kind, "text") == 0) {
+        const char *text = str_of(params, "text");
+        if (text == NULL || text[0] == '\0') return;
+        tg_client_send_text(g_tg, view->id, text);
+    } else if (strcmp(kind, "navigate") == 0) {
+        const char *url = str_of(params, "url");
+        if (url == NULL || url[0] == '\0') return;
+        tg_client_send_navigate(g_tg, view->id, url);
+    } else if (strcmp(kind, "history") == 0) {
+        double delta = 0.0;
+        if (!number_of(params, "delta", &delta)) return;
+        if (delta > 2147483647.0 || delta < -2147483648.0) return;
+        tg_client_send_history(g_tg, view->id, (int)delta);
+    } else if (strcmp(kind, "reload") == 0) {
+        tg_client_send_reload(g_tg, view->id);
+    } else if (strcmp(kind, "stop") == 0) {
+        tg_client_send_stop(g_tg, view->id);
+    } else if (strcmp(kind, "zoom") == 0) {
+        double level = 0.0;
+        if (!number_of(params, "level", &level)) return;
+        /* tg refuses a level outside 0.3..5.0, so clamp before sending. */
+        if (level < 0.3) level = 0.3;
+        if (level > 5.0) level = 5.0;
+        tg_client_send_zoom(g_tg, view->id, level);
+    } else if (strcmp(kind, "dialog") == 0) {
+        const cJSON *accept = cJSON_GetObjectItem(params, "accept");
+        if (!cJSON_IsBool(accept)) return;
+        const int ok = cJSON_IsTrue(accept);
+        tg_client_send_dialog(g_tg, view->id, ok, ok ? str_of(params, "text") : NULL);
+    } else if (strcmp(kind, "menu") == 0) {
+        const cJSON *item = cJSON_GetObjectItem(params, "item");
+        if (item == NULL || cJSON_IsNull(item)) {
+            tg_client_send_menu(g_tg, view->id, 0, 0);
+            return;
+        }
+        if (!cJSON_IsNumber(item) || !(item->valuedouble >= 0.0) || item->valuedouble > 4294967295.0) return;
+        tg_client_send_menu(g_tg, view->id, 1, (unsigned int)item->valuedouble);
+    }
+    /* Any other kind is not ours: ignored. */
+}
+
 static void handle_notification(const char *method, const cJSON *params) {
     if (strcmp(method, "notifications/interrupt") == 0) return; /* no media op is interruptible */
     if (params == NULL || !cJSON_IsObject(params)) return;
@@ -822,6 +1020,8 @@ static void handle_notification(const char *method, const cJSON *params) {
         on_media_refresh(params);
     } else if (strcmp(method, "media/credit") == 0) {
         on_media_credit(params);
+    } else if (strcmp(method, "media/input") == 0) {
+        on_media_input(params);
     } else if (strcmp(method, "media/close") == 0) {
         on_media_close(params);
     }

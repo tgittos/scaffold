@@ -36,7 +36,7 @@ struct TgClient {
 
 /* Core discards the plugin's stderr, so the plugin's own notes are appended
  * to the same log file tg serve's stderr goes to. */
-static void log_note(TgClient *c, const char *fmt, ...) {
+void tg_client_log(TgClient *c, const char *fmt, ...) {
     char text[512];
     va_list ap;
     va_start(ap, fmt);
@@ -60,6 +60,8 @@ static void log_note(TgClient *c, const char *fmt, ...) {
     }
     close(fd);
 }
+
+#define log_note tg_client_log
 
 static char *dup_text(const char *text) {
     const size_t len = strlen(text);
@@ -160,6 +162,25 @@ static cJSON *op_object(const char *op) {
     return root;
 }
 
+/* A view op: {"op":op,"view":view,...}. NULL only when out of memory. */
+static cJSON *view_op_object(const char *op, const char *view) {
+    cJSON *root = op_object(op);
+    if (root == NULL) return NULL;
+    if (!cJSON_AddStringToObject(root, "view", view)) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    return root;
+}
+
+/* tg reads an absent modifier as false, so only the held ones are sent. */
+static void add_modifiers(cJSON *root, TgModifiers mods) {
+    if (mods.shift) cJSON_AddBoolToObject(root, "shift", 1);
+    if (mods.alt) cJSON_AddBoolToObject(root, "alt", 1);
+    if (mods.ctrl) cJSON_AddBoolToObject(root, "ctrl", 1);
+    if (mods.meta) cJSON_AddBoolToObject(root, "meta", 1);
+}
+
 int tg_client_send_theme(TgClient *c, const char *scheme, const char *background, int motion) {
     cJSON *root = op_object("theme");
     if (root == NULL) return -1;
@@ -258,6 +279,102 @@ int tg_client_send_snapshot(TgClient *c, const char *view, unsigned long long re
     return send_request(c, root);
 }
 
+/* --- Input and page ops --- */
+
+int tg_client_send_pointer(TgClient *c, const char *view, const char *kind, const char *button, double x,
+                           double y, TgModifiers mods) {
+    cJSON *root = view_op_object("pointer", view);
+    if (root == NULL) return -1;
+    cJSON_AddStringToObject(root, "kind", kind);
+    if (button != NULL) cJSON_AddStringToObject(root, "button", button);
+    cJSON_AddNumberToObject(root, "x", x);
+    cJSON_AddNumberToObject(root, "y", y);
+    add_modifiers(root, mods);
+    return send_request(c, root);
+}
+
+int tg_client_send_wheel(TgClient *c, const char *view, double x, double y, double dx, double dy,
+                         TgModifiers mods) {
+    cJSON *root = view_op_object("wheel", view);
+    if (root == NULL) return -1;
+    cJSON_AddNumberToObject(root, "x", x);
+    cJSON_AddNumberToObject(root, "y", y);
+    cJSON_AddNumberToObject(root, "dx", dx);
+    cJSON_AddNumberToObject(root, "dy", dy);
+    add_modifiers(root, mods);
+    return send_request(c, root);
+}
+
+int tg_client_send_key(TgClient *c, const char *view, const char *key, TgModifiers mods) {
+    cJSON *root = view_op_object("key", view);
+    if (root == NULL) return -1;
+    cJSON_AddStringToObject(root, "key", key);
+    add_modifiers(root, mods);
+    return send_request(c, root);
+}
+
+int tg_client_send_text(TgClient *c, const char *view, const char *text) {
+    cJSON *root = view_op_object("text", view);
+    if (root == NULL) return -1;
+    cJSON_AddStringToObject(root, "text", text);
+    return send_request(c, root);
+}
+
+int tg_client_send_focus(TgClient *c, const char *view, int focused) {
+    cJSON *root = view_op_object("focus", view);
+    if (root == NULL) return -1;
+    cJSON_AddBoolToObject(root, "focused", focused ? 1 : 0);
+    return send_request(c, root);
+}
+
+int tg_client_send_navigate(TgClient *c, const char *view, const char *url) {
+    cJSON *root = view_op_object("navigate", view);
+    if (root == NULL) return -1;
+    cJSON_AddStringToObject(root, "url", url);
+    return send_request(c, root);
+}
+
+int tg_client_send_history(TgClient *c, const char *view, int delta) {
+    cJSON *root = view_op_object("history", view);
+    if (root == NULL) return -1;
+    cJSON_AddNumberToObject(root, "delta", delta);
+    return send_request(c, root);
+}
+
+int tg_client_send_reload(TgClient *c, const char *view) {
+    cJSON *root = view_op_object("reload", view);
+    if (root == NULL) return -1;
+    return send_request(c, root);
+}
+
+int tg_client_send_stop(TgClient *c, const char *view) {
+    cJSON *root = view_op_object("stop", view);
+    if (root == NULL) return -1;
+    return send_request(c, root);
+}
+
+int tg_client_send_zoom(TgClient *c, const char *view, double level) {
+    cJSON *root = view_op_object("zoom", view);
+    if (root == NULL) return -1;
+    cJSON_AddNumberToObject(root, "level", level);
+    return send_request(c, root);
+}
+
+int tg_client_send_dialog(TgClient *c, const char *view, int accept, const char *text) {
+    cJSON *root = view_op_object("dialog", view);
+    if (root == NULL) return -1;
+    cJSON_AddBoolToObject(root, "accept", accept ? 1 : 0);
+    if (accept && text != NULL && text[0] != '\0') cJSON_AddStringToObject(root, "text", text);
+    return send_request(c, root);
+}
+
+int tg_client_send_menu(TgClient *c, const char *view, int has_item, unsigned int item) {
+    cJSON *root = view_op_object("menu", view);
+    if (root == NULL) return -1;
+    if (has_item) cJSON_AddNumberToObject(root, "item", (double)item);
+    return send_request(c, root);
+}
+
 /* --- Events --- */
 
 static const char *str_field(const cJSON *obj, const char *key) {
@@ -329,6 +446,8 @@ static void handle_event(TgClient *c, const char *line) {
         const char *view = str_field(event, "view");
         const char *message = str_field(event, "message");
         const cJSON *fatal = cJSON_GetObjectItem(event, "fatal");
+        log_note(c, "media: tg error view=%s fatal=%s: %s", view != NULL ? view : "-",
+                 cJSON_IsTrue(fatal) ? "true" : "false", message != NULL ? message : "-");
         if (c->hooks.on_error) {
             c->hooks.on_error(c->hooks.ctx, view, message != NULL ? message : "tg serve reported an error",
                               cJSON_IsTrue(fatal));
@@ -345,12 +464,87 @@ static void handle_event(TgClient *c, const char *line) {
             c->hooks.on_snapshot(c->hooks.ctx, view, u64_field(event, "request"), png, int_field(event, "width"),
                                  int_field(event, "height"));
         }
+    } else if (strcmp(name, "hover") == 0) {
+        /* No media/event stream to core: a link or tooltip under the pointer
+         * is only noted in the log. */
+        const char *link = str_field(event, "link");
+        const char *tooltip = str_field(event, "tooltip");
+        log_note(c, "media: tg hover view=%s link=%s tooltip=%s", str_field(event, "view") != NULL ? str_field(event, "view") : "-",
+                 link != NULL ? link : "-", tooltip != NULL ? tooltip : "-");
+    } else if (strcmp(name, "page") == 0) {
+        /* tg's page event carries one field per event: title, url, loading,
+         * back/forward. Only the log shows it. */
+        const char *view = str_field(event, "view");
+        const char *title = str_field(event, "title");
+        const char *url = str_field(event, "url");
+        const cJSON *loading = cJSON_GetObjectItem(event, "loading");
+        const char *what = title != NULL ? "title" : url != NULL ? "url" : cJSON_IsBool(loading) ? "loading" : "state";
+        if (title != NULL) {
+            log_note(c, "media: tg page view=%s title=%s", view != NULL ? view : "-", title);
+        } else if (url != NULL) {
+            log_note(c, "media: tg page view=%s url=%s", view != NULL ? view : "-", url);
+        } else if (cJSON_IsBool(loading)) {
+            log_note(c, "media: tg page view=%s loading=%s", view != NULL ? view : "-",
+                     cJSON_IsTrue(loading) ? "true" : "false");
+        } else {
+            const cJSON *back = cJSON_GetObjectItem(event, "back");
+            const cJSON *forward = cJSON_GetObjectItem(event, "forward");
+            log_note(c, "media: tg page view=%s back=%s forward=%s (%s)", view != NULL ? view : "-",
+                     cJSON_IsTrue(back) ? "true" : "false", cJSON_IsTrue(forward) ? "true" : "false", what);
+        }
+    } else if (strcmp(name, "console") == 0) {
+        /* Page console output, including a chart's update/render failure. */
+        log_note(c, "media: tg console view=%s %s: %s",
+                 str_field(event, "view") != NULL ? str_field(event, "view") : "-",
+                 str_field(event, "level") != NULL ? str_field(event, "level") : "-",
+                 str_field(event, "text") != NULL ? str_field(event, "text") : "");
+    } else if (strcmp(name, "notice") == 0) {
+        log_note(c, "media: tg notice view=%s: %s",
+                 str_field(event, "view") != NULL ? str_field(event, "view") : "-",
+                 str_field(event, "text") != NULL ? str_field(event, "text") : "");
+    } else if (strcmp(name, "selection") == 0) {
+        log_note(c, "media: tg selection view=%s: %s",
+                 str_field(event, "view") != NULL ? str_field(event, "view") : "-",
+                 str_field(event, "text") != NULL ? str_field(event, "text") : "");
+    } else if (strcmp(name, "clipboard") == 0) {
+        log_note(c, "media: tg clipboard view=%s: %s",
+                 str_field(event, "view") != NULL ? str_field(event, "view") : "-",
+                 str_field(event, "text") != NULL ? str_field(event, "text") : "");
+    } else if (strcmp(name, "dialog") == 0) {
+        /* A page dialog: scaffold shows none, so it is answered Cancel (by the
+         * hook, which owns the reply, or here) so the page cannot block. */
+        const char *view = str_field(event, "view");
+        const char *kind = str_field(event, "kind");
+        const char *message = str_field(event, "message");
+        const char *fallback = str_field(event, "default");
+        if (view != NULL) {
+            if (c->hooks.on_dialog) {
+                c->hooks.on_dialog(c->hooks.ctx, view, kind != NULL ? kind : "alert",
+                                   message != NULL ? message : "", fallback);
+            } else {
+                log_note(c, "media: tg dialog view=%s kind=%s message=%s", view, kind != NULL ? kind : "alert",
+                         message != NULL ? message : "");
+                tg_client_send_dialog(c, view, 0, NULL);
+            }
+        }
+    } else if (strcmp(name, "menu") == 0) {
+        /* A select menu: dismissed (no `item`) so the page cannot block. */
+        const char *view = str_field(event, "view");
+        const cJSON *items = cJSON_GetObjectItem(event, "items");
+        const int count = cJSON_IsArray(items) ? cJSON_GetArraySize(items) : 0;
+        if (view != NULL) {
+            if (c->hooks.on_menu) {
+                c->hooks.on_menu(c->hooks.ctx, view, count);
+            } else {
+                log_note(c, "media: tg menu view=%s items=%d", view, count);
+                tg_client_send_menu(c, view, 0, 0);
+            }
+        }
     } else {
-        /* theme, title, url, page, loading, hover, selection, clipboard,
-         * console, poster, loaded, settled: nothing core can show (no
-         * media/event stream), so they are only noted for the log. A poster is
-         * never used for the model's image: tg deletes posters when the view
-         * closes (D18). */
+        /* theme, title, url, loading, poster, loaded, drawn, rendered,
+         * settled, frozen: nothing core can show (no media/event stream), so
+         * they are only noted for the log. A poster is never used for the
+         * model's image: tg deletes posters when the view closes (D18). */
         log_note(c, "media: tg serve event %s ignored", name);
     }
     cJSON_Delete(event);
