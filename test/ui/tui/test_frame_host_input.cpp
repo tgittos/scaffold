@@ -130,6 +130,7 @@ static void test_key_mapping_table(void) {
     TEST_ASSERT_EQUAL_STRING("a", media_key_name(chr(U'a', {}, "a")).c_str());
     TEST_ASSERT_EQUAL_STRING("A", media_key_name(chr(U'a', {.shift = true}, "A")).c_str());
     TEST_ASSERT_EQUAL_STRING("space", media_key_name(chr(U' ', {}, " ")).c_str());
+    TEST_ASSERT_EQUAL_STRING("space", media_key_name(chr(U' ', {.ctrl = true})).c_str());
     TEST_ASSERT_EQUAL_STRING("\u00e9", media_key_name(chr(U'\u00e9', {}, "\u00e9")).c_str());
     TEST_ASSERT_EQUAL_STRING("c", media_key_name(chr(U'c', {.ctrl = true})).c_str());
     const std::string a = media_input_event_line("v1", visible, chr(U'a', {}, "a"));

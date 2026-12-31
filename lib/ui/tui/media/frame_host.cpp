@@ -287,7 +287,7 @@ std::string media_zoom_line(std::string_view view, double level) {
 std::string media_key_name(const KeyEvent& key) {
     switch (key.code) {
         case KeyCode::Char: {
-            if (key.ch == U' ' && !key.mods.ctrl) return "space";
+            if (key.ch == U' ') return "space";
             if (!key.text.empty()) return key.text;
             std::string out;
             append_utf8(out, key.ch);
