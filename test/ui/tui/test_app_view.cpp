@@ -775,6 +775,17 @@ static ImageBuffer view_png(int w, int h) {
     return b;
 }
 
+/* A turn that shows a view: the model opens it and its reply embeds it, which
+ * is what puts a block in the transcript. */
+static void show_view(AppState& s, const char* view = "v1", const char* title = "Chart", int cols = 20,
+                      int rows = 6) {
+    reduce(s, ev::TurnStart{TurnKind::User, "show"}, 0);
+    reduce(s, ev::MediaOpen{"plug", view, title, "", cols, rows}, 0);
+    reduce(s, ev::TextDelta{std::string("![") + title + "](media:" + view + ")\n"}, 0);
+    reduce(s, ev::RoundEnd{1, 1}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+}
+
 /* Root frame order: paint fills the geometry, pump resolves the gated probe
  * and sends media/ready once, the overlay places the frame inside the sync
  * block, and the ack follows the terminal write. */
@@ -796,7 +807,7 @@ static void test_fullscreen_media_block_places_frame_and_acks(void) {
     TEST_ASSERT_EQUAL(0, cap.count("media/ready"));
     TEST_ASSERT_NULL_MESSAGE(strstr(r.screen().c_str(), "a=q"), "no probe without a media block");
 
-    store.dispatch([](AppState& s) { reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0); });
+    store.dispatch([](AppState& s) { show_view(s); });
     r.advance(0);
     TEST_ASSERT_TRUE_MESSAGE(strstr(r.screen().c_str(), "Chart") != nullptr, r.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(strstr(r.screen().c_str(), "[media: Chart]") != nullptr, r.screen().c_str());
@@ -845,7 +856,7 @@ static void test_fullscreen_media_click_focuses_and_esc_unfocuses(void) {
     register_text_input_bindings(r.root().keymap());
     register_transcript_bindings(r.root().keymap());
     r.render(create(App, AppProps{.store = &store, .fullscreen = true}));
-    store.dispatch([](AppState& s) { reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0); });
+    store.dispatch([](AppState& s) { show_view(s); });
     r.advance(0);
     r.keys("\x1b_Gi=31;OK\x1b\\");
     TEST_ASSERT_FALSE(host.find_view("v1")->focused);
@@ -853,18 +864,19 @@ static void test_fullscreen_media_click_focuses_and_esc_unfocuses(void) {
         auto e = std::make_shared<ev::MediaFocus>(ev::MediaFocus{std::string(view), focused});
         store.dispatch([e](AppState& s) { reduce(s, *e, 0); });
     });
-    TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(0, 0).dim, r.screen().c_str());
+    /* Row 0 is the user message; the block's top border is row 1. */
+    TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(0, 1).dim, r.screen().c_str());
 
     r.keys("\x1b[<0;3;3M\x1b[<0;3;3m");
     TEST_ASSERT_TRUE(host.find_view("v1")->focused);
     TEST_ASSERT_EQUAL_STRING_MESSAGE("", r.vt().clipboard().c_str(), "the click started a text selection");
-    TEST_ASSERT_FALSE_MESSAGE(r.vt().style_at(0, 0).dim, r.screen().c_str());
-    TEST_ASSERT_TRUE(r.vt().style_at(0, 0).fg == Color::ansi(6));
+    TEST_ASSERT_FALSE_MESSAGE(r.vt().style_at(0, 1).dim, r.screen().c_str());
+    TEST_ASSERT_TRUE(r.vt().style_at(0, 1).fg == Color::ansi(6));
 
     r.keys("\x1b");
     r.advance(600);
     TEST_ASSERT_FALSE(host.find_view("v1")->focused);
-    TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(0, 0).dim, r.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(0, 1).dim, r.screen().c_str());
 }
 
 /* Escape reaches the tree before the media focus is dropped: an open choice
@@ -888,7 +900,7 @@ static void test_fullscreen_media_esc_dismisses_choice_before_unfocus(void) {
     r.render(create(App, AppProps{.store = &store,
                                   .on_choose_cancel = [&] { cancelled++; },
                                   .fullscreen = true}));
-    store.dispatch([](AppState& s) { reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0); });
+    store.dispatch([](AppState& s) { show_view(s); });
     r.advance(0);
     r.keys("\x1b_Gi=31;OK\x1b\\");
     r.keys("\x1b[<0;3;3M\x1b[<0;3;3m");
@@ -910,7 +922,7 @@ static void test_fullscreen_media_esc_dismisses_choice_before_unfocus(void) {
  * fallback; the block still takes its rows in the transcript. */
 static void test_fullscreen_media_block_without_host_shows_fallback(void) {
     AppState s = with_status();
-    reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 44, 6}, 0);
+    show_view(s, "v1", "Chart", 44, 6);
     test::Replay r(Text({}, ""), {60, 10}, theme_default(), {ColorDepth::Ansi16, true}, Mode::Fullscreen);
     Store<AppState> store(r.root().scheduler(), std::move(s));
     register_text_input_bindings(r.root().keymap());
@@ -920,7 +932,6 @@ static void test_fullscreen_media_block_without_host_shows_fallback(void) {
     TEST_ASSERT_TRUE_MESSAGE(screen.find("Chart") != std::string::npos, screen.c_str());
     TEST_ASSERT_TRUE_MESSAGE(screen.find("[media: Chart]") != std::string::npos, screen.c_str());
     TEST_ASSERT_TRUE_MESSAGE(screen.find("graphics not supported in this terminal") != std::string::npos, screen.c_str());
-    TEST_ASSERT_TRUE_MESSAGE(screen.find("\u2502") != std::string::npos, screen.c_str());
 }
 
 int main(void) {

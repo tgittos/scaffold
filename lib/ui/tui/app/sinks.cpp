@@ -55,17 +55,6 @@ void PlainSink::write(const AppState& s) {
                 fputc('\n', out_);
                 written = 1;
             }
-        } else if (it.kind == ItemKind::Media) {
-            /* The plain sink has no graphics: the block's text fallback. */
-            if (written == 0 && it.media) {
-                separate(out_, 1);
-                for (const std::string& line : {"[media: " + it.media->title + "]",
-                                                std::string("graphics not supported in this terminal")}) {
-                    fputs(render_to_string(Text({}, line), width_).c_str(), out_);
-                    fputc('\n', out_);
-                }
-                written = 1;
-            }
         } else if (it.kind != ItemKind::UserMessage && written <= it.text.size()) {
             /* written is the bytes written plus one, so an empty item still
              * writes its blank line; an extension starts after its "\n". */

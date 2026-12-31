@@ -15,11 +15,25 @@ TranscriptItem& push_item(AppState& s, TranscriptItem item) {
     return s.transcript.back();
 }
 
+/* A reply block that embeds a view (`![title](media:<id>)`): the view is
+ * shown, so the end of its turn keeps it open. Only the answer counts — a
+ * view referenced in the thinking trace is not displayed by it. */
+void note_references(AppState& s, const std::vector<MdBlock>& blocks, ItemKind kind) {
+    if (kind != ItemKind::Answer) return;
+    for (const MdBlock& b : blocks) {
+        const auto* m = std::get_if<MdMedia>(&b);
+        if (m == nullptr) continue;
+        const auto it = s.media_views.find(m->view);
+        if (it != s.media_views.end()) it->second.referenced = true;
+    }
+}
+
 /* Moves newly stable blocks into the turn's item of `kind`, creating it
  * when the transcript's last item is anything else. */
 void commit(AppState& s, MarkdownStream& m, ItemKind kind) {
     std::vector<MdBlock> blocks = m.take_stable();
     if (blocks.empty()) return;
+    note_references(s, blocks, kind);
     if (!s.transcript.empty() && s.transcript.size() > s.turn_first_item && s.transcript.back().kind == kind) {
         auto& dst = s.transcript.back().blocks;
         dst.insert(dst.end(), std::make_move_iterator(blocks.begin()), std::make_move_iterator(blocks.end()));
@@ -42,18 +56,18 @@ void append_text(AppState& s, ItemKind kind, std::string text, Level level = Lev
     push_item(s, {.kind = kind, .text = std::move(text), .level = level});
 }
 
-/* The media item of an open view, or nullptr. */
-TranscriptItem* find_media_item(AppState& s, const std::string& view) {
-    for (auto it = s.transcript.rbegin(); it != s.transcript.rend(); ++it) {
-        if (it->kind == ItemKind::Media && it->media && it->media->view_id == view) return &*it;
+/* The end of a turn: a view opened during it that no reply block embedded
+ * is closed (the plugin is told, so tg closes it too) and forgotten. */
+void drop_unreferenced_views(AppState& s) {
+    for (auto it = s.media_views.begin(); it != s.media_views.end();) {
+        MediaItem& m = it->second;
+        if (m.opened_turn == s.turn_seq && !m.referenced) {
+            if (s.media_host) s.media_host->drop_view(m.view_id, "");  // silent: no notice
+            it = s.media_views.erase(it);
+        } else {
+            ++it;
+        }
     }
-    return nullptr;
-}
-
-void remove_media_item(AppState& s, const std::string& view) {
-    std::erase_if(s.transcript, [&](const TranscriptItem& it) {
-        return it.kind == ItemKind::Media && it.media && it.media->view_id == view;
-    });
 }
 
 std::string tool_line(const ev::ToolEnd& e, const std::string& args) {
@@ -68,6 +82,7 @@ struct Reducer {
     int64_t now;
 
     void operator()(ev::TurnStart& e) {
+        s.turn_seq++;
         s.turn_first_item = s.transcript.size();
         if (!e.user_text.empty()) append_text(s, ItemKind::UserMessage, std::move(e.user_text));
         s.turn = e.kind;
@@ -133,6 +148,7 @@ struct Reducer {
         finish_streams(s);
         if (e.cancelled) append_text(s, ItemKind::Notice, "Cancelled - nothing saved to history.", Level::Warn);
         if (!e.error.empty()) append_text(s, ItemKind::Error, std::move(e.error), Level::Error);
+        drop_unreferenced_views(s);
         s.turn.reset();
         s.tools.clear();
         s.busy = false;
@@ -172,8 +188,8 @@ struct Reducer {
     void operator()(ev::OpenChoice& e) { s.choice = std::move(e.choice); }
     void operator()(ev::CloseChoice&) { s.choice.reset(); }
 
-    /* Media views: the frame host owns the pixels and the view slot, the
-     * transcript item is the block the app draws. Without a host the item
+    /* Media views: the frame host owns the pixels and the view slot; the
+     * registry here is what a reply block draws from. Without a host the view
      * still exists so a plain sink draws the fallback text. */
     void operator()(ev::MediaOpen& e) {
         FrameHost* host = s.media_host;
@@ -184,16 +200,17 @@ struct Reducer {
         item.title = media_clean_title(e.title);
         item.cols = std::max(1, e.cols);
         item.rows = std::max(1, e.rows);
+        item.opened_turn = s.turn ? s.turn_seq : 0;
         const auto cap = s.media_capabilities.find(e.plugin);
         if (cap != s.media_capabilities.end()) item.status = cap->second.status;
-        push_item(s, {.kind = ItemKind::Media, .media = std::move(item)});
+        s.media_views[e.view] = std::move(item);
     }
     void operator()(ev::MediaLayout& e) {
         if (s.media_host) s.media_host->layout_view(e.view, e.cols, e.rows);
-        TranscriptItem* it = find_media_item(s, e.view);
-        if (!it) return;
-        it->media->cols = std::max(1, e.cols);
-        it->media->rows = std::max(1, e.rows);
+        const auto it = s.media_views.find(e.view);
+        if (it == s.media_views.end()) return;
+        it->second.cols = std::max(1, e.cols);
+        it->second.rows = std::max(1, e.rows);
     }
     void operator()(ev::MediaFrame& e) {
         FrameHost* host = s.media_host;
@@ -205,19 +222,20 @@ struct Reducer {
     }
     void operator()(ev::MediaClose& e) {
         if (s.media_host) s.media_host->close_view(e.view);
-        remove_media_item(s, e.view);
+        s.media_views.erase(e.view);
         if (s.focused_view == e.view) s.focused_view.reset();
         if (!e.reason.empty()) append_text(s, ItemKind::Notice, e.reason, Level::Warn);
     }
     void operator()(ev::MediaStatus& e) {
         s.media_capabilities[e.plugin] = {e.status, e.hint};
-        for (TranscriptItem& it : s.transcript) {
-            if (it.kind == ItemKind::Media && it.media && it.media->plugin == e.plugin) it.media->status = e.status;
+        for (auto& [id, m] : s.media_views) {
+            if (m.plugin == e.plugin) m.status = e.status;
         }
     }
     void operator()(ev::MediaFocus& e) {
         if (s.media_host) s.media_host->set_focused(e.view, e.focused);
-        if (TranscriptItem* it = find_media_item(s, e.view)) it->media->focused = e.focused;
+        const auto it = s.media_views.find(e.view);
+        if (it != s.media_views.end()) it->second.focused = e.focused;
         if (e.focused) {
             s.focused_view = e.view;
         } else if (s.focused_view == e.view) {

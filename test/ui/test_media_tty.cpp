@@ -2,7 +2,11 @@
  * REPL with a bash-script media plugin; the test types into the pty, plays
  * the terminal's part in the capability probe, and reads the screen and the
  * APC graphics commands back through VtScreen. A second child runs the same
- * plugin with a plain sink (stdout is a pipe) and a third in --json mode. */
+ * plugin with a plain sink (stdout is a pipe) and a third in --json mode.
+ * Every child talks to a mock OpenAI server whose replies embed the views as
+ * markdown lines (`![Chart](media:v1)`): a view is shown only where the reply
+ * embeds it, so each test opens the view with /testmedia and then sends a
+ * message whose reply embeds it, and the block appears with the answer. */
 #include "unity.h"
 #include "ui/tui/vt_screen.hpp"
 
@@ -18,6 +22,7 @@ extern "C" int media_tty_child_main(void);
 #include <fcntl.h>
 #include <fstream>
 #include <ftw.h>
+#include <memory>
 #include <mutex>
 #include <poll.h>
 #include <pty.h>
@@ -72,8 +77,7 @@ std::string read_log(const std::string& path) {
     return ss.str();
 }
 
-/* One streamed reply ("late answer") after `delay_ms`, so a turn stays in
- * flight while the test types at the focused view. */
+/* One streamed reply carrying `text` as its content. */
 std::string sse_text(const std::string& text) {
     return "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
            "{\"role\":\"assistant\",\"content\":\"" +
@@ -84,12 +88,85 @@ std::string sse_text(const std::string& text) {
            "data: [DONE]\n\n";
 }
 
-char* slow_respond(const char* request_body, void* user_data) {
-    (void)request_body;
-    const int delay_ms = static_cast<int>(reinterpret_cast<intptr_t>(user_data));
-    std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-    return strdup(sse_text("late answer").c_str());
+/* The views a mock reply embeds: the answer text is these markdown lines, so
+ * a view opened with /testmedia is shown only where the reply puts it. */
+const std::string kEmbedV1 = "![Chart](media:v1)\n";
+const std::string kEmbedTwo = "![One](media:v1)\n\n![Two](media:v2)\n";
+
+/* The replies a mock server gives: reply n, counting from 1, is replies[n-1]
+ * after delays_ms[n-1], and the last entry repeats. */
+struct ReplyScript {
+    std::vector<std::string> replies{kEmbedV1};
+    std::vector<int> delays_ms{0};
+    ReplyScript() = default;
+    ReplyScript(std::string reply, int delay_ms = 0) : replies{std::move(reply)}, delays_ms{delay_ms} {}
+    ReplyScript(std::vector<std::string> r, std::vector<int> d) : replies{std::move(r)}, delays_ms(std::move(d)) {}
+};
+
+/* The script as the server's thread sees it: the replies handed out so far,
+ * which pick the next entry. */
+struct ReplyState {
+    ReplyScript script;
+    std::atomic<int> calls{0};
+};
+
+/* The reply text as a JSON string's content: an answer embedding a view has
+ * newlines in it, which a JSON string cannot carry raw. */
+std::string json_escape(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        if (c == '\n') out += "\\n";
+        else if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else out += c;
+    }
+    return out;
 }
+
+char* reply_respond(const char* request_body, void* user_data) {
+    (void)request_body;
+    ReplyState* s = static_cast<ReplyState*>(user_data);
+    const size_t i = static_cast<size_t>(s->calls++);
+    const auto& replies = s->script.replies;
+    const auto& delays = s->script.delays_ms;
+    const std::string reply = replies[std::min(i, replies.size() - 1)];
+    const int delay = delays[std::min(i, delays.size() - 1)];
+    if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    return strdup(sse_text(json_escape(reply)).c_str());
+}
+
+/* The mock OpenAI server a media child's turns talk to, on a port of its own
+ * so a test can run a server of its own on MOCK_SERVER_DEFAULT_PORT beside
+ * it. */
+const int kMediaServerPort = 8891;
+
+struct MediaApiServer {
+    MockAPIServer server{};
+    MockAPIResponse responses[1]{};
+
+    /* The URL of a server on `port`, so a child can be given its API URL
+     * before the server is started: started before the fork, the server's
+     * listening socket would be inherited by the child and its plugin, which
+     * would then hold the port after the test stopped its own server. */
+    static std::string url_for(int port) {
+        return "http://127.0.0.1:" + std::to_string(port) + "/v1/chat/completions";
+    }
+
+    explicit MediaApiServer(ReplyState& state) {
+        responses[0].endpoint = "/v1/chat/completions";
+        responses[0].method = "POST";
+        responses[0].response_code = 200;
+        responses[0].callback = reply_respond;
+        responses[0].callback_data = &state;
+        server.port = kMediaServerPort;
+        server.responses = responses;
+        server.response_count = 1;
+        TEST_ASSERT_EQUAL(0, mock_api_server_start(&server));
+        TEST_ASSERT_EQUAL(0, mock_api_server_wait_ready(&server, 1000));
+    }
+    ~MediaApiServer() { mock_api_server_stop(&server); }
+    std::string url() const { return url_for(server.port); }
+};
 
 /* A tool call for the harness plugin's `await` tool, which opens a view and
  * then blocks on its stdin until the host's media/ready arrives. */
@@ -119,27 +196,6 @@ char* await_respond(const char* request_body, void* user_data) {
     return strdup(sse_text("done").c_str());
 }
 
-/* A mock OpenAI server whose one reply arrives after delay_ms. */
-struct SlowServer {
-    MockAPIServer server{};
-    MockAPIResponse responses[1]{};
-
-    explicit SlowServer(int delay_ms) {
-        responses[0].endpoint = "/v1/chat/completions";
-        responses[0].method = "POST";
-        responses[0].response_code = 200;
-        responses[0].callback = slow_respond;
-        responses[0].callback_data = reinterpret_cast<void*>(static_cast<intptr_t>(delay_ms));
-        server.port = MOCK_SERVER_DEFAULT_PORT;
-        server.responses = responses;
-        server.response_count = 1;
-        TEST_ASSERT_EQUAL(0, mock_api_server_start(&server));
-        TEST_ASSERT_EQUAL(0, mock_api_server_wait_ready(&server, 1000));
-    }
-    ~SlowServer() { mock_api_server_stop(&server); }
-    std::string url() const { return "http://127.0.0.1:" + std::to_string(server.port) + "/v1/chat/completions"; }
-};
-
 int count_substr(const std::string& hay, const std::string& needle) {
     int n = 0;
     for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) n++;
@@ -161,11 +217,18 @@ struct Pty {
     bool replied = false;
     std::string log;
     std::string home;
+    ReplyState state;
+    std::unique_ptr<MediaApiServer> server;  // started after the fork, never inherited
 
-    explicit Pty(bool json_mode = false, bool debug_log = false, const std::string& api_url = {}) {
+    /* The child's turns get this mock server's replies (`script`), unless the
+     * test passes `api_url` for a server of its own. */
+    explicit Pty(ReplyScript script = {}, bool json_mode = false, bool debug_log = false,
+                 const std::string& api_url = {})
+        : state{std::move(script)} {
         log = log_path();
         remove(log.c_str());
         home = make_home();
+        const std::string url = api_url.empty() ? MediaApiServer::url_for(kMediaServerPort) : api_url;
         winsize ws{24, 80, 800, 480};
         int slave = -1;
         int pids[2] = {-1, -1};
@@ -199,7 +262,7 @@ struct Pty {
                 setenv("SCAFFOLD_HOME", home.c_str(), 1);
                 if (json_mode) setenv("MEDIA_TTY_JSON", "1", 1);
                 if (debug_log) setenv("MEDIA_TTY_DEBUG", "1", 1);
-                if (!api_url.empty()) setenv("MEDIA_TTY_API_URL", api_url.c_str(), 1);
+                setenv("MEDIA_TTY_API_URL", url.c_str(), 1);
                 _exit(media_tty_child_main());
             }
             if (child < 0) _exit(1);
@@ -226,6 +289,8 @@ struct Pty {
         close(sync[1]);
         if (read(pids[0], &app, sizeof(app)) != (ssize_t)sizeof(app)) app = -1;
         close(pids[0]);
+        if (!api_url.empty()) return;  // the test runs its own server
+        server = std::make_unique<MediaApiServer>(state);
     }
 
     ~Pty() {
@@ -261,6 +326,17 @@ struct Pty {
     }
 
     void type(const std::string& s) { TEST_ASSERT_EQUAL((ssize_t)s.size(), write(master, s.data(), s.size())); }
+
+    /* /testmedia opens a view, waited for until the host's media/ready reached
+     * the plugin, so the view exists before a reply can embed it. */
+    void open_view(const std::string& args = "") {
+        type("/testmedia" + args + "\r");
+        TEST_ASSERT_TRUE_MESSAGE(wait_log("\"method\":\"media/ready\""), read_log(log).c_str());
+    }
+
+    /* A user message: the mock server's next reply is its answer, which can
+     * embed the view and so put the block on the transcript. */
+    void ask(const std::string& message = "show") { type(message + "\r"); }
 
     bool wait_for_screen(const std::string& needle, int timeout_ms = 8000) {
         for (int waited = 0; waited < timeout_ms; waited += 50) {
@@ -318,11 +394,14 @@ struct Plain {
     std::string output;
     std::string log;
     std::string home;
+    ReplyState state;
+    std::unique_ptr<MediaApiServer> server;  // started after the fork, never inherited
 
-    Plain() {
+    explicit Plain(ReplyScript script = {}) : state{std::move(script)} {
         log = log_path();
         remove(log.c_str());
         home = make_home();
+        const std::string url = MediaApiServer::url_for(kMediaServerPort);
         int in_pipe[2], out_pipe[2];
         TEST_ASSERT_EQUAL(0, pipe(in_pipe));
         TEST_ASSERT_EQUAL(0, pipe(out_pipe));
@@ -338,6 +417,7 @@ struct Plain {
             close(out_pipe[1]);
             setenv("MEDIA_TTY_LOG", log.c_str(), 1);
             setenv("SCAFFOLD_HOME", home.c_str(), 1);
+            setenv("MEDIA_TTY_API_URL", url.c_str(), 1);
             unsetenv("TERM");
             _exit(media_tty_child_main());
         }
@@ -345,6 +425,7 @@ struct Plain {
         close(out_pipe[1]);
         in_fd = in_pipe[1];
         out_fd = out_pipe[0];
+        server = std::make_unique<MediaApiServer>(state);
     }
 
     ~Plain() {
@@ -377,14 +458,40 @@ struct Plain {
         }
         return output.find(needle) != std::string::npos;
     }
+
+    bool wait_log(const std::string& needle, int timeout_ms = 8000) {
+        for (int waited = 0; waited < timeout_ms; waited += 50) {
+            if (read_log(log).find(needle) != std::string::npos) return true;
+            pump(50);
+        }
+        return read_log(log).find(needle) != std::string::npos;
+    }
+
+    void send(const std::string& line) { TEST_ASSERT_EQUAL((ssize_t)line.size(), write(in_fd, line.data(), line.size())); }
+
+    /* /testmedia opens a view, waited for until media/ready reached the plugin;
+     * the reply to `ask` is what embeds it, so the block is written then. */
+    void open_view(const std::string& args = "") {
+        send("/testmedia" + args + "\n");
+        TEST_ASSERT_TRUE_MESSAGE(wait_log("\"method\":\"media/ready\""), read_log(log).c_str());
+    }
+
+    void ask(const std::string& message = "show") { send(message + "\n"); }
 };
 
 /* One media block: the probe query, a PNG frame placed with p=1 inside the
  * sync block, its text never in the grid, and the host's notifications. */
+/* One media block: the probe query, a PNG frame placed with p=1 inside the
+ * sync block, its text never in the grid, and the host's notifications. The
+ * view is opened by /testmedia and shown only where the reply embeds it: the
+ * frame sent on media/ready has no block to go to, so core drops it and
+ * withholds credit, and the credit and refresh that the reply's block brings
+ * make the plugin publish the frame again. */
 static void test_media_pty_places_png_frame(void) {
     Pty t;
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
-    t.type("/testmedia\r");
+    t.open_view();
+    t.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.raw.find(kProbeQuery) != std::string::npos, "the capability probe was not sent");
     TEST_ASSERT_TRUE_MESSAGE(t.replied, "the probe query never reached the terminal");
@@ -405,11 +512,14 @@ static void test_media_pty_places_png_frame(void) {
     /* The block's title is the block; the fallback went away with the frame. */
     TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Chart") != std::string::npos, t.screen().c_str());
     TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "[media: Chart]"), t.screen().c_str());
+    /* The reply's markdown line is the block, never printed as text of its own. */
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "![Chart]"), t.screen().c_str());
 
     /* The plugin saw theme, then the gated ready with kitty caps, then the
      * ack only after the placement reached the terminal. */
     TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/theme\""), read_log(t.log).c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"frame\":1,\"shown\":true,\"credit\":true"), read_log(t.log).c_str());
     const std::string log = read_log(t.log);
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\",\"params\":{\"view\":\"v1\",\"cols\":20,\"rows\":6") != std::string::npos,
                              log.c_str());
@@ -417,11 +527,16 @@ static void test_media_pty_places_png_frame(void) {
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"shm\":false,\"raw\":false,\"png\":true") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"pixels\":{\"cw\":10,\"ch\":20}") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"terminal\":{\"cols\":80,\"rows\":24}") != std::string::npos, log.c_str());
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ack\""), log.c_str());
-    TEST_ASSERT_TRUE_MESSAGE(read_log(t.log).find("\"frame\":1,\"shown\":true,\"credit\":true") != std::string::npos,
-                             read_log(t.log).c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/theme\"") < log.find("\"method\":\"media/ready\""),
                              "media/theme must precede media/ready");
+    /* The frame sent on media/ready had no block to go to: dropped with credit
+     * withheld. The block the reply's line drew granted the credit and asked
+     * for a republish, which is the frame that was placed. */
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"frame\":1,\"shown\":false,\"credit\":false") != std::string::npos, log.c_str());
+    const size_t credit = log.find("\"method\":\"media/credit\"");
+    TEST_ASSERT_TRUE_MESSAGE(credit != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(credit < log.find("\"frame\":1,\"shown\":true"), log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/refresh\"") != std::string::npos, log.c_str());
     /* PNG passthrough is the only transport: no raw f=24/f=32 transmit. */
     TEST_ASSERT_TRUE(t.raw.find("a=t,f=24") == std::string::npos);
     TEST_ASSERT_TRUE(t.raw.find("a=t,f=32") == std::string::npos);
@@ -430,18 +545,23 @@ static void test_media_pty_places_png_frame(void) {
 
 /* A media/frame whose transport is not "png": acknowledged shown:false,
  * credit:true, no escape written, and the block stays open. */
+/* A media/frame whose transport is not "png": acknowledged shown:false,
+ * credit:true, no escape written, and the block the reply embeds stays open
+ * with its text fallback (no frame ever reaches it). */
 static void test_media_pty_rejects_non_png_transport(void) {
     Pty t;
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
-    t.type("/testmedia shm\r");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
+    t.open_view(" shm");
+    t.ask("show");
+    /* The reply's block is on screen (its title is the block's first row). */
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen("Chart"), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ack\""), read_log(t.log).c_str());
     const std::string log = read_log(t.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\"") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"frame\":2,\"shown\":false,\"credit\":true") != std::string::npos, log.c_str());
     t.pump(200);
     TEST_ASSERT_TRUE_MESSAGE(t.raw.find("a=t,f=24") == std::string::npos, "a raw transmit escape was written");
     TEST_ASSERT_TRUE_MESSAGE(t.raw.find("a=t,f=32") == std::string::npos, "a raw transmit escape was written");
-    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Chart") != std::string::npos, t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.screen().find("a=t") == std::string::npos, t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/close\"") == std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
@@ -450,14 +570,18 @@ static void test_media_pty_rejects_non_png_transport(void) {
 /* Scrolling the transcript moves a placed block: the overlay re-places it at
  * its new cells (one placement, p=1, so nothing stacks), and once clipped at
  * the viewport's edge the placement's c/r shrink with a pixel source rect. */
+/* Scrolling the transcript moves a placed block: the overlay re-places it at
+ * its new cells (one placement, p=1, so nothing stacks), and once clipped at
+ * the viewport's edge the placement's c/r shrink with a pixel source rect. */
 static void test_media_pty_scroll_replaces_placement(void) {
-    Pty t;
+    Pty t(kEmbedTwo);
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
     /* A screenful of text first, so the transcript scrolls; it lands above
-     * the two blocks, which are the last things opened. */
+     * the two blocks, which the reply embeds last. */
     t.type("/testmedia pad\r");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen("p14"), t.screen().c_str());
-    t.type("/testmedia two\r");
+    t.open_view(" two");
+    t.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] {
                                  return !t.placements_for("1000").empty() && !t.placements_for("1001").empty();
                              }),
@@ -501,10 +625,14 @@ static void test_media_pty_scroll_replaces_placement(void) {
 /* The frame host's fps line reaches the terminal only through debug logging:
  * ui.cpp's sink is gated on log_enabled(LOG_DEBUG, LOG_MOD_PLUGIN), so a view
  * transmitting frames prints nothing while the default LOG_ERROR is in force. */
+/* The frame host's fps line reaches the terminal only through debug logging:
+ * ui.cpp's sink is gated on log_enabled(LOG_DEBUG, LOG_MOD_PLUGIN), so a view
+ * transmitting frames prints nothing while the default LOG_ERROR is in force. */
 static void test_media_fps_log_is_silent_without_debug(void) {
     Pty t;
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
-    t.type("/testmedia\r");
+    t.open_view();
+    t.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
     /* An idle REPL draws no frame, and the host is only pumped from one, so a
      * typed character forces the repaint that closes each one-second window. */
@@ -521,10 +649,14 @@ static void test_media_fps_log_is_silent_without_debug(void) {
 /* The same view with debug logging on (`--log debug`'s LOG_DEBUG on every
  * module): the fps line is printed once a second with a transmitted frame in
  * it. */
+/* The same view with debug logging on (`--log debug`'s LOG_DEBUG on every
+ * module): the fps line is printed once a second with a transmitted frame in
+ * it. */
 static void test_media_fps_log_prints_with_debug_logging(void) {
-    Pty t(false, true);
+    Pty t(kEmbedV1, false, true);
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
-    t.type("/testmedia\r");
+    t.open_view();
+    t.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
     const std::string needle = "media view v1: 1 frames in";
     const std::string line = "[DBG][plugin ] media: " + needle;
@@ -541,17 +673,15 @@ static void test_media_fps_log_prints_with_debug_logging(void) {
 
 /* Interactive plain sink: the block falls back to text and the plugin is
  * told graphics:"none", so it never sends a frame. */
+/* Interactive plain sink: the block the reply embeds falls back to text, and
+ * the plugin is told graphics:"none", so it never sends a frame. */
 static void test_media_plain_sink_falls_back_to_text(void) {
     Plain p;
-    const std::string line = "/testmedia\n";
-    TEST_ASSERT_EQUAL((ssize_t)line.size(), write(p.in_fd, line.data(), line.size()));
+    p.open_view();
+    p.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(p.wait_for_output("[media: Chart]"), p.output.c_str());
     TEST_ASSERT_TRUE_MESSAGE(p.wait_for_output("graphics not supported in this terminal"), p.output.c_str());
     TEST_ASSERT_TRUE_MESSAGE(p.output.find('\x1b') == std::string::npos, "the plain sink wrote an escape");
-    for (int waited = 0; waited < 8000 && read_log(p.log).find("\"method\":\"media/ready\"") == std::string::npos;
-         waited += 50) {
-        p.pump(50);
-    }
     const std::string log = read_log(p.log);
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\"") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"graphics\":\"none\"") != std::string::npos, log.c_str());
@@ -566,19 +696,19 @@ static void test_media_plain_sink_falls_back_to_text(void) {
  * transport other than "png", is acked shown:false, credit:true. The plain
  * sink's host is pumped only after a media event, so a rejection that skipped
  * the pump would leave that ack queued and never delivered. */
+/* Interactive plain sink: a plugin that sends a media/frame anyway, with a
+ * transport other than "png", is acked shown:false, credit:true. The plain
+ * sink's host is pumped only after a media event, so a rejection that skipped
+ * the pump would leave that ack queued and never delivered. */
 static void test_media_plain_sink_flushes_rejection_ack(void) {
     Plain p;
-    const std::string line = "/testmedia shm\n";
-    TEST_ASSERT_EQUAL((ssize_t)line.size(), write(p.in_fd, line.data(), line.size()));
+    p.open_view(" shm");
+    p.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(p.wait_for_output("[media: Chart]"), p.output.c_str());
-    for (int waited = 0; waited < 8000 && read_log(p.log).find("\"method\":\"media/ack\"") == std::string::npos;
-         waited += 50) {
-        p.pump(50);
-    }
+    TEST_ASSERT_TRUE_MESSAGE(p.wait_log("\"method\":\"media/ack\""), read_log(p.log).c_str());
     const std::string log = read_log(p.log);
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\"") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"graphics\":\"none\"") != std::string::npos, log.c_str());
-    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ack\"") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"frame\":2,\"shown\":false,\"credit\":true") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/close\"") == std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(p.output.find('\x1b') == std::string::npos, "the plain sink wrote an escape");
@@ -586,8 +716,11 @@ static void test_media_plain_sink_flushes_rejection_ack(void) {
 
 /* --json: no block at all. The plugin's media/open is answered with a close,
  * nothing is printed for it, and no escape reaches stdout. */
+/* --json: no block at all. The plugin's media/open is answered with a close,
+ * nothing is printed for it, and no escape reaches stdout. No reply is needed:
+ * the view is refused as it opens. */
 static void test_media_json_run_drops_the_block(void) {
-    Pty t(true);
+    Pty t(ReplyScript{}, true);
     /* --json has no prompt: give the REPL a moment to start, then type. */
     t.pump(500);
     t.type("/testmedia\n");
@@ -604,16 +737,21 @@ static void test_media_json_run_drops_the_block(void) {
 /* Focused view: typed keys and a bracketed paste reach the plugin as
  * media/input key/text notifications (not the prompt), and Ctrl+C cancels the
  * running turn instead of reaching the plugin. */
+/* Focused view: typed keys and a bracketed paste reach the plugin as
+ * media/input key/text notifications (not the prompt), and Ctrl+C cancels the
+ * running turn instead of reaching the plugin. The first reply embeds the view
+ * (its block is the one clicked); a second message's slow reply keeps a turn
+ * in flight to cancel. */
 static void test_media_pty_focused_input_routes_to_plugin(void) {
-    SlowServer server(4000);
-    Pty t(false, false, server.url());
+    Pty t(ReplyScript({kEmbedV1, "late answer"}, {0, 4000}));
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
-    t.type("/testmedia\r");
+    t.open_view();
+    t.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
     /* Start a turn that waits on the slow server, so Ctrl+C has a turn to
      * cancel; the user line re-places the block below it. */
-    t.type("go\r");
+    t.ask("go");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen("Working"), t.screen().c_str());
     t.pump(300);
     const ApcGraphics place = t.placements_for("1000").back();
@@ -653,10 +791,13 @@ static void test_media_pty_focused_input_routes_to_plugin(void) {
 
 /* /clear (a new session) closes every live view: the plugin gets media/close,
  * the image is deleted and the block leaves the transcript. */
+/* /clear (a new session) closes every live view: the plugin gets media/close,
+ * the image is deleted and the block the reply embedded leaves the transcript. */
 static void test_media_pty_clear_closes_views(void) {
     Pty t;
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
-    t.type("/testmedia\r");
+    t.open_view();
+    t.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
     t.pump(200);
@@ -678,14 +819,24 @@ static void test_media_pty_clear_closes_views(void) {
  * retransmits and re-places the view from core's `placed` buffer without
  * waiting for the plugin, and tells the plugin media/resize + media/refresh
  * (never a second media/ready). */
+/* Suspend/resume: Ctrl+Z (SIGTSTP) writes the kitty delete-all and hands the
+ * main screen back, and really stops the child until the test (as the shell)
+ * sends SIGCONT; the resume re-enters the alt screen, deletes again,
+ * retransmits and re-places the view from core's `placed` buffer without
+ * waiting for the plugin, and tells the plugin media/resize + media/refresh
+ * (never a second media/ready). */
 static void test_media_pty_suspend_resume_replays_view(void) {
     Pty t;
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
-    t.type("/testmedia\r");
+    t.open_view();
+    t.ask("show");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return !t.placements_for("1000").empty(); }), t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
     t.pump(200);
     const size_t mark = t.raw.size();
+    /* media/refresh was already sent when the reply's block appeared; the
+     * resume sends another, which is the one this checks. */
+    const size_t log_mark = read_log(t.log).size();
 
     t.type("\x1b[122;5u");  // Ctrl+Z as CSI u
     const char* kScreenOff = "\x1b[<u\x1b[?1002;1006l\x1b[?1049l";
@@ -723,8 +874,10 @@ static void test_media_pty_suspend_resume_replays_view(void) {
     TEST_ASSERT_TRUE_MESSAGE(place != std::string::npos, after.c_str());
     TEST_ASSERT_TRUE_MESSAGE(erase2 < tx && tx < place, "the replay must delete, retransmit, then place");
 
-    /* The plugin was asked to republish and got no second media/ready (D7). */
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/refresh\""), read_log(t.log).c_str());
+    /* The plugin was asked to republish by the resume and got no second
+     * media/ready (D7). */
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return read_log(t.log).find("\"method\":\"media/refresh\"", log_mark) != std::string::npos; }),
+                             read_log(t.log).c_str());
     const std::string log = read_log(t.log);
     TEST_ASSERT_MESSAGE(log.find("\"method\":\"media/resize\"") != std::string::npos, log.c_str());
     TEST_ASSERT_EQUAL_MESSAGE(1, count_substr(log, "\"method\":\"media/ready\""), log.c_str());
@@ -757,7 +910,7 @@ static void test_media_tool_notification_flushed_mid_request(void) {
     TEST_ASSERT_EQUAL(0, mock_api_server_wait_ready(&server, 1000));
     const std::string url = "http://127.0.0.1:" + std::to_string(server.port) + "/v1/chat/completions";
 
-    Pty t(false, false, url);
+    Pty t(ReplyScript{}, false, false, url);
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
     t.type("go\r");
     /* Inside the plugin's 5 s tool timeout: a result that arrives only when
@@ -771,6 +924,49 @@ static void test_media_tool_notification_flushed_mid_request(void) {
     mock_api_server_stop(&server);
     TEST_ASSERT_TRUE_MESSAGE(replied, t.screen().c_str());
     TEST_ASSERT_TRUE_MESSAGE(body.find("saw-media-ready") != std::string::npos, body.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
+/* A view opened by /testmedia but never embedded in a reply draws no block:
+ * the reply here is plain text, so nothing shows the view. The view was opened
+ * outside any turn, so no turn end closes it either (core never sends
+ * media/close for it) and no placement reaches the terminal. */
+static void test_media_pty_view_no_reply_embeds_is_not_drawn(void) {
+    Pty t(ReplyScript("no chart here"));
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.open_view();
+    t.ask("show");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen("no chart here"), t.screen().c_str());
+    t.pump(400);
+    const std::string log = read_log(t.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/close\"") == std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"shown\":true") == std::string::npos, log.c_str());
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "Chart"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("a=p") == std::string::npos, "a view no reply embedded was placed");
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
+/* A view opened during a turn whose answer never embeds it is closed when the
+ * turn ends: the plugin gets media/close for it (with no reason: the drop is
+ * silent, no notice in the transcript) and no block is drawn anywhere. The
+ * harness plugin's /testmediaturn is declared turn: true so the open lands
+ * inside a turn; a view opened outside any turn (a plain /testmedia) is never
+ * dropped this way (the test above). */
+static void test_media_pty_unreferenced_view_closed_at_turn_end(void) {
+    Pty t;
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.type("/testmediaturn\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/close\""), read_log(t.log).c_str());
+    const std::string log = read_log(t.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/close\",\"params\":{\"view\":\"v1\",\"reason\":\"\"}") !=
+                                 std::string::npos,
+                             log.c_str());
+    t.pump(400);
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "not shown"), t.screen().c_str());
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "Chart"), t.screen().c_str());
+    TEST_ASSERT_NULL_MESSAGE(strstr(t.screen().c_str(), "[media: Chart]"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("a=p") == std::string::npos, "a closed view was placed");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("a=t") == std::string::npos, "a closed view's frame was transmitted");
     TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
 }
 
@@ -794,5 +990,7 @@ int main(void) {
     RUN_TEST(test_media_pty_clear_closes_views);
     RUN_TEST(test_media_pty_suspend_resume_replays_view);
     RUN_TEST(test_media_tool_notification_flushed_mid_request);
+    RUN_TEST(test_media_pty_view_no_reply_embeds_is_not_drawn);
+    RUN_TEST(test_media_pty_unreferenced_view_closed_at_turn_end);
     return UNITY_END();
 }

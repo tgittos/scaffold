@@ -397,7 +397,11 @@ namespace {
  * than half its columns) only gets the background rate, and one clipped to
  * nothing is hidden. */
 MediaActivity activity_of(const MediaView& v) {
-    if (!v.visible) return MediaActivity::Hidden;
+    /* A view with no block yet (opened for a reply that has not embedded it)
+     * keeps the visible rate: tg has to render it for a snapshot taken before
+     * that reply. Once a block has been on screen and scrolled away, it is
+     * hidden as usual. */
+    if (!v.visible) return v.ever_visible ? MediaActivity::Hidden : MediaActivity::Visible;
     if (v.focused) return MediaActivity::Focused;
     if ((v.abs_rect.h > 0 && v.visible_rect.h * 2 < v.abs_rect.h) ||
         (v.abs_rect.w > 0 && v.visible_rect.w * 2 < v.abs_rect.w))
@@ -527,7 +531,51 @@ const MediaView* FrameHost::find_view(std::string_view view) const { return find
 
 const void* FrameHost::view_tag(std::string_view view) const {
     const MediaView* v = find_const(view);
-    return v ? v->tag : nullptr;
+    return v && !v->instances.empty() ? v->instances[0]->tag : nullptr;
+}
+
+const void* FrameHost::block_tag(std::string_view view, int index) {
+    MediaView* v = find(view);
+    if (!v || index < 0 || index > 255) return nullptr;
+    while ((int)v->instances.size() <= index) {
+        auto inst = std::make_unique<MediaInstance>();
+        inst->tag = inst.get();
+        inst->placement_id = (int)v->instances.size() + 1;
+        v->instances.push_back(std::move(inst));
+    }
+    return v->instances[(size_t)index]->tag;
+}
+
+void FrameHost::forget_placements(MediaView& view) {
+    for (auto& inst : view.instances) {
+        inst->placed = false;
+        inst->placement.valid = false;
+    }
+}
+
+/* The view-level rects follow one block: the focused one when there is one,
+ * else the visible block with the largest on-screen area, else the first. */
+void FrameHost::refresh_primary(MediaView& view) {
+    MediaInstance* best = nullptr;
+    if (view.focused && view.focused_instance >= 0 && view.focused_instance < (int)view.instances.size()) {
+        best = view.instances[(size_t)view.focused_instance].get();
+    }
+    if (best == nullptr || !best->visible) {
+        best = nullptr;
+        for (auto& inst : view.instances) {
+            if (!inst->visible) continue;
+            if (best == nullptr || inst->visible_rect.w * inst->visible_rect.h > best->visible_rect.w * best->visible_rect.h)
+                best = inst.get();
+        }
+    }
+    if (best == nullptr && !view.instances.empty()) best = view.instances[0].get();
+    view.visible = false;
+    view.abs_rect = {};
+    view.visible_rect = {};
+    if (best == nullptr) return;
+    view.visible = best->visible;
+    view.abs_rect = best->abs_rect;
+    view.visible_rect = best->visible_rect;
 }
 
 size_t FrameHost::held_bytes() const {
@@ -540,16 +588,20 @@ void FrameHost::update_geometry(const MediaGeometrySet& geometry) {
     for (auto& up : views_) {
         MediaView& v = *up;
         v.geometry_known = true;
-        const MediaGeometryEntry* entry = geometry.find(v.tag);
-        if (!entry) {
-            v.visible = false;
-            v.abs_rect = {};
-            v.visible_rect = {};
-        } else {
-            v.abs_rect = entry->abs_rect;
-            v.visible_rect = entry->abs_rect.intersect(entry->clip);
-            v.visible = v.visible_rect.w > 0 && v.visible_rect.h > 0;
+        for (auto& inst : v.instances) {
+            const MediaGeometryEntry* entry = geometry.find(inst->tag);
+            if (!entry) {
+                inst->visible = false;
+                inst->abs_rect = {};
+                inst->visible_rect = {};
+            } else {
+                inst->abs_rect = entry->abs_rect;
+                inst->visible_rect = entry->abs_rect.intersect(entry->clip);
+                inst->visible = inst->visible_rect.w > 0 && inst->visible_rect.h > 0;
+            }
         }
+        refresh_primary(v);
+        if (v.visible) v.ever_visible = true;
         /* A view the transcript scrolled out of the viewport cannot keep the
          * focus: the app's focus mirror is drained from take_unfocused(). */
         if (v.focused && !v.visible) {
@@ -599,7 +651,10 @@ bool FrameHost::open_view(std::string_view plugin, std::string_view view, std::s
     v->rows = std::max(1, rows);
     v->slot = slot;
     v->image_id = 1000 + slot;
-    v->tag = v.get();
+    auto inst = std::make_unique<MediaInstance>();
+    inst->tag = inst.get();
+    inst->placement_id = 1;
+    v->instances.push_back(std::move(inst));
     views_.push_back(std::move(v));
     return true;
 }
@@ -609,6 +664,11 @@ void FrameHost::layout_view(std::string_view view, int cols, int rows) {
     if (!v) return;
     v->cols = std::max(1, cols);
     v->rows = std::max(1, rows);
+}
+
+void FrameHost::drop_view(std::string_view view, std::string_view reason) {
+    if (const MediaView* v = find_const(view)) emit_close(*v, reason);
+    close_view(view);
 }
 
 void FrameHost::close_view(std::string_view view) {
@@ -641,8 +701,14 @@ void FrameHost::set_view_focus(MediaView& v, bool focused) {
 std::vector<std::string> FrameHost::focus_view_by_tag(const void* tag) {
     if (!tag) return {};
     MediaView* hit = nullptr;
+    int hit_index = -1;
     for (auto& up : views_) {
-        if (up->tag == tag) hit = up.get();
+        for (size_t i = 0; i < up->instances.size(); i++) {
+            if (up->instances[i]->tag == tag) {
+                hit = up.get();
+                hit_index = (int)i;
+            }
+        }
     }
     if (!hit) return {};
     std::vector<std::string> changed;
@@ -651,9 +717,11 @@ std::vector<std::string> FrameHost::focus_view_by_tag(const void* tag) {
         set_view_focus(*up, false);
         changed.push_back(up->id);
     }
+    hit->focused_instance = hit_index;
     if (!hit->focused) {
         set_view_focus(*hit, true);
     }
+    refresh_primary(*hit);
     changed.push_back(hit->id);
     return changed;
 }
@@ -715,25 +783,29 @@ void FrameHost::mark_repaint(const Rect& region) {
         MediaView& v = *up;
         const Rect r = v.abs_rect.intersect(region);
         if (r.w > 0 && r.h > 0) v.repaint_dirty = true;
+        for (auto& inst : v.instances) {
+            const Rect ir = inst->abs_rect.intersect(region);
+            if (ir.w > 0 && ir.h > 0) inst->repaint_dirty = true;
+        }
     }
 }
 
-bool FrameHost::compute_placement(const MediaView& view, MediaPlacement& out) const {
-    if (!view.visible) return false;
+bool FrameHost::compute_placement(const MediaInstance& inst, const MediaView& view, MediaPlacement& out) const {
+    if (!inst.visible) return false;
     MediaPlacement p;
-    p.cell_x = view.visible_rect.x;
-    p.cell_y = view.visible_rect.y;
-    p.cols = view.visible_rect.w;
-    p.rows = view.visible_rect.h;
-    const int left = view.visible_rect.x - view.abs_rect.x;
-    const int top = view.visible_rect.y - view.abs_rect.y;
-    const bool clipped = left > 0 || top > 0 || view.visible_rect.w < view.abs_rect.w ||
-                         view.visible_rect.h < view.abs_rect.h;
+    p.cell_x = inst.visible_rect.x;
+    p.cell_y = inst.visible_rect.y;
+    p.cols = inst.visible_rect.w;
+    p.rows = inst.visible_rect.h;
+    const int left = inst.visible_rect.x - inst.abs_rect.x;
+    const int top = inst.visible_rect.y - inst.abs_rect.y;
+    const bool clipped = left > 0 || top > 0 || inst.visible_rect.w < inst.abs_rect.w ||
+                         inst.visible_rect.h < inst.abs_rect.h;
     if (clipped && cw_ > 0 && ch_ > 0) {
         p.sx = left * cw_;
         p.sy = top * ch_;
-        p.sw = view.visible_rect.w * cw_;
-        p.sh = view.visible_rect.h * ch_;
+        p.sw = inst.visible_rect.w * cw_;
+        p.sh = inst.visible_rect.h * ch_;
         if (view.placed.width > 0 && view.placed.height > 0) {
             if (p.sx > view.placed.width) p.sx = view.placed.width;
             if (p.sy > view.placed.height) p.sy = view.placed.height;
@@ -773,6 +845,7 @@ FrameIngestResult FrameHost::ingest_image(std::string_view view, uint64_t frame,
                                           int rows) {
     MediaView* v = find(view);
     if (!v) return FrameIngestResult::NoView;
+    v->saw_frame = true;
 
     /* A frame for a terminal without graphics or a view that is not on screen
      * is dropped without holding bytes. */
@@ -931,27 +1004,33 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
             MediaView& v = *up;
             if (!v.ready_sent) continue;
             const MediaActivity next = activity_of(v);
-            if (next == v.activity) continue;
-            const MediaActivity prev = v.activity;
-            v.activity = next;
-            emit_activity(v, next);
-            if (next == MediaActivity::Hidden) {
-                /* Everything this view had queued for republish is moot while
-                 * it is off screen; resume asks again. */
-                v.refresh_requested = false;
-            } else if (prev == MediaActivity::Hidden) {
-                /* Resume: grant back the credit withheld while hidden, then ask
-                 * for a republish of the frame the producer already showed (tg
-                 * resets `shown`, so the same frame number comes again). */
+            if (next != v.activity) {
+                v.activity = next;
+                emit_activity(v, next);
+                if (next == MediaActivity::Hidden) {
+                    /* Everything this view had queued for republish is moot
+                     * while it is off screen; resume asks again. */
+                    v.refresh_requested = false;
+                }
+            }
+            /* A block appeared for the view (or scrolled back into view): grant
+             * back the credit withheld while it had none, then ask for a
+             * republish of the frame the producer already sent (tg resets
+             * `shown`, so the same frame number comes again). This is the
+             * geometry edge, not the activity edge: a view with no block yet
+             * keeps the visible activity so tg renders it for a snapshot, and
+             * still needs the credit and the republish once a block shows it. */
+            if (v.visible && !v.was_visible) {
                 if (v.credit_withheld) {
                     emit_credit(v);
                     v.credit_withheld = false;
                 }
-                if (v.has_shown && !v.refresh_requested) {
+                if ((v.has_shown || v.saw_frame) && !v.refresh_requested) {
                     emit_refresh(v);
                     v.refresh_requested = true;
                 }
             }
+            v.was_visible = v.visible;
         }
     }
 
@@ -1029,7 +1108,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
             if (v.image_present && (!v.visible || !caps_.graphics_kitty)) {
                 writer.text(delete_image(v.image_id));
                 v.image_present = false;
-                v.placement.valid = false;
+                forget_placements(v);
             }
         }
     }
@@ -1047,7 +1126,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
                 v.pending_frame = 0;
             }
             v.placed = ImageBuffer{};
-            v.placement.valid = false;
+            forget_placements(v);
             v.state = MediaViewState::Hidden;
             continue;
         }
@@ -1061,7 +1140,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
                 v.credit_withheld = true;
             }
             v.refresh_requested = false;
-            v.placement.valid = false;
+            forget_placements(v);
             v.state = MediaViewState::Hidden;
             continue;
         }
@@ -1071,7 +1150,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
             if (v.image_present) {
                 writer.text(delete_image(v.image_id));
                 v.image_present = false;
-                v.placement.valid = false;
+                forget_placements(v);
             }
             const ImageBuffer& next = v.pending;
             writer.text(transmit_png(v.image_id, next.base64));
@@ -1095,27 +1174,40 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
             v.image_present = true;
             transmitted_now = true;
             v.repaint_dirty = true;
-        } else if (!v.image_present && v.placed.empty() && v.generation > 0 && !v.has_pending &&
+        } else if (!v.image_present && v.placed.empty() && (v.generation > 0 || v.saw_frame) && !v.has_pending &&
                    !v.refresh_requested) {
             emit_refresh(v);
             v.refresh_requested = true;
         }
 
         if (v.image_present) {
-            MediaPlacement p;
-            if (!compute_placement(v, p)) {
-                v.placement.valid = false;
-            } else {
-                if (transmitted_now || !(p == v.placement) || v.repaint_dirty) {
-                    writer.to(p.cell_y, p.cell_x);
-                    writer.text(place(v.image_id, v.placement_id, p.cols, p.rows, p.sx, p.sy, p.sw, p.sh));
-                    v.placement = p;
+            bool any_live = false;
+            for (auto& inst : v.instances) {
+                MediaPlacement p;
+                if (!compute_placement(*inst, v, p)) {
+                    /* Off screen: take its placement down, keep the image for
+                     * the blocks that are still visible. */
+                    if (inst->placed) {
+                        writer.text(delete_placement(v.image_id, inst->placement_id));
+                        inst->placed = false;
+                        inst->placement.valid = false;
+                    }
+                    inst->repaint_dirty = false;
+                    continue;
                 }
-                v.state = MediaViewState::Live;
+                if (transmitted_now || !inst->placed || !(p == inst->placement) || inst->repaint_dirty) {
+                    writer.to(p.cell_y, p.cell_x);
+                    writer.text(place(v.image_id, inst->placement_id, p.cols, p.rows, p.sx, p.sy, p.sw, p.sh));
+                    inst->placement = p;
+                    inst->placed = true;
+                }
+                inst->repaint_dirty = false;
+                any_live = true;
             }
             v.repaint_dirty = false;
+            v.state = any_live ? MediaViewState::Live : MediaViewState::Hidden;
         } else {
-            v.placement.valid = false;
+            forget_placements(v);
         }
         if (transmitted_now) v.fps_frames++;
     }
@@ -1136,7 +1228,7 @@ bool FrameHost::forget_images() {
     for (auto& up : views_) {
         if (up->image_present) any = true;
         up->image_present = false;
-        up->placement.valid = false;
+        forget_placements(*up);
     }
     return any;
 }

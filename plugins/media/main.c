@@ -1126,19 +1126,27 @@ static cJSON *manifest(void) {
             int open;
         } kTools[] = {
             {"media_chart",
-             "Render an ECharts option as a chart view in the transcript (needs tgk's tg). Pass snapshot: true to get "
-             "the rendered chart back as an image.",
+             "Open an ECharts chart as a view for the user (needs tgk's tg). The view is shown only where your reply "
+             "embeds it: write ![title](media:<view-id>) in your final answer, with the view id from this call's "
+             "reply (e.g. chart-1). A view your reply never embeds is closed when the turn ends. Pass snapshot: true "
+             "to get the rendered chart back as an image so you can check it.",
              "spec", "object", "ECharts option: a JSON object, or a JSON string holding one", 1},
             {"media_web",
-             "Open a web page as a view in the transcript (needs tgk's tg). Pass snapshot: true to get the rendered "
-             "page back as an image.",
+             "Open a web page as a view for the user (needs tgk's tg). The view is shown only where your reply embeds "
+             "it: write ![title](media:<view-id>) in your final answer, with the view id from this call's reply "
+             "(e.g. web-1). A view your reply never embeds is closed when the turn ends. Pass snapshot: true to get "
+             "the rendered page back as an image so you can check it.",
              "url", "string", "Page URL (http:// or https://)", 1},
             {"media_image",
-             "Show an image file as a view in the transcript (needs tgk's tg). Pass snapshot: true to get the rendered "
-             "view back as an image.",
+             "Open an image file as a view for the user (needs tgk's tg). The view is shown only where your reply "
+             "embeds it: write ![title](media:<view-id>) in your final answer, with the view id from this call's "
+             "reply (e.g. image-1). A view your reply never embeds is closed when the turn ends. Pass snapshot: true "
+             "to get the rendered view back as an image so you can check it.",
              "path", "string", "Path to an image file, relative to the working directory or absolute", 1},
-            {"media_close", "Close a media view opened with media_chart, media_web or media_image.", "view", "string",
-             "View id from the open reply, e.g. chart-1", 0},
+            {"media_close",
+             "Close a media view opened with media_chart, media_web or media_image; the blocks showing it leave the "
+             "transcript.",
+             "view", "string", "View id from the open reply, e.g. chart-1", 0},
         };
         for (size_t i = 0; i < sizeof(kTools) / sizeof(kTools[0]); i++) {
             cJSON *tool = cJSON_CreateObject();

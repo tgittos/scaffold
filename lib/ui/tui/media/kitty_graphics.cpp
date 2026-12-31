@@ -82,6 +82,10 @@ std::string delete_image(int image_id) {
 
 std::string delete_all() { return apc("a=d,q=2,d=A"); }
 
+std::string delete_placement(int image_id, int placement_id) {
+    return apc("a=d,q=2,d=i,i=" + std::to_string(image_id) + ",p=" + std::to_string(placement_id));
+}
+
 std::string place(int image_id, int placement_id, int cols, int rows, int src_x, int src_y, int src_w, int src_h) {
     std::string control = "a=p,q=2,i=" + std::to_string(image_id) + ",p=" + std::to_string(placement_id) +
                           ",c=" + std::to_string(cols) + ",r=" + std::to_string(rows);

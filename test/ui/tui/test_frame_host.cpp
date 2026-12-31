@@ -291,7 +291,7 @@ static void test_lifecycle_probe_gating_and_ack_timing(void) {
     const MediaView* view = host.find_view("v1");
     TEST_ASSERT_TRUE(view != nullptr);
     TEST_ASSERT_TRUE(view->has_pending);
-    TEST_ASSERT_FALSE(view->placement.valid);
+    TEST_ASSERT_FALSE(view->instances[0]->placement.valid);
 
     // The plan transmits and places; the ack is queued only after that write.
     const std::string expected = transmit_png(1000, ref.base64) + "\x1b[1;1H" + place(1000, 1, 40, 20);
@@ -327,11 +327,14 @@ static void test_hidden_view_frame_is_dropped_without_placement(void) {
     MediaGeometrySet geo;
     TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
 
-    // Opened off-screen: ready is sent, then activity hidden.
+    /* No block yet: the view opens visible and stays that way, so tg renders
+     * it at the visible rate for a snapshot taken before the reply embeds it;
+     * no media/activity line is sent. */
     resolve_kitty(host, geo);
-    TEST_ASSERT_EQUAL_INT(1, cap.count("media/activity"));
-    TEST_ASSERT_TRUE(contains(*cap.find("media/activity"), "\"activity\":\"hidden\""));
+    TEST_ASSERT_EQUAL_INT(0, cap.count("media/activity"));
+    TEST_ASSERT_EQUAL_INT(1, cap.count("media/ready"));
 
+    /* A frame for a view with no block is dropped, its credit withheld. */
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedHidden,
                           (int)host.ingest_image("v1", 1, png_buffer(400, 400), 40, 20));
     std::vector<MediaAck> acks = host.take_acks();
@@ -341,23 +344,28 @@ static void test_hidden_view_frame_is_dropped_without_placement(void) {
     TEST_ASSERT_FALSE(acks[0].credit);
     TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
 
-    // Visible: frame places, then hiding deletes its image.
+    /* The block appears: the withheld credit is granted back and a republish
+     * is asked for the frame that was dropped, with no activity line (the
+     * view never stopped being visible). */
     show_view(host, geo);
     pump_once(host, 90, geo);
-    TEST_ASSERT_EQUAL_INT(2, cap.count("media/activity"));
-    TEST_ASSERT_NOT_NULL(find_note(cap, "\"activity\":\"visible\""));
-    // The hidden drop withheld credit, so becoming visible grants it back.
+    TEST_ASSERT_EQUAL_INT(0, cap.count("media/activity"));
     TEST_ASSERT_EQUAL_INT(1, cap.count("media/credit"));
     TEST_ASSERT_TRUE(contains(*cap.find("media/credit"),
                               "{\"jsonrpc\":\"2.0\",\"method\":\"media/credit\",\"params\":{\"view\":\"v1\"}}"));
+    TEST_ASSERT_EQUAL_INT(1, cap.count("media/refresh"));
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
                           (int)host.ingest_image("v1", 2, png_buffer(400, 400), 40, 20));
     TEST_ASSERT_TRUE(contains(plan_once(host, geo), "\x1b_Ga=p,"));
     acks = host.take_acks();
     TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 2 && acks[0].shown && acks[0].credit);
 
+    /* Scrolled out of the viewport: now hidden, the image deleted, frames
+     * dropped again. */
     geo.clear();
     pump_once(host, 100, geo);
+    TEST_ASSERT_EQUAL_INT(1, cap.count("media/activity"));
+    TEST_ASSERT_TRUE(contains(*cap.find("media/activity"), "\"activity\":\"hidden\""));
     TEST_ASSERT_EQUAL_STRING(delete_image(1000).c_str(), plan_once(host, geo).c_str());
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedHidden,
                           (int)host.ingest_image("v1", 3, png_buffer(400, 400), 40, 20));
@@ -604,7 +612,7 @@ static void test_partial_clip_trims_placement_and_source_rect(void) {
     const std::string out = plan_once(host, geo);
     const std::string suffix = "\x1b[6;3H" + place(1000, 1, 40, 10, 0, 0, 400, 200);
     TEST_ASSERT_EQUAL_INT(0, (int)out.compare(out.size() - suffix.size(), suffix.size(), suffix));
-    const MediaPlacement& p = host.find_view("v1")->placement;
+    const MediaPlacement& p = host.find_view("v1")->instances[0]->placement;
     TEST_ASSERT_TRUE(p.valid);
     TEST_ASSERT_EQUAL_INT(2, p.cell_x);
     TEST_ASSERT_EQUAL_INT(5, p.cell_y);
@@ -1478,9 +1486,60 @@ static void test_reenter_after_resize_emits_one_fresh_resize(void) {
     TEST_ASSERT_TRUE(contains(cap.notes[cap.notes.size() - 1].second, "\"method\":\"media/refresh\""));
 }
 
+/* The same view embedded twice: one image, two placements (p=1, p=2), each
+ * tracked on its own. A block that leaves the screen takes only its own
+ * placement down; the other keeps showing the image. */
+static void test_one_view_in_two_blocks_places_twice(void) {
+    auto has = [](const std::string& s, const std::string& needle) { return s.find(needle) != std::string::npos; };
+    FrameHost host(MediaHostConfig{.terminal_graphics = true}, MediaTransport{});
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 20, 6));
+    const void* first = host.view_tag("v1");
+    const void* second = host.block_tag("v1", 1);
+    TEST_ASSERT_NOT_NULL(first);
+    TEST_ASSERT_NOT_NULL(second);
+    TEST_ASSERT_TRUE(first != second);
+
+    MediaGeometrySet geo;
+    geo.add(first, {0, 0, 20, 6}, {0, 0, 80, 40});
+    geo.add(second, {0, 10, 20, 6}, {0, 0, 80, 40});
+    resolve_kitty(host, geo);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(200, 120), 20, 6));
+    const std::string out = plan_once(host, geo);
+    TEST_ASSERT_TRUE(has(out, transmit_png(1000, "AAAA")));
+    TEST_ASSERT_TRUE(has(out, "\x1b[1;1H" + place(1000, 1, 20, 6)));
+    TEST_ASSERT_TRUE(has(out, "\x1b[11;1H" + place(1000, 2, 20, 6)));
+    TEST_ASSERT_TRUE(host.find_view("v1")->instances[0]->placed);
+    TEST_ASSERT_TRUE(host.find_view("v1")->instances[1]->placed);
+
+    /* The second block scrolls off: its placement is deleted, the first stays
+     * (the image is not retransmitted or deleted). */
+    MediaGeometrySet only_first;
+    only_first.add(first, {0, 0, 20, 6}, {0, 0, 80, 40});
+    const std::string out2 = plan_once(host, only_first);
+    TEST_ASSERT_TRUE(out2.find(delete_placement(1000, 2)) != std::string::npos);
+    TEST_ASSERT_FALSE(out2.find(delete_image(1000)) != std::string::npos);
+    TEST_ASSERT_FALSE(out2.find(place(1000, 2, 20, 6)) != std::string::npos);
+    TEST_ASSERT_FALSE(out2.find(place(1000, 1, 20, 6)) != std::string::npos);
+    TEST_ASSERT_TRUE(host.find_view("v1")->instances[0]->placed);
+    TEST_ASSERT_FALSE(host.find_view("v1")->instances[1]->placed);
+    /* Still visible through its first block. */
+    TEST_ASSERT_TRUE(host.find_view("v1")->visible);
+
+    /* Both off screen: the view is hidden and the image (and with it every
+     * placement) is deleted. */
+    MediaGeometrySet none;
+    const std::string out3 = plan_once(host, none);
+    TEST_ASSERT_TRUE(out3.find(delete_image(1000)) != std::string::npos);
+    TEST_ASSERT_FALSE(host.find_view("v1")->visible);
+    TEST_ASSERT_FALSE(host.find_view("v1")->instances[0]->placed);
+    TEST_ASSERT_FALSE(host.find_view("v1")->instances[1]->placed);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_lifecycle_probe_gating_and_ack_timing);
+    RUN_TEST(test_one_view_in_two_blocks_places_twice);
     RUN_TEST(test_hidden_view_frame_is_dropped_without_placement);
     RUN_TEST(test_superseded_pending_frame_acked_false_true);
     RUN_TEST(test_close_with_pending_acks_false_false_and_deletes);

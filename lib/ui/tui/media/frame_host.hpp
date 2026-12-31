@@ -160,8 +160,25 @@ struct MediaAck {
     bool credit = false;
 };
 
+/* One block showing a view: the same view can be embedded in more than one
+ * place (the model may reference it twice), and each block gets its own tag,
+ * rect, visibility and placement. `tag` is the stable pointer the app puts on
+ * the block's Box (FrameHost::block_tag). */
+struct MediaInstance {
+    const void* tag = nullptr;
+    Rect abs_rect;
+    Rect visible_rect;
+    bool visible = false;
+    MediaPlacement placement;
+    int placement_id = 1;
+    bool placed = false;         // its placement is on the terminal
+    bool repaint_dirty = false;  // cells inside it were rewritten
+};
+
 /* One open media view. The public fields are the planner's state; the rest
- * track what the terminal currently holds. */
+ * track what the terminal currently holds. The view-level rects and
+ * `visible` mirror its primary block (the focused one, else the most visible
+ * one), so activity and input keep one rect per view. */
 struct MediaView {
     std::string id;
     std::string plugin;
@@ -175,20 +192,27 @@ struct MediaView {
     uint64_t pending_frame = 0;
     bool focused = false;
     MediaCaps caps;
-    MediaPlacement placement;
-    const void* tag = nullptr;  // stable; MediaGeometryEntry.tag matches this
+    /* The blocks showing this view, in transcript order; instance 0 exists
+     * from open_view() so view_tag() is never null for an open view. */
+    std::vector<std::unique_ptr<MediaInstance>> instances;
+    int focused_instance = -1;  // block that was clicked while focused
 
     int slot = 0;
     int image_id = 1000;
-    int placement_id = 1;
     bool has_pending = false;
     bool ready_sent = false;
     bool image_present = false;
     MediaActivity activity = MediaActivity::Visible;  // last emitted
     bool has_shown = false;        // a placement was acked shown:true once
+    bool saw_frame = false;        // a frame arrived (even if dropped as hidden)
+    bool was_visible = false;      // last pump()'s visibility, for the resume edge
     bool credit_withheld = false;  // last ack withheld credit; media/credit is owed
     bool geometry_known = false;
     bool visible = false;
+    /* A block has been on screen at least once: until then the view counts as
+     * visible to its producer, so tg renders it for a snapshot taken before
+     * the reply that embeds it. */
+    bool ever_visible = false;
     Rect abs_rect;
     Rect visible_rect;
     uint64_t placed_seq = 0;
@@ -241,6 +265,9 @@ public:
                    std::string_view kind = {});
     void layout_view(std::string_view view, int cols, int rows);
     void close_view(std::string_view view);
+    /* Close one view and tell its plugin (media/close with `reason`), queuing
+     * its image for deletion: the view is gone from both sides. */
+    void drop_view(std::string_view view, std::string_view reason);
     void set_focused(std::string_view view, bool focused);
     FrameIngestResult ingest_image(std::string_view view, uint64_t frame, ImageBuffer buffer, int cols, int rows);
     FrameIngestResult ingest_png_frame(std::string_view view, uint64_t frame, std::string_view base64, int width,
@@ -310,7 +337,12 @@ public:
     size_t held_bytes() const;
     size_t view_count() const { return views_.size(); }
     const MediaView* find_view(std::string_view view) const;
+    /* The tag of the view's first block: the same as block_tag(view, 0). */
     const void* view_tag(std::string_view view) const;
+    /* The tag for the view's block `index` (0-based, in transcript order),
+     * creating the instance when the app renders a new block. nullptr when
+     * no such view is open. */
+    const void* block_tag(std::string_view view, int index);
 
 private:
     MediaView* find(std::string_view view);
@@ -328,7 +360,11 @@ private:
     void emit_ready(const MediaView& view) const;
     void emit_theme(const std::string& plugin, const MediaTheme& theme) const;
     bool within_budget(const MediaView& incoming_view, size_t incoming_bytes);
-    bool compute_placement(const MediaView& view, MediaPlacement& out) const;
+    bool compute_placement(const MediaInstance& inst, const MediaView& view, MediaPlacement& out) const;
+    /* Drop every instance's placement record: the image they placed is gone. */
+    static void forget_placements(MediaView& view);
+    /* Make the view-level rects and `visible` follow its primary block. */
+    void refresh_primary(MediaView& view);
 
     MediaHostConfig cfg_;
     MediaTransport transport_;

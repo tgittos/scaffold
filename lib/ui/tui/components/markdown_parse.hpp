@@ -54,7 +54,15 @@ struct MdRule {
     bool operator==(const MdRule&) const = default;
 };
 
-using MdBlock = std::variant<MdParagraph, MdHeading, MdListItem, MdCodeLine, MdTable, MdQuote, MdRule>;
+/* A line of its own, `![title](media:<view-id>)`: the model's reply embeds a
+ * live media view there. `title` is the alt text, empty when absent. */
+struct MdMedia {
+    std::string view;
+    std::string title;
+    bool operator==(const MdMedia&) const = default;
+};
+
+using MdBlock = std::variant<MdParagraph, MdHeading, MdListItem, MdCodeLine, MdTable, MdQuote, MdRule, MdMedia>;
 
 /* Incremental markdown: bytes arrive in any split, and a block is handed
  * out once no later input can change it. */

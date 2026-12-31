@@ -337,7 +337,7 @@ static void test_four_view_cap(void) {
     /* Each live view keeps its slot's image id (1000..1003), placement 1. */
     TEST_ASSERT_EQUAL_INT(1000, host.find_view("v1")->image_id);
     TEST_ASSERT_EQUAL_INT(1003, host.find_view("v4")->image_id);
-    TEST_ASSERT_EQUAL_INT(1, host.find_view("v4")->placement_id);
+    TEST_ASSERT_EQUAL_INT(1, host.find_view("v4")->instances[0]->placement_id);
 }
 
 static void test_close_all_views_sends_close_and_deletes_images(void) {
@@ -400,8 +400,16 @@ struct Scene {
         r->render(create(App, AppProps{.store = store.get(), .fullscreen = true}));
     }
 
+    /* A turn whose reply embeds the view: the block exists only where the
+     * reply puts it. */
     void open() {
-        store->dispatch([](AppState& s) { reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0); });
+        store->dispatch([](AppState& s) {
+            reduce(s, ev::TurnStart{TurnKind::User, "show"}, 0);
+            reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0);
+            reduce(s, ev::TextDelta{"![Chart](media:v1)\n"}, 0);
+            reduce(s, ev::RoundEnd{1, 1}, 0);
+            reduce(s, ev::TurnEnd{}, 0);
+        });
         r->advance(0);
         r->keys("\x1b_Gi=31;OK\x1b\\");
     }
@@ -577,11 +585,7 @@ static void test_root_click_outside_unfocuses_and_reducer_tracks_focus(void) {
     s.click(35, 9);
     TEST_ASSERT_FALSE(s.host.find_view("v1")->focused);
     TEST_ASSERT_FALSE(s.store->state().focused_view.has_value());
-    bool item_focused = true;
-    for (const TranscriptItem& it : s.store->state().transcript) {
-        if (it.kind == ItemKind::Media && it.media) item_focused = it.media->focused;
-    }
-    TEST_ASSERT_FALSE(item_focused);
+    TEST_ASSERT_FALSE(s.store->state().media_views.at("v1").focused);
 
     /* Closing the focused view also clears focused_view (the /clear path
        closes every view through the same reducer event). */

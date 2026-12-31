@@ -696,8 +696,9 @@ void ui_media_close_all(const char* reason) {
         ids = host->close_all_views(reason != nullptr ? reason : "");
     }
     /* Outside the lock: dispatch() takes it again. The frame host already
-     * sent media/close; each event drops the block from the transcript, and
-     * close_view() on an already-closed view is a no-op. */
+     * sent media/close; each event forgets the view (the reply blocks that
+     * embedded it stop drawing), and close_view() on an already-closed view
+     * is a no-op. */
     for (const std::string& id : ids) dispatch(ev::MediaClose{id, ""});
 }
 

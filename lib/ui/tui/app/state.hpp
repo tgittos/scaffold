@@ -17,11 +17,13 @@ namespace tui::app {
 
 enum class TurnKind { User, Continue, Unsaved };
 enum class Level { Info, Warn, Error };
-enum class ItemKind { UserMessage, Thinking, Answer, ToolGroup, Notice, Error, CommandOutput, Table, Media };
+enum class ItemKind { UserMessage, Thinking, Answer, ToolGroup, Notice, Error, CommandOutput, Table };
 
-/* One media view's transcript block. The pixels live in the FrameHost; this
- * is what the view draws and where it goes in the transcript. `status` is the
- * plugin's capability status as last reported by media/status. */
+/* One open media view. The pixels live in the FrameHost; the transcript shows
+ * the view where a reply embeds it (`![title](media:<view_id>)`), not here.
+ * `status` is the plugin's capability status as last reported by media/status;
+ * `opened_turn` is the turn it was opened in (0 outside a turn), and
+ * `referenced` says a reply block has embedded it. */
 struct MediaItem {
     std::string view_id;
     std::string plugin;
@@ -30,6 +32,8 @@ struct MediaItem {
     std::string title;
     bool focused = false;
     std::string status;
+    bool referenced = false;
+    uint64_t opened_turn = 0;
     bool operator==(const MediaItem&) const = default;
 };
 
@@ -49,7 +53,6 @@ struct TranscriptItem {
     Level level = Level::Info;
     bool err = false;  // belongs on stderr
     std::optional<TableProps> table;  // ItemKind::Table
-    std::optional<MediaItem> media;   // ItemKind::Media
     uint64_t seq = 0;                 // insertion order: a plain sink skips what it wrote
 };
 
@@ -103,7 +106,12 @@ struct AppState {
      * owned. NULL under the plain sink without a frame host: blocks then
      * draw their text fallback and frames are dropped. */
     tui::FrameHost* media_host = nullptr;
+    /* The open media views, by view id: a view exists from media/open until
+     * media/close (or the end of the turn it was opened in, when no reply
+     * embedded it). Reply blocks draw themselves from this and the host. */
+    std::map<std::string, MediaItem> media_views;
     std::map<std::string, MediaCapability> media_capabilities;  // by plugin
+    uint64_t turn_seq = 0;  // counts turns: a view records the one it opened in
     /* The media view holding input focus (exclusive), as last reported by
      * ev::MediaFocus: key, paste and mouse events inside its rect go to its
      * plugin as media/input. Empty when no view is focused. */

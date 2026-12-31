@@ -39,10 +39,6 @@ void append_units(const TranscriptItem& it, size_t i, std::vector<Unit>& out) {
         out.push_back({i, 0});
         return;
     }
-    if (it.kind == ItemKind::Media) {
-        out.push_back({i, 0});
-        return;
-    }
     size_t start = 0;
     for (size_t k = 0;; k++) {
         const size_t nl = it.text.find('\n', start);
@@ -118,18 +114,21 @@ Element text_line(const TranscriptItem& it, const std::string& line) {
     }
 }
 
-/* One media block. Its pixels, focus and geometry tag belong to the frame
- * host; without one (the plain sink) the block shows its text fallback. */
-Element media_element(const AppState& s, const MediaItem& m) {
+/* One media block: a reply's `![title](media:<view>)`, `instance` counting
+ * the blocks of that view before it (the same view may be embedded twice, and
+ * the host places each block separately). Its pixels, focus and geometry tag
+ * belong to the frame host; without one (the plain sink) the block is its
+ * text fallback, drawn by render_block. Empty when the view is not open. */
+Element media_element(const AppState& s, const MediaItem& m, int instance) {
     MediaBlockProps p;
     p.title = m.title;
     p.cols = m.cols;
     p.rows = m.rows;
     p.focused = m.focused;
     p.graphics_supported = false;
-    const FrameHost* host = s.media_host;
+    FrameHost* host = s.media_host;
     if (host != nullptr) {
-        p.tag = host->view_tag(m.view_id);
+        p.tag = host->block_tag(m.view_id, instance);
         if (const MediaView* v = host->find_view(m.view_id)) {
             p.focused = v->focused;
             p.has_frame = v->generation > 0;
@@ -138,7 +137,19 @@ Element media_element(const AppState& s, const MediaItem& m) {
          * the block shows `loading…` until then. */
         p.graphics_supported = host->probe_state() != ProbeState::None;
     }
-    return MediaBlock(std::move(p), "media:" + m.view_id);
+    return MediaBlock(std::move(p), "media:" + m.view_id + "#" + std::to_string(instance));
+}
+
+/* How many answer blocks before unit `i` already embed `view`. */
+int media_instance_of(const AppState& s, const std::vector<Unit>& units, size_t i, const std::string& view) {
+    int n = 0;
+    for (size_t k = 0; k < i; k++) {
+        const TranscriptItem& it = s.transcript[units[k].item];
+        if (it.kind != ItemKind::Answer) continue;
+        const auto* m = std::get_if<MdMedia>(&it.blocks[units[k].part]);
+        if (m != nullptr && m->view == view) n++;
+    }
+    return n;
 }
 
 int margin_between(const AppState& s, const Unit* prev, const Unit& u) {
@@ -161,18 +172,36 @@ Element render_unit(const AppState& s, const std::vector<Unit>& units, size_t i,
     const Unit& u = units[i];
     const TranscriptItem& it = s.transcript[u.item];
     Element e;
+    bool hidden = false;
     if (has_blocks(it.kind)) {
         const MdBlock& b = it.blocks[u.part];
-        const auto* code = std::get_if<MdCodeLine>(&b);
-        if (code && code->pos == MdCodeLine::Open) fences[u.item] = HighlightState{};
-        e = render_block(b, code ? &fences[u.item] : nullptr, token_of(it.kind));
+        if (const auto* m = std::get_if<MdMedia>(&b)) {
+            /* A view is shown only by an answer embedding it: in the thinking
+             * trace (or with no host, where the plain sink has already drawn
+             * the text fallback) it takes no space at all. */
+            if (it.kind != ItemKind::Answer) {
+                hidden = true;
+            } else if (s.media_host == nullptr) {
+                e = render_block(b, nullptr, token_of(it.kind));  // no host: the text fallback
+            } else {
+                const auto it_view = s.media_views.find(m->view);
+                if (it_view == s.media_views.end()) {
+                    hidden = true;  // closed, or never opened
+                } else {
+                    e = media_element(s, it_view->second, media_instance_of(s, units, i, m->view));
+                }
+            }
+        } else {
+            const auto* code = std::get_if<MdCodeLine>(&b);
+            if (code && code->pos == MdCodeLine::Open) fences[u.item] = HighlightState{};
+            e = render_block(b, code ? &fences[u.item] : nullptr, token_of(it.kind));
+        }
     } else if (it.kind == ItemKind::Table) {
         e = Table(*it.table);
-    } else if (it.kind == ItemKind::Media) {
-        if (it.media) e = media_element(s, *it.media);
     } else {
         e = text_line(it, it.text.substr(u.offset, u.length));
     }
+    if (hidden) return Element{};
     return with_margin(std::move(e), margin_between(s, i > 0 ? &units[i - 1] : nullptr, u));
 }
 
@@ -358,11 +387,12 @@ Element App(const AppProps& p, Hooks& h) {
             row_chunks.rendered++;
             dirty = true;
         }
-        /* A media item's frame, focus and layout change without its unit
+        /* A media block's frame, focus and layout change without its unit
          * moving, so its row renders again every pass and the chunk holding
          * it is rebuilt. */
         for (size_t i = 0; i < units.size(); i++) {
-            if (s.transcript[units[i].item].kind != ItemKind::Media) continue;
+            const TranscriptItem& it = s.transcript[units[i].item];
+            if (!has_blocks(it.kind) || !std::holds_alternative<MdMedia>(it.blocks[units[i].part])) continue;
             row_chunks.rows[i] = render_unit(s, units, i, *fences);
             const size_t chunk = i / kChunkRows;
             if ((chunk + 1) * kChunkRows <= row_chunks.rendered && chunk < row_chunks.full.size())
@@ -403,7 +433,22 @@ Element App(const AppProps& p, Hooks& h) {
             margin = li.kind == kind && last->item >= s.turn_first_item ? markdown_gap(li.blocks[last->part], *tail)
                                                                         : gap(li.kind, kind);
         }
-        rows.push_back(with_margin(render_block(*tail, nullptr, token_of(kind)), margin));
+        /* An answer that is embedding a view shows the live block as soon as
+         * the line is complete, before it is committed. */
+        Element tail_row;
+        const auto* media_ref = std::get_if<MdMedia>(&*tail);
+        if (media_ref != nullptr) {
+            if (kind == ItemKind::Answer && s.media_host != nullptr) {
+                const auto it_view = s.media_views.find(media_ref->view);
+                if (it_view != s.media_views.end()) {
+                    const int instance = media_instance_of(s, units, units.size(), media_ref->view);
+                    tail_row = media_element(s, it_view->second, instance);
+                }
+            }
+        } else {
+            tail_row = render_block(*tail, nullptr, token_of(kind));
+        }
+        if (tail_row) rows.push_back(with_margin(std::move(tail_row), margin));
     }
     for (const ToolActivity& t : s.tools)
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));

@@ -33,6 +33,8 @@ std::vector<std::string> chunk_base64(std::string_view base64, size_t max_chunk 
 std::string transmit_png(int image_id, std::string_view base64);
 
 std::string delete_image(int image_id);
+/* One placement of an image (a=p's p=): the image itself stays. */
+std::string delete_placement(int image_id, int placement_id);
 std::string delete_all();
 
 /* a=p with p always present; x/y/w/h (source pixel rect) only when both
