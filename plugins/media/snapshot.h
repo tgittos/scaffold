@@ -20,11 +20,21 @@
  * malformed string (bad length, stray character or misplaced padding). */
 unsigned char *snapshot_base64_decode(const char *text, size_t *out_len);
 
+/* The 8 bytes every PNG starts with. */
+extern const unsigned char SNAPSHOT_PNG_SIGNATURE[8];
+
+/* True when `data` (`len` bytes) starts with the PNG signature. */
+int snapshot_is_png(const unsigned char *data, size_t len);
+
 /* Decode `b64` and write it to `<dir>/<view>-<request>.png` (the dir is
  * created on demand as 0700, the file as 0600). `out_path` receives the full
- * path. Returns 0 on success, -1 otherwise. */
+ * path. A payload that does not start with the PNG signature is refused
+ * before any file is created, so a non-PNG `png` field never becomes an
+ * `image.path` the core sends to the model as `image/png`. Returns 0 on
+ * success, -1 otherwise, with a one-line reason in `err` when it is non-NULL
+ * and `errlen` is non-zero. */
 int snapshot_write_b64(const char *dir, const char *view, int request, const char *b64, char *out_path,
-                       size_t out_path_len);
+                       size_t out_path_len, char *err, size_t errlen);
 
 /* The result text the model receives, a malloc'd JSON string:
  * {"view":…,"image":{"path":…},"width":W,"height":H}. */

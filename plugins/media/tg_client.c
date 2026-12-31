@@ -378,8 +378,12 @@ static void child_gone(TgClient *c) {
 void tg_client_pump(TgClient *c) {
     if (!tg_client_running(c)) return;
     for (;;) {
-        if (c->len + 1 >= c->cap && !c->skipping) {
-            if (c->cap >= TG_LINE_CAP) {
+        if (c->len + 1 >= c->cap) {
+            if (c->skipping) {
+                /* Still discarding an over-long line: empty the buffer so the
+                 * read below has room, and keep scanning for its newline. */
+                c->len = 0;
+            } else if (c->cap >= TG_LINE_CAP) {
                 log_note(c, "media: tg serve sent a line over %u bytes; dropped", (unsigned)TG_LINE_CAP);
                 c->skipping = 1;
                 c->len = 0;

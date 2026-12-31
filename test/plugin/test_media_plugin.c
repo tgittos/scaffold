@@ -15,12 +15,20 @@
  * nothing at all) and checks the PNG file the plugin wrote and the image.path
  * JSON it replied with.
  *
+ * A graphics:none `media/ready` (the interactive plain sink) is covered too:
+ * a live view spawns no tg serve, and a `snapshot: true` call spawns tg with
+ * activity `hidden` and sends no layout, frame or ack.
+ *
  * The frames fake_tg serves are generated 1200x12 PNGs (fixtures/media/
  * fake_png.h): their base64 is 76,908 chars, over the plugin's 64 KiB
  * TG_LINE_START, so every frame here rides the line buffer's growth path and
  * is checked to arrive byte for byte. One test asks for a 1200x1400 frame
  * instead, whose base64 is over the plugin's 8 MiB TG_LINE_CAP, and checks
- * that line is dropped and the client carries on.
+ * that line is dropped and the client carries on; another asks for a
+ * 2400x1400 one, whose skipped remainder is itself over the buffer, and checks
+ * the reader resyncs on its newline rather than taking a zero-byte read for
+ * EOF. One snapshot is answered with a `png` that is not a PNG, which must be
+ * refused without writing a file.
  */
 #define _GNU_SOURCE
 #include "unity/unity.h"
@@ -66,6 +74,7 @@ static char g_fake_frame[32];
 /* fake_tg modes for the next plugin_start(). */
 static int g_fake_no_snapshot;
 static int g_fake_no_frame;
+static int g_fake_snapshot_non_png;
 /* The hard limits this process (and so every plugin child it forks) starts
  * with: -1 for unlimited. A runner may cap them, so the raised soft limits
  * are checked against these rather than assumed to be unlimited. */
@@ -207,6 +216,7 @@ void setUp(void) {
     g_fake_frame[0] = '\0';
     g_fake_no_snapshot = 0;
     g_fake_no_frame = 0;
+    g_fake_snapshot_non_png = 0;
     g_hard_cpu = hard_limit_of(RLIMIT_CPU);
     g_hard_as = hard_limit_of(RLIMIT_AS);
     g_hard_fsize = hard_limit_of(RLIMIT_FSIZE);
@@ -335,6 +345,7 @@ static void plugin_start(Plugin *p, int with_tg) {
         if (g_fake_frame[0] != '\0') setenv("FAKE_TG_FRAME", g_fake_frame, 1);
         if (g_fake_no_snapshot) setenv("FAKE_TG_NO_SNAPSHOT", "1", 1);
         if (g_fake_no_frame) setenv("FAKE_TG_NO_FRAME", "1", 1);
+        if (g_fake_snapshot_non_png) setenv("FAKE_TG_SNAPSHOT_NON_PNG", "1", 1);
         execl(PLUGIN_PATH, PLUGIN_PATH, (char *)NULL);
         _exit(127);
     }
@@ -873,7 +884,9 @@ static cJSON *chart_args(int snapshot, const char *title) {
     return args;
 }
 
-static cJSON *make_ready(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
+/* `media/ready` with the given `caps.graphics` ("kitty" or "none"). */
+static cJSON *make_ready_graphics(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch,
+                                  const char *graphics) {
     cJSON *params = cJSON_CreateObject();
     cJSON_AddStringToObject(params, "view", view);
     cJSON_AddNumberToObject(params, "cols", cols);
@@ -886,12 +899,16 @@ static cJSON *make_ready(const char *view, int cols, int rows, int term_cols, in
     cJSON_AddNumberToObject(terminal, "rows", term_rows);
     cJSON_AddBoolToObject(params, "focused", 0);
     cJSON *caps = cJSON_AddObjectToObject(params, "caps");
-    cJSON_AddStringToObject(caps, "graphics", "kitty");
+    cJSON_AddStringToObject(caps, "graphics", graphics);
     cJSON_AddBoolToObject(caps, "remote", 0);
     cJSON_AddBoolToObject(caps, "shm", 0);
     cJSON_AddBoolToObject(caps, "raw", 0);
-    cJSON_AddBoolToObject(caps, "png", 1);
+    cJSON_AddBoolToObject(caps, "png", strcmp(graphics, "kitty") == 0);
     return params;
+}
+
+static cJSON *make_ready(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
+    return make_ready_graphics(view, cols, rows, term_cols, term_rows, cw, ch, "kitty");
 }
 
 static cJSON *make_resize(const char *view, int cols, int rows, int term_cols, int term_rows, int cw, int ch) {
@@ -1491,6 +1508,35 @@ static void test_tool_snapshot(void) {
     plugin_shutdown(&p);
 }
 
+/* A `png` field that is not a PNG is refused before any file is written: no
+ * image.path reaches the model, and the reply says why. */
+static void test_snapshot_non_png_refused(void) {
+    g_fake_snapshot_non_png = 1;
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const int id = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+    char *raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the snapshot call did not reply");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_FALSE_MESSAGE(ok, "a non-PNG snapshot payload was accepted");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "chart-1"), text);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(text, "not a PNG"), text);
+    cJSON_Delete(reply);
+
+    char want_path[PATH_MAX * 2];
+    snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
+    TEST_ASSERT_TRUE_MESSAGE(access(want_path, F_OK) != 0, "a non-PNG snapshot file was written");
+
+    plugin_shutdown(&p);
+}
+
 /* With tg silent on snapshots and a frame already delivered, the call falls
  * back to the newest held frame and answers before core's 5 s cap. */
 static void test_snapshot_deadline_held_frame_fallback(void) {
@@ -1769,6 +1815,65 @@ static void test_headless_without_snapshot_refused(void) {
 
     TEST_ASSERT_TRUE_MESSAGE(access(g_pid_file, F_OK) != 0, "tg serve was spawned without snapshot: true");
     TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/open", 200), "a refused headless call sent media/open");
+    plugin_shutdown(&p);
+}
+
+/* A graphics:none sink (the interactive plain sink) with a live view: no tg
+ * serve is spawned and no layout or frame is sent, so the block stays a text
+ * fallback. */
+static void test_plain_sink_view_no_tg(void) {
+    Plugin p;
+    open_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready_graphics("chart-1", 40, 8, 100, 40, 10, 20, "none"));
+
+    TEST_ASSERT_TRUE_MESSAGE(access(g_args_file, F_OK) != 0, "a graphics:none live view spawned tg serve");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/layout", 300), "a graphics:none view sent a layout");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/frame", 300), "a graphics:none view sent a frame");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/close", 300), "a graphics:none view was closed");
+    plugin_shutdown(&p);
+}
+
+/* A graphics:none sink with `snapshot: true`: tg is spawned to render the PNG
+ * with its activity hidden, the image comes back, and nothing else reaches
+ * core (no layout, no frame, no ack, no close). */
+static void test_plain_sink_snapshot(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const int id = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready_graphics("chart-1", 40, 8, 100, 40, 10, 20, "none"));
+    char *raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the plain-sink snapshot did not reply");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    const char *path = str_at(cJSON_GetObjectItem(res, "image"), "path");
+    char want_path[PATH_MAX * 2];
+    snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
+    TEST_ASSERT_EQUAL_STRING(want_path, path);
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+    assert_file_is_png_fixture(want_path, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/layout", 300), "a plain-sink snapshot sent a layout");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/frame", 300), "a plain-sink snapshot sent a frame");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/close", 300), "a plain-sink snapshot closed the view");
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "open", 0, 3000, &l),
+                             "tg never received the plain-sink open");
+    TEST_ASSERT_EQUAL_STRING("hidden", str_at(log_find_recv_op(&l, "open", 0), "activity"));
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "ack", 0), "a plain-sink view was acked");
+    log_free(&l);
     plugin_shutdown(&p);
 }
 
@@ -2063,6 +2168,41 @@ static void test_fake_tg_over_cap_line(void) {
     plugin_shutdown(&p);
 }
 
+/* The same over-cap line, but long enough that the skipped remainder is
+ * bigger than the reader's whole 8 MiB buffer: the reader empties the buffer
+ * and keeps going to the newline instead of reading 0 bytes (which would look
+ * like EOF and kill tg serve), so the client stays up and the next op works. */
+static void test_fake_tg_over_cap_line_resync(void) {
+    snprintf(g_fake_frame, sizeof(g_fake_frame), "2400x1400"); /* 17,925,232 base64 chars */
+    Plugin p;
+    open_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+
+    char *raw = wait_line_method(&p, "media/layout", 15000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout");
+    cJSON *layout = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(layout);
+    TEST_ASSERT_EQUAL(40, int_at(cJSON_GetObjectItem(layout, "params"), "cols"));
+    cJSON_Delete(layout);
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "over 8388608 bytes; dropped", 15000),
+                             "the over-cap line was not logged as dropped");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/frame", 500), "an over-cap frame was forwarded");
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/close", 500), "the view was closed after the over-cap line");
+
+    /* The client recovered: a resize's layout comes through. */
+    plugin_notify(&p, "media/resize", make_resize("chart-1", 30, 6, 100, 40, 10, 20));
+    raw = wait_line_method(&p, "media/layout", 15000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/layout after the dropped line");
+    layout = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(layout);
+    TEST_ASSERT_EQUAL(30, int_at(cJSON_GetObjectItem(layout, "params"), "cols"));
+    TEST_ASSERT_EQUAL(6, int_at(cJSON_GetObjectItem(layout, "params"), "rows"));
+    cJSON_Delete(layout);
+    plugin_shutdown(&p);
+}
+
 /* --- fake_tg fixture itself --- */
 
 static pid_t spawn_fake(char *const argv[], int use_setsid, int *in_fd, int *out_fd) {
@@ -2267,15 +2407,19 @@ int main(void) {
     RUN_TEST(test_tool_open_ids_and_titles);
     RUN_TEST(test_tool_fifth_view_refused_by_core);
     RUN_TEST(test_tool_snapshot);
+    RUN_TEST(test_snapshot_non_png_refused);
     RUN_TEST(test_snapshot_deadline_held_frame_fallback);
     RUN_TEST(test_snapshot_deadline_no_frame);
     RUN_TEST(test_tool_close);
     RUN_TEST(test_snapshot_prune_at_start);
     RUN_TEST(test_headless_oneshot_snapshot);
     RUN_TEST(test_headless_without_snapshot_refused);
+    RUN_TEST(test_plain_sink_view_no_tg);
+    RUN_TEST(test_plain_sink_snapshot);
     RUN_TEST(test_fake_tg_hello_ratio_two);
     RUN_TEST(test_fake_tg_full_session);
     RUN_TEST(test_fake_tg_over_cap_line);
+    RUN_TEST(test_fake_tg_over_cap_line_resync);
     RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);
     RUN_TEST(test_fake_tg_snapshot_event);
     RUN_TEST(test_fake_tg_drops_over_cap_op_line);

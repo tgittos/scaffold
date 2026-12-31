@@ -1043,9 +1043,10 @@ static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long 
                  SNAPSHOT_DEADLINE_MS / 1000);
     }
     if (b64 != NULL) {
-        if (snapshot_write_b64(g_snap_dir, view_id, (int)request, b64, out_path, sizeof(out_path)) == 0) {
+        if (snapshot_write_b64(g_snap_dir, view_id, (int)request, b64, out_path, sizeof(out_path), error,
+                               sizeof(error)) == 0) {
             have_image = 1;
-        } else {
+        } else if (error[0] == '\0') {
             snprintf(error, sizeof(error), "could not write the snapshot of view %s", view_id);
         }
     }

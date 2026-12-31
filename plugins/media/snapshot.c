@@ -88,17 +88,39 @@ static int write_all(int fd, const unsigned char *data, size_t len) {
     return 0;
 }
 
+const unsigned char SNAPSHOT_PNG_SIGNATURE[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+
+int snapshot_is_png(const unsigned char *data, size_t len) {
+    return data != NULL && len >= sizeof(SNAPSHOT_PNG_SIGNATURE) &&
+           memcmp(data, SNAPSHOT_PNG_SIGNATURE, sizeof(SNAPSHOT_PNG_SIGNATURE)) == 0;
+}
+
+/* One-line reason for the caller's tool reply, when `err` is usable. */
+static void set_error(char *err, size_t errlen, const char *view, const char *what) {
+    if (err == NULL || errlen == 0) return;
+    snprintf(err, errlen, "snapshot of view %s: %s", view != NULL ? view : "?", what);
+}
+
 int snapshot_write_b64(const char *dir, const char *view, int request, const char *b64, char *out_path,
-                       size_t out_path_len) {
+                       size_t out_path_len, char *err, size_t errlen) {
     if (dir == NULL || dir[0] == '\0' || view == NULL || b64 == NULL || out_path == NULL) return -1;
     size_t len = 0;
     unsigned char *png = snapshot_base64_decode(b64, &len);
-    if (png == NULL) return -1;
+    if (png == NULL) {
+        set_error(err, errlen, view, "the png field is not valid base64");
+        return -1;
+    }
+    if (!snapshot_is_png(png, len)) {
+        free(png);
+        set_error(err, errlen, view, "the png field is not a PNG");
+        return -1;
+    }
     mkdir_parents(dir);
     snprintf(out_path, out_path_len, "%s/%s-%d.png", dir, view, request);
     const int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) {
         free(png);
+        set_error(err, errlen, view, "the file could not be created");
         return -1;
     }
     const int rc = write_all(fd, png, len);
@@ -106,6 +128,7 @@ int snapshot_write_b64(const char *dir, const char *view, int request, const cha
     free(png);
     if (rc != 0) {
         remove(out_path);
+        set_error(err, errlen, view, "the file could not be written");
         return -1;
     }
     return 0;

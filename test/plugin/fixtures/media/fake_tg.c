@@ -19,6 +19,8 @@
  *     picture's pixels (1024x768) — not the PNG's. FAKE_TG_NO_SNAPSHOT=1 in
  *     the environment keeps it silent, and FAKE_TG_NO_FRAME=1 suppresses the
  *     frame an open would emit (so a test can exercise the no-frame deadline).
+ *     FAKE_TG_SNAPSHOT_NON_PNG=1 sends bytes that are not a PNG in the `png`
+ *     field instead (so a test can check the plugin refuses such a payload).
  *     The frame is a generated 1200x12 RGBA PNG (fake_png.h): wide enough and
  *     large enough that its base64 line is over the plugin's 64 KiB
  *     TG_LINE_START, so the line-buffer growth path carries it. FAKE_TG_FRAME=
@@ -509,6 +511,14 @@ int main(int argc, char **argv) {
     char *snap_b64 = base64_encode(snap_png, snap_png_size);
     free(snap_png);
     if (snap_b64 == NULL) return 1;
+    if (getenv("FAKE_TG_SNAPSHOT_NON_PNG") != NULL) {
+        /* A `png` field that decodes fine but is not a PNG. */
+        static const unsigned char not_png[] = "this is not a png";
+        char *bad = base64_encode(not_png, sizeof(not_png) - 1);
+        if (bad == NULL) return 1;
+        free(snap_b64);
+        snap_b64 = bad;
+    }
     int theme_ops = 0;
     unsigned long long frame_no = 0;
 
