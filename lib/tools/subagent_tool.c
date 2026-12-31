@@ -44,10 +44,7 @@ const char *subagent_tool_model_for_spawn(const char *model_raw) {
 
 int subagent_timeout_from_config(void) {
     int timeout = config_get_int("subagent_timeout", SUBAGENT_TIMEOUT_DEFAULT);
-    if (timeout < 1 || timeout > SUBAGENT_MAX_TIMEOUT_SEC) {
-        return SUBAGENT_TIMEOUT_DEFAULT;
-    }
-    return timeout;
+    return timeout < 0 ? SUBAGENT_TIMEOUT_DEFAULT : timeout;
 }
 
 /** Initialize with explicit max_subagents and timeout. Values are clamped to safe ranges. */
@@ -62,11 +59,8 @@ int subagent_manager_init_with_config(SubagentManager *manager, int max_subagent
     if (max_subagents > SUBAGENT_HARD_CAP) {
         max_subagents = SUBAGENT_HARD_CAP;
     }
-    if (timeout_seconds < 1) {
+    if (timeout_seconds < 0) {
         timeout_seconds = SUBAGENT_TIMEOUT_DEFAULT;
-    }
-    if (timeout_seconds > SUBAGENT_MAX_TIMEOUT_SEC) {
-        timeout_seconds = SUBAGENT_MAX_TIMEOUT_SEC;
     }
 
     if (SubagentArray_init(&manager->subagents) != 0) {
@@ -131,6 +125,12 @@ Subagent* subagent_find_by_id(SubagentManager *manager, const char *subagent_id)
     return NULL;
 }
 
+/* True when this subagent has a timeout and has run past it. A timeout of
+ * 0 on the subagent means no timeout. */
+static int subagent_timed_out(const Subagent *sub, time_t now) {
+    return sub->timeout_seconds > 0 && now - sub->start_time > sub->timeout_seconds;
+}
+
 /**
  * Poll all running subagents for status changes (non-blocking).
  * Returns the number of subagents that changed state.
@@ -150,7 +150,7 @@ int subagent_poll_all(SubagentManager *manager) {
             continue;
         }
 
-        if (now - sub->start_time > manager->timeout_seconds) {
+        if (subagent_timed_out(sub, now)) {
             kill(sub->pid, SIGKILL);
             waitpid(sub->pid, NULL, 0);
             read_subagent_output(sub);
@@ -202,6 +202,7 @@ static void child_setup_ipc(int stdout_write_fd) {
 static int register_subagent(SubagentManager *manager, const char id[SUBAGENT_ID_LENGTH + 1],
                               pid_t pid, int stdout_read_fd,
                               const char *task, const char *context_str,
+                              int timeout_seconds,
                               char *subagent_id_out) {
     Subagent new_sub;
     memset(&new_sub, 0, sizeof(Subagent));
@@ -222,6 +223,7 @@ static int register_subagent(SubagentManager *manager, const char id[SUBAGENT_ID
     new_sub.output_len = 0;
     new_sub.result = NULL;
     new_sub.error = NULL;
+    new_sub.timeout_seconds = timeout_seconds;
     new_sub.start_time = time(NULL);
 
     if (new_sub.task == NULL ||
@@ -280,6 +282,12 @@ static int prefork_setup(SubagentManager *manager, char id_out[SUBAGENT_ID_LENGT
  * Forks a new process running scaffold in subagent mode.
  */
 int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, const char *mode, char *subagent_id_out) {
+    return subagent_spawn_with_timeout(manager, task, context, model, mode, -1, subagent_id_out);
+}
+
+int subagent_spawn_with_timeout(SubagentManager *manager, const char *task, const char *context,
+                                const char *model, const char *mode, int timeout_override,
+                                char *subagent_id_out) {
     if (manager == NULL || task == NULL || subagent_id_out == NULL) return -1;
 
     char id[SUBAGENT_ID_LENGTH + 1];
@@ -331,8 +339,9 @@ int subagent_spawn(SubagentManager *manager, const char *task, const char *conte
     free(scaffold_path);
     close(stdout_pipefd[1]);
 
+    int timeout_seconds = timeout_override < 0 ? manager->timeout_seconds : timeout_override;
     return register_subagent(manager, id, pid, stdout_pipefd[0],
-                             task, context, subagent_id_out);
+                             task, context, timeout_seconds, subagent_id_out);
 }
 
 /**
@@ -367,7 +376,7 @@ int subagent_spawn_with_args(SubagentManager *manager, char *args[],
     close(stdout_pipefd[1]);
 
     return register_subagent(manager, id, pid, stdout_pipefd[0],
-                             task_desc, NULL, subagent_id_out);
+                             task_desc, NULL, manager->timeout_seconds, subagent_id_out);
 }
 
 /**
@@ -424,7 +433,7 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
     time_t now = time(NULL);
 
     if (!wait) {
-        if (now - sub->start_time > manager->timeout_seconds) {
+        if (subagent_timed_out(sub, now)) {
             kill(sub->pid, SIGKILL);
             waitpid(sub->pid, NULL, 0);
             read_subagent_output(sub);
@@ -473,7 +482,7 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
 
         now = time(NULL);
 
-        if (now - sub->start_time > manager->timeout_seconds) {
+        if (subagent_timed_out(sub, now)) {
             kill(sub->pid, SIGKILL);
             waitpid(sub->pid, NULL, 0);
             read_subagent_output(sub);
@@ -567,10 +576,50 @@ static int extract_json_boolean_value(const char *json, const char *key, int def
 }
 
 /**
+ * Extract an optional non-negative integer from JSON by key using cJSON.
+ * Sets *found to 0 when the key is absent, otherwise 1 and writes the value
+ * to *value_out. Returns -1 when the key is present but is not a non-negative
+ * integer. JSON null is treated like an absent key, matching the sibling
+ * extractors, so an optional parameter emitted as null never fails a spawn.
+ * Unparseable JSON is treated as absent.
+ */
+static int extract_json_timeout_value(const char *json, const char *key,
+                                       int *found, int *value_out) {
+    *found = 0;
+    if (json == NULL || key == NULL) {
+        return 0;
+    }
+
+    cJSON *root = cJSON_Parse(json);
+    if (root == NULL) {
+        return 0;
+    }
+
+    int rc = 0;
+    cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (item != NULL && !cJSON_IsNull(item)) {
+        /* Validate the double, not the truncated valueint: 0.5 and -0.5 both
+         * truncate to 0 and would otherwise pass as "no timeout". */
+        if (cJSON_IsNumber(item) && item->valuedouble >= 0 &&
+            item->valuedouble <= (double)INT_MAX &&
+            item->valuedouble == (double)(int)item->valuedouble) {
+            *found = 1;
+            *value_out = (int)item->valuedouble;
+        } else {
+            rc = -1;
+        }
+    }
+
+    cJSON_Delete(root);
+    return rc;
+}
+
+/**
  * Register the subagent tool with the tool registry.
  * Parameters:
  *   - task (required, string): Task description for the subagent to execute
  *   - context (optional, string): Additional context information
+ *   - timeout (optional, number): Per-subagent timeout in seconds; 0 = none
  */
 int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
     if (registry == NULL || manager == NULL) {
@@ -585,7 +634,7 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
     g_subagent_manager = manager;
     manager->services = registry->services;
 
-    ToolParameter parameters[4];
+    ToolParameter parameters[5];
     memset(parameters, 0, sizeof(parameters));
 
     parameters[0].name = strdup("task");
@@ -616,7 +665,23 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
     parameters[3].enum_count = 0;
     parameters[3].required = 0;
 
-    for (int i = 0; i < 4; i++) {
+    parameters[4].name = strdup("timeout");
+    parameters[4].type = strdup("number");
+    char timeout_desc[256];
+    if (manager->timeout_seconds > 0) {
+        snprintf(timeout_desc, sizeof(timeout_desc),
+                 "Timeout in seconds for this subagent only. Omit to use the configured default (%d seconds); 0 removes the timeout so it runs until it finishes or is cancelled; any positive value sets that limit.",
+                 manager->timeout_seconds);
+    } else {
+        snprintf(timeout_desc, sizeof(timeout_desc),
+                 "Timeout in seconds for this subagent only. Omit to use the configured default (no timeout); 0 removes the timeout so it runs until it finishes or is cancelled; any positive value sets that limit.");
+    }
+    parameters[4].description = strdup(timeout_desc);
+    parameters[4].enum_values = NULL;
+    parameters[4].enum_count = 0;
+    parameters[4].required = 0;
+
+    for (int i = 0; i < 5; i++) {
         if (parameters[i].name == NULL ||
             parameters[i].type == NULL ||
             parameters[i].description == NULL) {
@@ -629,15 +694,30 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
         }
     }
 
-    int result = register_tool(registry, "subagent",
-                              "Spawn a background subagent to execute a delegated task independently. "
-                              "The subagent runs with fresh context and its own tool access (except spawning further subagents). "
-                              "Results are delivered as a message when complete — do not poll. "
-                              "Use for parallelizable work like searching code, running tests, or independent subtasks. "
-                              "Keep task descriptions self-contained since the subagent has no access to your conversation.",
-                              parameters, 4, execute_subagent_tool_call);
+    char description[768];
+    if (manager->timeout_seconds > 0) {
+        snprintf(description, sizeof(description),
+                 "Spawn a background subagent to execute a delegated task independently. "
+                 "The subagent runs with fresh context and its own tool access (except spawning further subagents). "
+                 "Results are delivered as a message when complete — do not poll. "
+                 "Use for parallelizable work like searching code, running tests, or independent subtasks. "
+                 "Keep task descriptions self-contained since the subagent has no access to your conversation. "
+                 "Subagents time out after %d seconds by default; pass timeout to change or remove that limit.",
+                 manager->timeout_seconds);
+    } else {
+        snprintf(description, sizeof(description),
+                 "Spawn a background subagent to execute a delegated task independently. "
+                 "The subagent runs with fresh context and its own tool access (except spawning further subagents). "
+                 "Results are delivered as a message when complete — do not poll. "
+                 "Use for parallelizable work like searching code, running tests, or independent subtasks. "
+                 "Keep task descriptions self-contained since the subagent has no access to your conversation. "
+                 "Subagents have no timeout by default; pass timeout to set one.");
+    }
 
-    for (int i = 0; i < 4; i++) {
+    int result = register_tool(registry, "subagent", description,
+                              parameters, 5, execute_subagent_tool_call);
+
+    for (int i = 0; i < 5; i++) {
         free(parameters[i].name);
         free(parameters[i].type);
         free(parameters[i].description);
@@ -677,7 +757,10 @@ int register_subagent_status_tool(ToolRegistry *registry, SubagentManager *manag
 
     parameters[1].name = strdup("wait");
     parameters[1].type = strdup("boolean");
-    parameters[1].description = strdup("If true, block until the subagent completes (default: false)");
+    parameters[1].description = strdup(
+        "If true, block until the subagent completes (default: false). "
+        "Avoid on a subagent spawned with no timeout (timeout: 0): the wait "
+        "has no deadline and only an interrupt ends it.");
     parameters[1].enum_values = NULL;
     parameters[1].enum_count = 0;
     parameters[1].required = 0;
@@ -747,6 +830,20 @@ int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result) {
     char *context = extract_json_string_value(tool_call->arguments, "context");
     char *model_raw = extract_json_string_value(tool_call->arguments, "model");
     char *mode = extract_json_string_value(tool_call->arguments, "mode");
+
+    int timeout_found = 0;
+    int timeout_override = -1;  // -1 = inherit the manager's configured default
+    if (extract_json_timeout_value(tool_call->arguments, "timeout",
+                                   &timeout_found, &timeout_override) != 0) {
+        free(task);
+        free(context);
+        free(model_raw);
+        free(mode);
+        result->result = strdup("{\"error\": \"Invalid timeout. Must be a non-negative number of seconds (0 removes the timeout)\"}");
+        result->success = 0;
+        return 0;
+    }
+
     PromptMode prompt_mode;
     if (mode != NULL && strlen(mode) > 0 && prompt_mode_from_name(mode, &prompt_mode) != 0) {
         free(task);
@@ -761,7 +858,9 @@ int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result) {
     const char *resolved_model = subagent_tool_model_for_spawn(model_raw);
 
     char subagent_id[SUBAGENT_ID_LENGTH + 1];
-    int spawn_result = subagent_spawn(g_subagent_manager, task, context, resolved_model, mode, subagent_id);
+    int spawn_result = subagent_spawn_with_timeout(g_subagent_manager, task, context,
+                                                   resolved_model, mode, timeout_override,
+                                                   subagent_id);
 
     free(task);
     free(context);

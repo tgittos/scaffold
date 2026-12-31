@@ -9,7 +9,7 @@
 typedef struct Services Services;
 
 #define SUBAGENT_MAX_DEFAULT 5
-#define SUBAGENT_TIMEOUT_DEFAULT 1800
+#define SUBAGENT_TIMEOUT_DEFAULT 3600      // Default timeout: 60 minutes
 #define SUBAGENT_ID_LENGTH 16
 #define SUBAGENT_MAX_OUTPUT_LENGTH 131072  // 128KB max output per subagent
 
@@ -17,7 +17,6 @@ typedef struct Services Services;
 #define SUBAGENT_POLL_INTERVAL_USEC 50000  // 50ms polling interval
 #define SUBAGENT_GRACE_PERIOD_USEC 100000  // 100ms grace period before SIGKILL
 #define SUBAGENT_HARD_CAP 20               // Absolute maximum concurrent subagents
-#define SUBAGENT_MAX_TIMEOUT_SEC 3600      // Maximum timeout: 1 hour
 
 typedef enum {
     SUBAGENT_STATUS_PENDING,    // Created but not yet started
@@ -38,6 +37,7 @@ typedef struct {
     size_t output_len;                 // Length of accumulated output
     char *result;                      // Final result (when completed)
     char *error;                       // Error message (when failed)
+    int timeout_seconds;               // Timeout for this subagent; 0 = no timeout
     time_t start_time;                 // Unix timestamp when spawned
 } Subagent;
 
@@ -46,17 +46,23 @@ DARRAY_DECLARE(SubagentArray, Subagent)
 typedef struct SubagentManager {
     SubagentArray subagents;           // Dynamic array of subagents
     int max_subagents;                 // Maximum allowed concurrent subagents
-    int timeout_seconds;               // Timeout for each subagent execution
+    int timeout_seconds;               // Default timeout for spawned subagents; 0 = no timeout
     int is_subagent_process;           // Flag: 1 if running as subagent (prevents nesting)
     Services *services;                // Dependency injection container
 } SubagentManager;
 
+/**
+ * Initialize with explicit limits. max_subagents below 1 falls back to
+ * SUBAGENT_MAX_DEFAULT and above SUBAGENT_HARD_CAP is clamped to it.
+ * timeout_seconds is this manager's default for subagents: 0 = no timeout, a
+ * positive value is used as given (no upper cap), a negative value falls back
+ * to SUBAGENT_TIMEOUT_DEFAULT.
+ */
 int subagent_manager_init_with_config(SubagentManager *manager, int max_subagents, int timeout_seconds);
 
 /**
  * Worker timeout in seconds from the `subagent_timeout` config key.
- * Falls back to SUBAGENT_TIMEOUT_DEFAULT when the configured value is outside
- * the range subagent_manager_init_with_config accepts.
+ * 0 means no timeout; negative values fall back to SUBAGENT_TIMEOUT_DEFAULT.
  */
 int subagent_timeout_from_config(void);
 
@@ -68,6 +74,16 @@ void subagent_manager_cleanup(SubagentManager *manager);
 
 /** subagent_id_out must be at least SUBAGENT_ID_LENGTH + 1 bytes. model may be NULL to inherit parent's model. */
 int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, const char *mode, char *subagent_id_out);
+
+/**
+ * Like subagent_spawn(), with a per-subagent timeout override:
+ *   < 0 inherits manager->timeout_seconds,
+ *   0   removes the timeout for this subagent,
+ *   > 0 sets that timeout in seconds for this subagent (no upper cap).
+ */
+int subagent_spawn_with_timeout(SubagentManager *manager, const char *task, const char *context,
+                                const char *model, const char *mode, int timeout_override,
+                                char *subagent_id_out);
 
 /** Spawn a subagent with a custom argv. The child execv's args[0] with args. task_desc populates the Subagent.task field for completion notifications. */
 int subagent_spawn_with_args(SubagentManager *manager, char *args[],
