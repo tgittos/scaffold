@@ -36,12 +36,12 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | `embedding_model` | string | | Model for embeddings |
 | `system_prompt` | string | | Custom system prompt override |
 | `context_window` | number | `8192` | Context window size in tokens |
-| `tool_result_max_bytes` | number | `32768` | Cap on each tool result sent to the model; longer results keep head and tail around an omission marker naming a file with the full output (`$TMPDIR/scaffold-tool-output/<pid>/<tool_call_id>.txt`, deleted when the session ends, or at the next start if the process died) |
+| `tool_result_max_bytes` | number | `32768` | Cap on each tool result sent to the model; longer results keep head and tail around an omission marker naming a file with the full output (`$TMPDIR/scaffold-tool-output/<pid>/<tool_call_id>.txt`, deleted when the session ends, or at the next start if the process died). Also caps the output a REPL `!`/`!!` command streams and shares with the model |
 | `max_tokens` | number | `-1` | Max output tokens (`-1` = unlimited) |
 | `effort` | string | unset | Reasoning effort sent to the provider: `low`, `medium`, `high`, `xhigh`, or `max`. Unset sends nothing; an invalid value is rejected with a warning and behaves as unset. See [Reasoning effort](#reasoning-effort) |
 | `enable_streaming` | boolean | `true` | Enable real-time response streaming |
 | `check_updates` | boolean | `true` | Check for updates on startup |
-| `shell_max_timeout` | number | `300` | Upper bound in seconds on the `shell` tool's `timeout` |
+| `shell_max_timeout` | number | `300` | Upper bound in seconds on the `shell` tool's `timeout`; also bounds a REPL `!`/`!!` command |
 | `check_timeout` | number | `shell_max_timeout` | Seconds a goal's check command may run before it is killed and fails |
 | `check_output_tail_bytes` | number | `8192` | Bytes of output kept from the end of each goal check run |
 | `mcpServers` | object | none | MCP servers to connect. Read from `~/.local/scaffold/config.json` and from the project's `scaffold.config.json`, and also from the project's `.mcp.json` and `~/.claude.json`; later sources replace same-named servers, and project sources need a one-time trust answer. Each HTTP server may carry an `oauth` object (`clientId`, `clientSecret`, `scope`) for sign-in. See [MCP Servers](mcp.md) |

@@ -43,8 +43,45 @@ static message_queue_t* g_pending_queue = NULL;
 /* Lines the running turn takes in between tool rounds (session->steering_queue);
  * NULL without the terminal sink, where every line waits for the turn. */
 static message_queue_t* g_steer_queue = NULL;
-/* `!` / `!!` lines typed while a turn runs; run when the turn ends. */
+/* `!` / `!!` lines typed while a turn or a `!` job runs; started when the
+ * turn or job ends, in order. */
 static message_queue_t* g_shell_queue = NULL;
+
+/* Bytes one bang_job_read() pass may take before the loop goes back to
+ * select(), so a flooding command cannot starve keys, pumps and plugins. */
+#define BANG_READ_BUDGET (64 * 1024)
+/* Maximum length of a pending output line before it is emitted in chunks. */
+#define BANG_LINE_MAX 1024
+
+/* The one `!` / `!!` command the REPL is running, advanced by the select()
+ * loop (bang_job_poll) rather than blocking the REPL thread. */
+typedef struct {
+    process_shell_job_t* proc;
+    char* command;        /* strdup: the "$ cmd" line and the Ran message */
+    int share;            /* 1 for `!`, 0 for `!!` */
+    int cap;              /* tool_result_max_bytes, >= 1024 */
+    int timeout_sec;      /* shell_max_timeout, >= 1 */
+    char* buf;            /* cap+1, normalised head of output, NUL-terminated */
+    size_t len;           /* bytes in buf; buf[len] == '\0' */
+    int truncated;        /* 1 after overflow; notice already printed */
+    int out_closed;       /* out_fd hit EOF and was closed */
+    char line[BANG_LINE_MAX]; /* pending partial line */
+    size_t line_len;
+    int last_was_cr;      /* previous byte was '\r' (for \r\n split across reads) */
+    time_t start_time;
+} bang_job_t;
+static bang_job_t* g_bang_job = NULL;
+/* The job's process group (== shell pid), for the signal handlers; 0 when no
+ * job runs. */
+static volatile sig_atomic_t g_bang_job_pgid = 0;
+/* Disposition carried across a chain of queued `!` jobs: the ASYNC_EVENT_* of
+ * the turn that ended before the chain (0 when no turn ended), and whether a
+ * shared `!` appended a message since. Non-zero only during a drain. */
+static int g_drain_event = 0;
+static int g_drain_shared = 0;
+
+static int bang_job_active(void) { return g_bang_job != NULL; }
+
 /* Whether the running executor turn was opened by the REPL with
  * ui_turn_start (a turn command opens and closes its own). */
 static bool g_repl_owns_turn = false;
@@ -60,6 +97,9 @@ static PipeNotifier g_ctrl_c_wake = {-1, -1};
 static void repl_line_callback(char* line);
 static void restore_queued_input(void);
 static void repl_handle_executor_event(int event);
+static void process_pending_notifications(AgentSession* session);
+static void repl_drain_queued(void);
+static int repl_start_bang_line(char* line);
 
 /* Live = this project's goals that still have a supervisor beating a
  * heartbeat; printed on quit so the user knows background work continues. */
@@ -114,6 +154,10 @@ static void repl_update_agent_status(SubagentManager *mgr) {
     for (int i = 0; i < shells; i++, n++) {
         infos[n] = (StatusAgentInfo){.id = NULL, .task = labels[i], .start_time = started[i], .shell = true};
     }
+    if (g_bang_job != NULL && n < 8) {
+        infos[n++] = (StatusAgentInfo){.id = NULL, .task = g_bang_job->command,
+                                       .start_time = g_bang_job->start_time, .shell = true};
+    }
     status_line_update_agents(n, infos);
 }
 
@@ -134,6 +178,7 @@ static int start_user_turn(const char* line) {
 }
 
 static void start_continue_turn(void) {
+    if (bang_job_active()) return;
     if (g_executor == NULL || async_executor_is_running(g_executor)) return;
     ui_turn_start(UI_TURN_CONTINUE, NULL);
     g_repl_owns_turn = true;
@@ -162,6 +207,12 @@ static void submit_message(char* line) {
      * its next model request, or waits for it to end without a steering queue. */
     if (g_executor != NULL && async_executor_is_running(g_executor)) {
         message_queue_push(g_steer_queue != NULL ? g_steer_queue : g_pending_queue, line);
+        free(line);
+        return;
+    }
+    /* A `!` job is running: the line waits until it finishes. */
+    if (bang_job_active()) {
+        message_queue_push(g_pending_queue, line);
         free(line);
         return;
     }
@@ -200,12 +251,136 @@ static const char* parse_bang_line(const char* line, int* share) {
     return line;
 }
 
-/* Takes ownership of line. Runs the command through /bin/sh, displays the
- * merged output, and for `!` appends the result to conversation history
- * and starts a continue turn (unless defer_turn: the queue drain decides
- * on one turn for all queued lines). Returns 1 when a shared result was
- * appended, else 0. */
-static int run_bang_line(char* line, int defer_turn) {
+/* Appends up to n bytes of output to the job's head buffer and prints them:
+ * end_line means the bytes are a complete line (a normalised terminator
+ * follows them); otherwise they are a chunk of a long line and are flushed
+ * so the UI's partial-line buffer cannot grow without bound. Bytes that do
+ * not fit the cap are dropped and set truncated, printing the truncation
+ * notice once. Nothing is inserted that the child did not write, except the
+ * newline of a normalised line ending. */
+static void bang_job_emit(bang_job_t* j, const char* text, size_t n, int end_line) {
+    const size_t room = (size_t)j->cap - j->len;
+    const size_t k = n < room ? n : room;
+    const int overflowed = k < n;
+    if (k > 0) {
+        memcpy(j->buf + j->len, text, k);
+        j->len += k;
+        j->buf[j->len] = '\0';
+    }
+    if (j->truncated) return;
+    if (k > 0) ui_printf(UI_OUT, "%.*s", (int)k, text);
+    if (end_line) ui_printf(UI_OUT, "\n");
+    if (overflowed) {
+        ui_printf(UI_OUT, "\n[... output truncated at %d bytes]\n", j->cap);
+        j->truncated = 1;
+    }
+    if (!end_line || overflowed) ui_print_flush(UI_OUT);
+}
+
+/* Normalises \r\n, bare \r and \n to one line ending each, so progress-bar
+ * output does not overwrite the transcript line. A line longer than the
+ * pending-line buffer is emitted in chunks without an inserted newline. */
+static void bang_job_feed(bang_job_t* j, const char* data, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const char c = data[i];
+        if (c == '\n' && j->last_was_cr) {
+            j->last_was_cr = 0;
+            continue;
+        }
+        j->last_was_cr = (c == '\r');
+        if (c == '\r' || c == '\n') {
+            bang_job_emit(j, j->line, j->line_len, 1);
+            j->line_len = 0;
+            continue;
+        }
+        j->line[j->line_len++] = c;
+        if (j->line_len == sizeof(j->line)) {
+            bang_job_emit(j, j->line, j->line_len, 0);
+            j->line_len = 0;
+        }
+    }
+}
+
+/* Reads the job's output pipe without blocking. max_bytes > 0 stops after
+ * that many bytes so one pass cannot be starved by a flooding command;
+ * max_bytes == 0 drains until EAGAIN or EOF. Output is always read, even
+ * after truncation, so the child never blocks on a full pipe. */
+static void bang_job_read(bang_job_t* j, size_t max_bytes) {
+    if (j->out_closed) return;
+    char chunk[4096];
+    size_t total = 0;
+    for (;;) {
+        if (max_bytes > 0 && total >= max_bytes) return;
+        const ssize_t n = read(process_shell_out_fd(j->proc), chunk, sizeof(chunk));
+        if (n > 0) {
+            bang_job_feed(j, chunk, (size_t)n);
+            total += (size_t)n;
+            continue;
+        }
+        if (n == 0) {
+            process_shell_out_eof(j->proc);
+            j->out_closed = 1;
+            return;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+        /* A read error is treated as EOF so a broken pipe cannot spin. */
+        process_shell_out_eof(j->proc);
+        j->out_closed = 1;
+        return;
+    }
+}
+
+/* Allocates the job and starts the command. Returns 1 when the job runs,
+ * else 0 after printing the failure. */
+static int bang_job_start(const char* command, int share, const char* cwd) {
+    int cap = config_get_int("tool_result_max_bytes", 32768);
+    if (cap < 1024) cap = 1024;
+    int timeout = config_get_int("shell_max_timeout", 300);
+    if (timeout < 1) timeout = 1;
+
+    bang_job_t* j = calloc(1, sizeof(*j));
+    if (j != NULL) {
+        j->command = strdup(command);
+        j->buf = malloc((size_t)cap + 1);
+    }
+    if (j == NULL || j->command == NULL || j->buf == NULL) {
+        if (j != NULL) {
+            free(j->command);
+            free(j->buf);
+            free(j);
+        }
+        ui_notice(UI_WARN, "Out of memory running shell command");
+        return 0;
+    }
+    j->buf[0] = '\0';
+    j->share = share;
+    j->cap = cap;
+    j->timeout_sec = timeout;
+    j->start_time = time(NULL);
+
+    if (process_shell_start(&j->proc, command, cwd, timeout) != 0) {
+        ui_printf(UI_OUT, "$ %s\n", command);
+        ui_printf(UI_OUT, "\n[failed to start]\n");
+        ui_print_flush(UI_OUT);
+        free(j->command);
+        free(j->buf);
+        free(j);
+        return 0;
+    }
+    /* Published before the transcript write, so a signal in between still
+     * reaches the job's group instead of nothing at all. */
+    g_bang_job = j;
+    g_bang_job_pgid = process_shell_pid(j->proc);
+    ui_printf(UI_OUT, "$ %s\n", command);
+    ui_print_flush(UI_OUT);
+    return 1;
+}
+
+/* Takes ownership of line. Parses a `!` / `!!` line and starts its job.
+ * Returns 1 when a job started, 0 when the line was consumed without
+ * starting one (usage, getcwd, OOM or failed to start). */
+static int repl_start_bang_line(char* line) {
     int share = 0;
     const char* command = parse_bang_line(line, &share);
     if (command == NULL || *command == '\0') {
@@ -215,39 +390,83 @@ static int run_bang_line(char* line, int defer_turn) {
         free(line);
         return 0;
     }
-
     char cwd[PATH_MAX];
-    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+    const int cwd_ok = getcwd(cwd, sizeof(cwd)) != NULL;
+    if (!cwd_ok) {
         ui_notice(UI_WARN, "Cannot determine working directory; skipping shell command");
         free(line);
         return 0;
     }
+    const int started = bang_job_start(command, share, cwd);
+    free(line);
+    return started;
+}
 
-    int cap = config_get_int("tool_result_max_bytes", 32768);
-    if (cap < 1024) cap = 1024;
-    int timeout = config_get_int("shell_max_timeout", 300);
-    if (timeout < 1) timeout = 1;
-    char* buf = malloc((size_t)cap + 1);
-    if (buf == NULL) {
-        ui_notice(UI_WARN, "Out of memory running shell command");
-        free(line);
-        return 0;
+/* Runs the next queued `!` line, or - when g_shell_queue is empty - the
+ * non-shell steps that follow a finished turn or job, using g_drain_event /
+ * g_drain_shared and resetting them. A line that starts no job (usage, getcwd,
+ * OOM, failed to start) falls through to the next queued line. */
+static void repl_drain_queued(void) {
+    char* bang;
+    while ((bang = message_queue_pop(g_shell_queue)) != NULL) {
+        if (repl_start_bang_line(bang)) return; /* finish drains again */
     }
+    const int event = g_drain_event;
+    const int shared = g_drain_shared;
+    g_drain_event = 0;
+    g_drain_shared = 0;
 
-    int exit_status = PROCESS_CHECK_FAILED_TO_START;
-    int truncated = 0;
-    process_spawn_shell_capture(command, cwd, timeout, &exit_status, buf, (size_t)cap + 1, &truncated);
+    char* submit = slash_command_take_submit(event);
+    if (submit != NULL) {
+        submit_message(submit);
+        return;
+    }
+    if (event == ASYNC_EVENT_INTERRUPTED && g_steer_queue != NULL) {
+        restore_queued_input();
+        if (shared) start_continue_turn();
+        return;
+    }
+    char* steer = message_queue_take_all(g_steer_queue, "\n\n");
+    if (steer != NULL) {
+        submit_message(steer);
+        return;
+    }
+    char* next;
+    while ((next = message_queue_pop(g_pending_queue)) != NULL) {
+        if (slash_command_is_turn(next) && g_executor != NULL) {
+            start_command_turn(next);
+            return;
+        }
+        if (!repl_should_forward_to_llm(next)) {
+            slash_command_dispatch(next, g_repl_session);
+            free(next);
+            continue;
+        }
+        submit_message(next);
+        if (g_executor != NULL) return; /* an async turn started */
+        /* g_executor == NULL: submit_message ran the turn synchronously;
+         * keep going with the next queued line instead of stranding it. */
+    }
+    if (shared) {
+        start_continue_turn();
+        return;
+    }
+    process_pending_notifications(g_repl_session);
+}
+
+/* Prints the job's result, records a shared result for the model, frees the
+ * job and drains whatever was queued behind it. */
+static void bang_job_finish(bang_job_t* j, int exit_status) {
+    if (!j->out_closed) bang_job_read(j, 0);
     /* A Ctrl+C that stopped the command must not instantly stop the next one. */
     interrupt_clear();
-
-    ui_printf(UI_OUT, "$ %s\n", command);
-    ui_printf(UI_OUT, "%s", buf);
-    if (buf[0] != '\0' && buf[strlen(buf) - 1] != '\n') ui_printf(UI_OUT, "\n");
-    if (truncated) {
-        ui_printf(UI_OUT, "\n[... output truncated at %d bytes]\n", cap);
+    if (j->line_len > 0) {
+        bang_job_emit(j, j->line, j->line_len, 1);
+        j->line_len = 0;
     }
+    /* The truncation notice was printed when the output overflowed. */
     if (exit_status == PROCESS_CHECK_TIMED_OUT) {
-        ui_printf(UI_OUT, "\n[timed out after %ds]\n", timeout);
+        ui_printf(UI_OUT, "\n[timed out after %ds]\n", j->timeout_sec);
     } else if (exit_status == PROCESS_CHECK_INTERRUPTED) {
         ui_printf(UI_OUT, "\n[interrupted]\n");
     } else if (exit_status == PROCESS_CHECK_FAILED_TO_START) {
@@ -258,22 +477,22 @@ static int run_bang_line(char* line, int defer_turn) {
     ui_print_flush(UI_OUT);
 
     int shared = 0;
-    if (share && exit_status != PROCESS_CHECK_TIMED_OUT &&
+    if (j->share && exit_status != PROCESS_CHECK_TIMED_OUT &&
         exit_status != PROCESS_CHECK_INTERRUPTED &&
         exit_status != PROCESS_CHECK_FAILED_TO_START) {
-        size_t text_size = strlen(command) + strlen(buf) + 256;
+        size_t text_size = strlen(j->command) + strlen(j->buf) + 256;
         char* text = malloc(text_size);
         if (text != NULL) {
-            if (buf[0] == '\0') {
-                snprintf(text, text_size, "Ran `%s`\n```\n(no output)\n```", command);
+            if (j->buf[0] == '\0') {
+                snprintf(text, text_size, "Ran `%s`\n```\n(no output)\n```", j->command);
             } else {
-                snprintf(text, text_size, "Ran `%s`\n```\n%s\n```", command, buf);
+                snprintf(text, text_size, "Ran `%s`\n```\n%s\n```", j->command, j->buf);
             }
             /* The transcript says the output was cut; the model must know
              * too, or a partial result reads as complete. */
-            if (truncated) {
+            if (j->truncated) {
                 size_t len = strlen(text);
-                snprintf(text + len, text_size - len, "\n[... output truncated at %d bytes]", cap);
+                snprintf(text + len, text_size - len, "\n[... output truncated at %d bytes]", j->cap);
             }
             if (exit_status != 0) {
                 size_t len = strlen(text);
@@ -285,12 +504,50 @@ static int run_bang_line(char* line, int defer_turn) {
             free(text);
         }
     }
-    free(buf);
-    free(line);
-    if (shared && !defer_turn && g_executor != NULL && !async_executor_is_running(g_executor)) {
-        start_continue_turn();
-    }
-    return shared;
+    if (shared) g_drain_shared = 1;
+
+    /* Cleared before the drain, so bang_job_active() is false inside it. */
+    process_shell_destroy(j->proc);
+    g_bang_job = NULL;
+    g_bang_job_pgid = 0;
+    free(j->command);
+    free(j->buf);
+    free(j);
+
+    repl_drain_queued();
+}
+
+/* One loop pass for the running job: read its output, then advance its
+ * process bookkeeping. */
+static void bang_job_poll(void) {
+    bang_job_t* j = g_bang_job;
+    if (j == NULL) return;
+    bang_job_read(j, BANG_READ_BUDGET);
+    int st = 0;
+    if (process_shell_poll(j->proc, &st)) bang_job_finish(j, st);
+    /* j is not touched here: bang_job_finish may have started the next job. */
+}
+
+/* Ctrl+C: cancel the job (finish prints whatever output was already written
+ * and the real status when the child had already exited). */
+static void bang_job_cancel(void) {
+    bang_job_t* j = g_bang_job;
+    if (j == NULL) return;
+    int st = 0;
+    process_shell_cancel(j->proc, &st);
+    bang_job_finish(j, st);
+}
+
+/* Teardown: kill the job's group and free it without printing anything. */
+static void bang_job_abort(void) {
+    bang_job_t* j = g_bang_job;
+    if (j == NULL) return;
+    process_shell_destroy(j->proc);
+    g_bang_job = NULL;
+    g_bang_job_pgid = 0;
+    free(j->command);
+    free(j->buf);
+    free(j);
 }
 
 static void repl_line_callback(char* line) {
@@ -301,12 +558,13 @@ static void repl_line_callback(char* line) {
 
     int bang_share = 0;
     if (parse_bang_line(line, &bang_share) != NULL) {
-        if (g_executor != NULL && async_executor_is_running(g_executor)) {
+        if (bang_job_active() ||
+            (g_executor != NULL && async_executor_is_running(g_executor))) {
             message_queue_push(g_shell_queue, line);
             free(line);
             return;
         }
-        run_bang_line(line, 0);
+        repl_start_bang_line(line);
         return;
     }
 
@@ -318,6 +576,14 @@ static void repl_line_callback(char* line) {
     }
 
     if (strlen(line) == 0) {
+        free(line);
+        return;
+    }
+
+    /* A `!` job is running: every line typed meanwhile waits for it to
+     * finish, commands included. */
+    if (bang_job_active()) {
+        message_queue_push(g_pending_queue, line);
         free(line);
         return;
     }
@@ -400,7 +666,7 @@ static void read_plain_input(void) {
 /* While a turn runs the worker owns the conversation, so messages stay unread
  * in the store; repl_handle_executor_event() delivers them when it ends. */
 static void process_pending_notifications(AgentSession* session) {
-    if (g_executor != NULL && async_executor_is_running(g_executor)) {
+    if ((g_executor != NULL && async_executor_is_running(g_executor)) || bang_job_active()) {
         return;
     }
     notification_bundle_t* bundle = notification_bundle_create(session->session_id, session->services);
@@ -472,16 +738,50 @@ static void process_pending_notifications(AgentSession* session) {
 
 /* SIGINT handler. At an idle prompt it raises the interrupt, so work running
  * on the REPL thread (a plugin command) stops. Every press writes one wake
- * byte, so the loop can tell plugins about each. */
+ * byte, so the loop can tell plugins about each. With a turn or a `!` job
+ * running it only records the press: the loop decides what it cancels, and
+ * typed text survives. */
 static void repl_on_ctrl_c(void) {
     const int saved_errno = errno;
-    if (g_executor == NULL || !async_executor_is_running(g_executor)) {
-        interrupt_handler_trigger();
-    } else {
+    if ((g_executor != NULL && async_executor_is_running(g_executor)) || g_bang_job_pgid != 0) {
         g_turn_ctrl_c = 1;
+    } else {
+        interrupt_handler_trigger();
     }
     pipe_notifier_send(&g_ctrl_c_wake, 'c');
     errno = saved_errno;
+}
+
+static struct sigaction g_prev_sigterm;
+static volatile sig_atomic_t g_sigterm_hooked = 0;
+
+/* Kill the job's group, then hand SIGTERM on to whoever held it (the
+ * terminal sink's on_term, which restores the terminal and re-raises), so
+ * the process still dies by SIGTERM. Async-signal-safe. */
+static void repl_on_sigterm(int sig) {
+    const int saved_errno = errno;
+    const pid_t pg = (pid_t)g_bang_job_pgid;
+    if (pg > 0) kill(-pg, SIGKILL);
+    if (g_sigterm_hooked) sigaction(SIGTERM, &g_prev_sigterm, NULL);
+    raise(sig);
+    errno = saved_errno;
+}
+
+/* Installs repl_on_sigterm ahead of the current disposition (keeping a
+ * parent's SIG_IGN). */
+static void repl_hook_sigterm(void) {
+    struct sigaction mine = {0};
+    mine.sa_handler = repl_on_sigterm;
+    sigemptyset(&mine.sa_mask);
+    struct sigaction prev;
+    if (sigaction(SIGTERM, &mine, &prev) != 0) return;
+    g_prev_sigterm = prev;
+    if (prev.sa_handler == SIG_IGN) {
+        sigaction(SIGTERM, &prev, NULL);
+        g_sigterm_hooked = 0;
+        return;
+    }
+    g_sigterm_hooked = 1;
 }
 
 static void add_fd(int fd, fd_set* set, int* max_fd) {
@@ -513,6 +813,7 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         ui_notice(UI_WARN, "Failed to initialize interrupt handling");
     }
     interrupt_set_press_handler(repl_on_ctrl_c);
+    repl_hook_sigterm();
     /* Only this loop polls background tasks, so only the REPL offers them. */
     if (register_background_task_tools(&session->tools, session->services) != 0) {
         ui_printf(UI_ERR, "Warning: Failed to register background task tools\n");
@@ -556,6 +857,10 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         const int executor_fd = (g_executor != NULL) ? async_executor_get_notify_fd(g_executor) : -1;
         add_fd(executor_fd, &read_fds, &max_fd);
         add_fd(plugin_manager_wake_fd(&session->plugin_manager), &read_fds, &max_fd);
+        if (g_bang_job != NULL) {
+            add_fd(process_shell_out_fd(g_bang_job->proc), &read_fds, &max_fd);
+            add_fd(process_shell_status_fd(g_bang_job->proc), &read_fds, &max_fd);
+        }
         int plugin_fds[MAX_PLUGINS];
         const int plugin_fd_count = plugin_manager_fds(&session->plugin_manager, plugin_fds, MAX_PLUGINS);
         for (int i = 0; i < plugin_fd_count; i++) add_fd(plugin_fds[i], &read_fds, &max_fd);
@@ -565,6 +870,9 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         int wait_ms = 1000;
         const int ui_due = ui_timeout_ms();
         if (ui_due >= 0 && ui_due < wait_ms) wait_ms = ui_due;
+        /* A running job needs its deadline, an exited child and the elapsed
+         * footer second noticed promptly. */
+        if (g_bang_job != NULL && wait_ms > 100) wait_ms = 100;
         struct timeval timeout = {wait_ms / 1000, (wait_ms % 1000) * 1000};
 
         int ready = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);
@@ -593,6 +901,8 @@ int repl_run_session(AgentSession* session, bool json_mode) {
                 restore_queued_input();
             } else if (running) {
                 async_executor_cancel(g_executor);
+            } else if (bang_job_active()) {
+                bang_job_cancel();
             } else {
                 ui_input_clear();
             }
@@ -601,6 +911,11 @@ int repl_run_session(AgentSession* session, bool json_mode) {
             interrupt_clear();
             ui_input_clear();
         }
+
+        /* Before the ready < 0 shortcut: an interrupted select() still needs
+         * the job's output drained, its deadline checked and the child
+         * reaped. */
+        bang_job_poll();
 
         if (ready < 0) {
             ui_pump(0);
@@ -654,7 +969,12 @@ int repl_run_session(AgentSession* session, bool json_mode) {
     free(progress_channel);
 
     /* Cancels any in-flight turn and joins the thread before returning. */
+    bang_job_abort();
     interrupt_set_press_handler(NULL);
+    if (g_sigterm_hooked) {
+        sigaction(SIGTERM, &g_prev_sigterm, NULL);
+        g_sigterm_hooked = 0;
+    }
     async_executor_destroy(g_executor);
     g_executor = NULL;
     plugin_manager_disable_input(&session->plugin_manager);
@@ -704,9 +1024,12 @@ static void restore_queued_input(void) {
 }
 
 /* Handle one event from the async executor's notification pipe: end the
- * turn the REPL opened (a turn command ends its own), and start the next
- * queued message (if any): a plugin turn command's submit text first, then
- * steering the turn never took, then follow-ups, then agent messages that arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
+ * turn the REPL opened (a turn command ends its own), then record the event
+ * for repl_drain_queued(), which runs the queued `!` lines ahead of the rest
+ * and then, in order, a plugin turn command's submit text, the undelivered
+ * lines of a cancelled turn or the steering the turn never took, the
+ * follow-ups, a shared `!`'s continue turn and the agent messages that
+ * arrived during the turn. Event types are ASYNC_EVENT_COMPLETE/ERROR/
  * INTERRUPTED; 0 means no event was available and -1 means
  * pipe_notifier_recv() itself failed — both are no-ops here. */
 static void repl_handle_executor_event(int event) {
@@ -727,56 +1050,11 @@ static void repl_handle_executor_event(int event) {
         g_repl_owns_turn = false;
     }
 
-    /* `!` lines typed during the turn run now, on the REPL thread, with
-     * defer_turn so no turn starts mid-drain. */
-    bool bang_shared = false;
-    char* bang = message_queue_pop(g_shell_queue);
-    while (bang != NULL) {
-        if (run_bang_line(bang, 1)) bang_shared = true;
-        bang = message_queue_pop(g_shell_queue);
-    }
-
-    char* submit = slash_command_take_submit(event);
-    if (submit != NULL) {
-        start_user_turn(submit);
-        free(submit);
-        return;
-    }
-
-    if (event == ASYNC_EVENT_INTERRUPTED && g_steer_queue != NULL) {
-        restore_queued_input();
-        if (bang_shared) start_continue_turn();
-        return;
-    }
-
-    char* steer = message_queue_take_all(g_steer_queue, "\n\n");
-    if (steer != NULL) {
-        start_user_turn(steer);
-        free(steer);
-        return;
-    }
-
-    char* next = message_queue_pop(g_pending_queue);
-    while (next != NULL && !slash_command_is_turn(next) && slash_command_is_plugin(next)) {
-        slash_command_dispatch(next, g_repl_session);
-        free(next);
-        next = message_queue_pop(g_pending_queue);
-    }
-    if (next != NULL) {
-        if (slash_command_is_turn(next)) {
-            start_command_turn(next);
-        } else {
-            start_user_turn(next);
-            free(next);
-        }
-        return;
-    }
-
-    if (bang_shared) {
-        start_continue_turn();
-        return;
-    }
-    process_pending_notifications(g_repl_session);
+    /* `!` lines typed during the turn run first; the drain carries this
+     * event and the accumulated shared flag to the steps after them. */
+    g_drain_event = event;
+    g_drain_shared = 0;
+    repl_drain_queued();
 }
 
 /* Format a human-readable relative time string into buf.

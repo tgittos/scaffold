@@ -255,10 +255,10 @@ The model can also look at an image itself: `read_file` on a PNG, JPEG, GIF or W
 | Run a shell command | `!command` (output shared with the model) or `!!command` (local only) |
 | Steer the running turn | `Enter` |
 | New line in the prompt | `Shift+Enter`, `Alt+Enter` or `Ctrl+J` |
-| Cancel current operation | `Ctrl+C` (first returns queued lines to the prompt) |
+| Cancel current operation | `Ctrl+C` (returns queued lines to the prompt; with a `!` command running, cancels only the command) |
 | Debug HTTP traffic | Launch with `--debug` flag |
 
-Prefix a command with `!` to run it in the shell without asking the model first: the merged output is shown in the transcript, appended to the conversation as a user message, and the model gets a turn immediately. Use `!!` when the output should stay local — shown in the transcript but never sent to the model. A `!` line typed while a turn runs waits until the turn ends. Ctrl+C during a `!` command kills it; timed-out and interrupted commands are shown but start no turn.
+Prefix a command with `!` to run it in the shell without asking the model first: the command is shown in the transcript and its output streams live while it runs, the footer shows the running command with its elapsed time, and the output is appended to the conversation as a user message so the model gets a turn when the command finishes. Use `!!` when the output should stay local — shown in the transcript but never sent to the model. Output is capped at `tool_result_max_bytes` (a truncation note appears when it is cut) and a command is killed after `shell_max_timeout` seconds. Input typed while a command runs waits until it finishes. A `!` line typed while a turn runs waits until the turn ends. Ctrl+C during a `!` command cancels only the command and keeps what you have typed; timed-out and interrupted commands are shown but start no turn.
 
 While a turn runs, a line sent with Enter steers it: it is shown above the prompt as a dimmed user message tagged `· steering` and enters the conversation as a user message before the model's next request, once the current tool calls finish. If the turn ends first, it runs as the next turn. Ctrl+C puts lines not yet sent back into the prompt and leaves the turn running; press it again to cancel the turn. Up and Down browse earlier input and skip lines that are still waiting to be sent. Shift+Enter needs a terminal that supports the kitty keyboard protocol or xterm modifyOtherKeys (both are requested automatically) or sends it as Alt+Enter (`ESC CR`); Ctrl+J works everywhere.
 
