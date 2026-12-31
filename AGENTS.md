@@ -121,6 +121,8 @@ Internal flags used by the orchestrator/subagent system (not for direct user inv
 
 **TDD workflow**: Write a failing test first, then implement to make it pass.
 
+**Test by hand, not only tests**: Passing tests are not proof the change works. Before you call a change done — and before pushing — build `out/scaffold`, run the real program, and look at what it actually prints or renders. For REPL/TUI/interactive changes drive it in a real terminal (or a pty) and inspect the rendered screen, not just the test harness's report. Exercise the new behaviour and the obvious edge cases by hand, and say in your report what you ran and what you saw. If something can't be exercised by hand, say so rather than implying it was.
+
 **Build first**: Always build before running tests. Tests require compiled binaries. As with Build & Run, all of these commands run through the Docker devcontainer.
 
 **Fix flaky tests**: Flaky tests are as bad as segfaults; they completely break the CI/CD system and must be fixed immediately.
