@@ -9,6 +9,7 @@
 extern "C" int media_tty_child_main(void);
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -17,6 +18,7 @@ extern "C" int media_tty_child_main(void);
 #include <fcntl.h>
 #include <fstream>
 #include <ftw.h>
+#include <mutex>
 #include <poll.h>
 #include <pty.h>
 #include <sstream>
@@ -87,6 +89,34 @@ char* slow_respond(const char* request_body, void* user_data) {
     const int delay_ms = static_cast<int>(reinterpret_cast<intptr_t>(user_data));
     std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
     return strdup(sse_text("late answer").c_str());
+}
+
+/* A tool call for the harness plugin's `await` tool, which opens a view and
+ * then blocks on its stdin until the host's media/ready arrives. */
+const char* kAwaitCall =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"plugin_mediaharness_await\",\"arguments\":\"{}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
+struct AwaitScript {
+    std::atomic<int> calls{0};
+    std::mutex mu;
+    std::string second_body;
+};
+
+char* await_respond(const char* request_body, void* user_data) {
+    AwaitScript* s = static_cast<AwaitScript*>(user_data);
+    const int n = s->calls++;
+    if (n == 0) return strdup(kAwaitCall);
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        s->second_body = request_body != nullptr ? request_body : "";
+    }
+    return strdup(sse_text("done").c_str());
 }
 
 /* A mock OpenAI server whose one reply arrives after delay_ms. */
@@ -705,6 +735,45 @@ static void test_media_pty_suspend_resume_replays_view(void) {
     TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
 }
 
+/* A plugin tool that blocks on its stdin mid-request gets the host's
+ * media/ready while the request is still in flight. The frame host's answer
+ * to media/open is queued for the plugin, and the request waiting on that
+ * plugin is the only thread that can write it: it must be flushed from the
+ * wait, not after the reply, or a snapshot-taking plugin (the media plugin
+ * waits for media/ready to open its view) always times out. */
+static void test_media_tool_notification_flushed_mid_request(void) {
+    AwaitScript script;
+    MockAPIServer server{};
+    MockAPIResponse responses[1]{};
+    responses[0].endpoint = "/v1/chat/completions";
+    responses[0].method = "POST";
+    responses[0].response_code = 200;
+    responses[0].callback = await_respond;
+    responses[0].callback_data = &script;
+    server.port = MOCK_SERVER_DEFAULT_PORT;
+    server.responses = responses;
+    server.response_count = 1;
+    TEST_ASSERT_EQUAL(0, mock_api_server_start(&server));
+    TEST_ASSERT_EQUAL(0, mock_api_server_wait_ready(&server, 1000));
+    const std::string url = "http://127.0.0.1:" + std::to_string(server.port) + "/v1/chat/completions";
+
+    Pty t(false, false, url);
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.type("go\r");
+    /* Inside the plugin's 5 s tool timeout: a result that arrives only when
+     * the request is given up on fails here. */
+    const bool replied = t.wait_until([&] { return script.calls.load() >= 2; }, 4000);
+    std::string body;
+    {
+        std::lock_guard<std::mutex> lock(script.mu);
+        body = script.second_body;
+    }
+    mock_api_server_stop(&server);
+    TEST_ASSERT_TRUE_MESSAGE(replied, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(body.find("saw-media-ready") != std::string::npos, body.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
 }  // namespace
 
 int main(void) {
@@ -724,5 +793,6 @@ int main(void) {
     RUN_TEST(test_media_pty_focused_input_routes_to_plugin);
     RUN_TEST(test_media_pty_clear_closes_views);
     RUN_TEST(test_media_pty_suspend_resume_replays_view);
+    RUN_TEST(test_media_tool_notification_flushed_mid_request);
     return UNITY_END();
 }

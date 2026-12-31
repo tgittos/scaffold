@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -415,7 +416,8 @@ static char notify_home[256];
 
 /* A plugin named notifier whose tool `talk` sends a status, an input and a
  * notice before its reply and another input after it, `later` replies and
- * then sets a status, and `die` sets a status, replies and exits. */
+ * then sets a status, `await` blocks until the host sends it a line and then
+ * replies, and `die` sets a status, replies and exits. */
 static void start_notifier(PluginManager *mgr) {
     strcpy(notify_home, "/tmp/scaffold_plugin_notify_XXXXXX");
     TEST_ASSERT_NOT_NULL(mkdtemp(notify_home));
@@ -434,11 +436,13 @@ static void start_notifier(PluginManager *mgr) {
           "    *'\"method\":\"initialize\"'*) reply '{\"name\":\"notifier\",\"version\":\"1.0.0\",\"hooks\":[],"
           "\"tools\":[{\"name\":\"talk\",\"description\":\"d\",\"parameters\":[]},"
           "{\"name\":\"later\",\"description\":\"d\",\"parameters\":[]},"
+          "{\"name\":\"await\",\"description\":\"d\",\"parameters\":[]},"
           "{\"name\":\"die\",\"description\":\"d\",\"parameters\":[]}]}' ;;\n"
           "    *'\"name\":\"talk\"'*) n status/set during; n input/submit first; n notice hello;"
           " printf '%s\\n%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"success\":true,\"result\":\"talked\"}}'"
           " '{\"jsonrpc\":\"2.0\",\"method\":\"input/submit\",\"params\":{\"text\":\"second\"}}' ;;\n"
           "    *'\"name\":\"later\"'*) reply '{\"success\":true,\"result\":\"ok\"}'; sleep 0.1; n status/set idle ;;\n"
+          "    *'\"name\":\"await\"'*) n notice waiting; if read -r hostline; then reply '{\"success\":true,\"result\":\"got\"}'; else reply '{\"success\":false,\"result\":\"eof\"}'; fi ;;\n"
           "    *'\"name\":\"die\"'*) n status/set dying; reply '{\"success\":true,\"result\":\"ok\"}'; exit 0 ;;\n"
           "    *'\"method\":\"shutdown\"'*) reply '{}'; exit 0 ;;\n"
           "  esac\n"
@@ -516,6 +520,39 @@ static void test_notifications_mid_request_routed(void) {
     free(first);
     free(second);
 
+    stop_notifier(&mgr);
+}
+
+typedef struct {
+    PluginManager *mgr;
+    const char *line;
+    int delay_ms;
+} NotifyArgs;
+
+static void *notify_after_delay(void *arg) {
+    NotifyArgs *a = arg;
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = (long)a->delay_ms * 1000000L};
+    nanosleep(&ts, NULL);
+    plugin_manager_notify(a->mgr, "notifier", a->line);
+    return NULL;
+}
+
+/* A notification the host queues while a request is in flight reaches the
+ * plugin without waiting for the request to end: a plugin that blocks on its
+ * stdin mid-request (as the media plugin does while it waits for media/ready
+ * to open a view for a snapshot) is not left waiting for its own reply. */
+static void test_notification_flushed_mid_request(void) {
+    PluginManager mgr;
+    start_notifier(&mgr);
+    plugin_manager_enable_input(&mgr);
+
+    NotifyArgs args = {.mgr = &mgr, .line = "{\"jsonrpc\":\"2.0\",\"method\":\"notice\",\"params\":{\"text\":\"go\"}}", .delay_ms = 100};
+    pthread_t thread;
+    TEST_ASSERT_EQUAL(0, pthread_create(&thread, NULL, notify_after_delay, &args));
+
+    run_tool(&mgr, "plugin_notifier_await", "got");
+
+    pthread_join(thread, NULL);
     stop_notifier(&mgr);
 }
 
@@ -1230,6 +1267,7 @@ int main(void) {
     RUN_TEST(test_interrupt_dropped_when_pipe_full);
     RUN_TEST(test_owed_interrupt_sent_by_pump);
     RUN_TEST(test_notifications_mid_request_routed);
+    RUN_TEST(test_notification_flushed_mid_request);
     RUN_TEST(test_input_dropped_unless_enabled);
     RUN_TEST(test_idle_pump_reads_notification);
     RUN_TEST(test_status_cleared_when_plugin_exits);

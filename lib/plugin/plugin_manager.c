@@ -761,6 +761,14 @@ static int await_response(PluginProcess *plugin, int expected_id, int timeout_ms
             return -1;
         }
 
+        /* Host-to-plugin notifications queued while the request waits go out
+         * now: the plugin may be blocked on its own stdin before it answers
+         * (the media plugin waits for media/ready to open a view for a
+         * snapshot), and plugin_manager_pump() skips a plugin whose ipc_lock
+         * this request holds. Caller holds ipc_lock, so this is the only
+         * writer to the plugin's stdin. */
+        flush_outbox(plugin);
+
         /* Cap each select at 100ms for responsiveness */
         if (remaining_ms > 100) remaining_ms = 100;
 
