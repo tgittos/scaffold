@@ -49,7 +49,7 @@ enum class MediaTransportPreference { Auto, Raw, Png };
 struct MediaHostConfig {
     bool terminal_graphics = false;  // interactive terminal sink (not plain, --json, one-shot)
     bool dumb_terminal = false;      // TERM=dumb
-    bool tmux = false;               // TMUX set
+    bool tmux = false;               // TMUX set (implies remote)
     bool remote = false;             // SSH or non-local pty
     bool shm_available = false;      // shm_available_probe() succeeded
     MediaTransportPreference transport = MediaTransportPreference::Auto;
@@ -106,13 +106,10 @@ struct MediaView {
     std::string kind;
     MediaViewState state = MediaViewState::Pending;
     uint64_t generation = 0;
-    uint64_t placed_generation = 0;
     ImageBuffer placed;
     ImageBuffer pending;
     uint64_t pending_frame = 0;
-    bool shown = false;
     bool focused = false;
-    bool credit = false;
     MediaCaps caps;
     MediaPlacement placement;
     const void* tag = nullptr;  // stable; MediaGeometryEntry.tag matches this
@@ -204,13 +201,12 @@ private:
     MediaCaps compute_caps() const;
     void update_geometry(const MediaGeometrySet& geometry);
     void emit(const std::string& plugin, const std::string& line) const;
-    void queue_ack(const MediaView& view, uint64_t frame, bool shown, bool credit);
     void emit_resize(const MediaView& view) const;
     void emit_close(const MediaView& view, std::string_view reason) const;
     void emit_refresh(const MediaView& view) const;
     void emit_ready(const MediaView& view) const;
     void emit_theme(const std::string& plugin, const MediaTheme& theme) const;
-    bool within_budget(size_t incoming_bytes);
+    bool within_budget(const MediaView& incoming_view, size_t incoming_bytes);
     bool compute_placement(const MediaView& view, MediaPlacement& out) const;
 
     MediaHostConfig cfg_;

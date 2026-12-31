@@ -151,8 +151,8 @@ static void test_lifecycle_probe_gating_and_ack_timing(void) {
     TEST_ASSERT_TRUE(acks[0].shown);
     TEST_ASSERT_TRUE(acks[0].credit);
     TEST_ASSERT_EQUAL_INT((int)MediaViewState::Live, (int)host.find_view("v1")->state);
-    TEST_ASSERT_TRUE(host.find_view("v1")->shown);
-    TEST_ASSERT_TRUE(host.find_view("v1")->credit);
+    TEST_ASSERT_FALSE(host.find_view("v1")->has_pending);
+    TEST_ASSERT_TRUE(host.find_view("v1")->image_present);
 
     // Unchanged geometry and pixels emit nothing.
     TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
@@ -324,6 +324,9 @@ static void test_caps_decision_table(void) {
         MediaCaps caps;
         const std::string ready = ready_json_for(cfg, cap, &caps);
         TEST_ASSERT_TRUE(contains(ready, "\"graphics\":\"none\""));
+        // TMUX implies remote even when the caller did not set it.
+        TEST_ASSERT_TRUE(caps.remote);
+        TEST_ASSERT_TRUE(contains(ready, "\"remote\":true"));
     }
 }
 
@@ -552,6 +555,62 @@ static void test_held_bytes_budget_evicts_oldest_placed_buffer(void) {
     TEST_ASSERT_EQUAL_INT(1, cap.count("media/refresh"));
 }
 
+static void test_budget_replacing_pending_keeps_placed_and_fits(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    const CellMetrics big{1000, 1000, 1000, 1000};  // 1x1 px cells
+    MediaGeometrySet geo;
+    for (const char* id : {"v1", "v2"}) {
+        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 2400, 2400));
+        geo.add(host.view_tag(id), {0, 0, 2400, 2400}, {0, 0, 2400, 2400});
+    }
+    pump_once(host, 0, geo, big);
+    host.on_apc(ApcEvent{"Gi=31;OK"});
+    pump_once(host, 0, geo, big);
+
+    const size_t frame_bytes = 2400u * 2400u * 4u;  // 23,040,000
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+    plan_once(host, geo);
+    host.take_acks();
+    TEST_ASSERT_EQUAL_INT((int)frame_bytes, (int)host.held_bytes());
+
+    // v2 holds a pending frame and receives another: the replaced pending slot
+    // is not counted against the budget, so v1's placed buffer is not evicted
+    // (23M placed + 23M pending = 46M, under the 64 MiB cap).
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v2", 1, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v2", 2, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+    TEST_ASSERT_FALSE(host.find_view("v1")->placed.empty());
+    TEST_ASSERT_TRUE(host.find_view("v2")->has_pending);
+    TEST_ASSERT_EQUAL_INT(2, (int)host.find_view("v2")->pending_frame);
+    TEST_ASSERT_EQUAL_INT((int)(2 * frame_bytes), (int)host.held_bytes());
+    std::vector<MediaAck> acks = host.take_acks();
+    TEST_ASSERT_EQUAL_INT(1, (int)acks.size());
+    TEST_ASSERT_TRUE(acks[0].frame == 1 && !acks[0].shown && acks[0].credit);
+}
+
+static void test_title_is_cut_on_a_utf8_boundary(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+
+    // 119 ASCII bytes then a 2-byte character: only the 119 bytes fit.
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", std::string(119, 'a') + "\xc3\xa9tail", 10, 5));
+    TEST_ASSERT_EQUAL_INT(119, (int)host.find_view("v1")->title.size());
+    TEST_ASSERT_EQUAL_STRING(std::string(119, 'a').c_str(), host.find_view("v1")->title.c_str());
+
+    // 118 ASCII bytes then the same character fits exactly in 120 bytes.
+    const std::string exact = std::string(118, 'a') + "\xc3\xa9";
+    TEST_ASSERT_TRUE(host.open_view("plug", "v2", exact, 10, 5));
+    TEST_ASSERT_EQUAL_INT(120, (int)host.find_view("v2")->title.size());
+    TEST_ASSERT_EQUAL_STRING(exact.c_str(), host.find_view("v2")->title.c_str());
+
+    // 119 ASCII bytes then a 3-byte character leaves no partial sequence.
+    TEST_ASSERT_TRUE(host.open_view("plug", "v3", std::string(119, 'a') + "\xe2\x82\xacx", 10, 5));
+    TEST_ASSERT_EQUAL_INT(119, (int)host.find_view("v3")->title.size());
+}
+
 static void test_frame_dims_mismatch_dropped_shown_false(void) {
     Capture cap;
     FrameHost host(kitty_config(), {capture_notify, &cap});
@@ -701,6 +760,8 @@ int main(void) {
     RUN_TEST(test_re_place_on_repaint_region);
     RUN_TEST(test_four_view_cap_and_bad_view_id);
     RUN_TEST(test_held_bytes_budget_evicts_oldest_placed_buffer);
+    RUN_TEST(test_budget_replacing_pending_keeps_placed_and_fits);
+    RUN_TEST(test_title_is_cut_on_a_utf8_boundary);
     RUN_TEST(test_frame_dims_mismatch_dropped_shown_false);
     RUN_TEST(test_terminal_resize_emits_media_resize);
     RUN_TEST(test_shm_name_validation);
