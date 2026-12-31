@@ -518,6 +518,16 @@ static long long ll_at(cJSON *obj, const char *key) {
     return (long long)it->valuedouble;
 }
 
+/* Unity's double assertion is a no-op unless UNITY_INCLUDE_DOUBLE is set, so
+ * numeric JSON fields are compared here instead (tolerance 1e-9). */
+static void assert_number_at(cJSON *obj, const char *key, double want) {
+    const cJSON *it = obj ? cJSON_GetObjectItem(obj, key) : NULL;
+    TEST_ASSERT_NOT_NULL_MESSAGE(it, key);
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsNumber(it), key);
+    const double got = it->valuedouble;
+    TEST_ASSERT_TRUE_MESSAGE(got >= want - 1e-9 && got <= want + 1e-9, key);
+}
+
 static int bool_at(cJSON *obj, const char *key) {
     const cJSON *it = obj ? cJSON_GetObjectItem(obj, key) : NULL;
     TEST_ASSERT_NOT_NULL_MESSAGE(it, key);
@@ -948,6 +958,39 @@ static cJSON *make_resize(const char *view, int cols, int rows, int term_cols, i
     cJSON_DeleteItemFromObject(params, "focused");
     cJSON_DeleteItemFromObject(params, "caps");
     return params;
+}
+
+/* A media/input notification for `view` of `kind`. */
+static cJSON *input_params(const char *view, const char *kind) {
+    cJSON *params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "view", view);
+    cJSON_AddStringToObject(params, "kind", kind);
+    return params;
+}
+
+static void send_input(Plugin *p, cJSON *params) { plugin_notify(p, "media/input", params); }
+
+/* The nth tg op `op` fake_tg logged, as a duplicate the caller frees. Waits up
+ * to 3 s for it to arrive. */
+static cJSON *wait_recv_op(const char *op, int nth) {
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, op, nth, 3000, &l), op);
+    cJSON *found = cJSON_Duplicate(log_find_recv_op(&l, op, nth), 1);
+    log_free(&l);
+    TEST_ASSERT_NOT_NULL_MESSAGE(found, op);
+    return found;
+}
+
+/* No media/event line was ever emitted: nothing on stdout queued and nothing
+ * sent within `ms`. Core has no media/event route (D10). */
+static void assert_no_media_event(Plugin *p, int ms) {
+    for (int i = 0; i < p->qcount; i++) {
+        TEST_ASSERT_NULL_MESSAGE(strstr(p->queue[i], "media/event"), p->queue[i]);
+    }
+    char *line = wait_line_method(p, "media/event", ms);
+    if (line != NULL) {
+        TEST_FAIL_MESSAGE(line);
+    }
 }
 
 /* Starts the plugin and runs media_chart: checks the reply is immediate
@@ -1914,6 +1957,57 @@ static void test_plain_sink_snapshot(void) {
     plugin_shutdown(&p);
 }
 
+/* A graphics:none sink still runs tg for a snapshot:true view, but input for
+ * that view is never forwarded: the block is a text fallback with no page
+ * interaction. */
+static void test_plain_sink_input_dropped(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const int id = send_snapshot_chart(&p);
+    plugin_notify(&p, "media/ready", make_ready_graphics("chart-1", 40, 8, 100, 40, 10, 20, "none"));
+    char *raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the plain-sink snapshot did not reply");
+    free(raw);
+
+    cJSON *params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "press");
+    cJSON_AddNumberToObject(params, "x", 1.5);
+    cJSON_AddNumberToObject(params, "y", 1.5);
+    send_input(&p, params);
+    params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 1.5);
+    cJSON_AddNumberToObject(params, "y", 1.5);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    send_input(&p, params);
+    params = input_params("chart-1", "key");
+    cJSON_AddStringToObject(params, "key", "a");
+    send_input(&p, params);
+    params = input_params("chart-1", "focus");
+    cJSON_AddBoolToObject(params, "focused", 1);
+    send_input(&p, params);
+    params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "https://example.test/");
+    send_input(&p, params);
+
+    /* media/close is the marker: the plugin sends tg close, and tg reads its
+     * ops in order, so any forwarded input would be logged before it. */
+    cJSON *close = cJSON_CreateObject();
+    cJSON_AddStringToObject(close, "view", "chart-1");
+    plugin_notify(&p, "media/close", close);
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l),
+                             "the plain-sink view sent tg no close");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "pointer"), "input reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "wheel"), "a wheel reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "key"), "a key reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "focus"), "a focus reached tg for a graphics:none view");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "navigate"), "a navigate reached tg for a graphics:none view");
+    log_free(&l);
+    plugin_shutdown(&p);
+}
+
 static void test_fake_tg_hello_ratio_two(void) {
     Plugin p;
     begin_session(&p, 100, 40, 12, 23, 40, 8);
@@ -2379,6 +2473,526 @@ static void test_fake_tg_activity_before_open(void) {
     plugin_shutdown(&p);
 }
 
+
+/* Phase 6b: core's media/input notifications become tg's input ops with the
+ * exact field names tg parses (focus.focused, navigate.url, zoom.level,
+ * pointer.kind/x/y/button, wheel.dx/dy with the verified sign, history.delta,
+ * dialog.accept/text, menu.item). One notch is one cell and positive dy
+ * scrolls down: WheelUp (dy -1) and WheelDown (dy +1) pass through unchanged,
+ * and a wheel with `shift` set is inverted by the plugin (tg serve passes
+ * shift through without inverting): Shift+WheelUp arrives at tg as dy +1 with
+ * shift still true. zoom.level is clamped to tg's 0.3..5.0 before sending.
+ * Unknown kinds, missing or wrong-typed fields and inputs for an unknown view
+ * are ignored, never sent to tg. */
+static void test_fake_tg_input_ops(void) {
+    Plugin p;
+    begin_session(&p, 100, 40, 10, 20, 40, 8);
+
+    cJSON *params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "press");
+    cJSON_AddStringToObject(params, "button", "left");
+    cJSON_AddNumberToObject(params, "x", 2.5);
+    cJSON_AddNumberToObject(params, "y", 1.5);
+    cJSON_AddBoolToObject(params, "ctrl", 1);
+    send_input(&p, params);
+    cJSON *op = wait_recv_op("pointer", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_STRING("press", str_at(op, "kind"));
+    TEST_ASSERT_EQUAL_STRING("left", str_at(op, "button"));
+    assert_number_at(op, "x", 2.5);
+    assert_number_at(op, "y", 1.5);
+    TEST_ASSERT_TRUE(bool_at(op, "ctrl"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(op, "shift"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(7, cJSON_GetArraySize(op), "pointer press fields");
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "move");
+    cJSON_AddNumberToObject(params, "x", 3.5);
+    cJSON_AddNumberToObject(params, "y", 4.5);
+    send_input(&p, params);
+    op = wait_recv_op("pointer", 1);
+    TEST_ASSERT_EQUAL_STRING("move", str_at(op, "kind"));
+    assert_number_at(op, "x", 3.5);
+    assert_number_at(op, "y", 4.5);
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(op, "button"), "move carries no button");
+    TEST_ASSERT_EQUAL_INT(5, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "release");
+    cJSON_AddStringToObject(params, "button", "right");
+    cJSON_AddNumberToObject(params, "x", 0.5);
+    cJSON_AddNumberToObject(params, "y", 0.5);
+    cJSON_AddBoolToObject(params, "shift", 1);
+    cJSON_AddBoolToObject(params, "alt", 1);
+    cJSON_AddBoolToObject(params, "meta", 1);
+    send_input(&p, params);
+    op = wait_recv_op("pointer", 2);
+    TEST_ASSERT_EQUAL_STRING("release", str_at(op, "kind"));
+    TEST_ASSERT_EQUAL_STRING("right", str_at(op, "button"));
+    TEST_ASSERT_TRUE(bool_at(op, "shift"));
+    TEST_ASSERT_TRUE(bool_at(op, "alt"));
+    TEST_ASSERT_TRUE(bool_at(op, "meta"));
+    TEST_ASSERT_EQUAL_INT(9, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "leave");
+    cJSON_AddNumberToObject(params, "x", 1.5);
+    cJSON_AddNumberToObject(params, "y", 2.5);
+    send_input(&p, params);
+    op = wait_recv_op("pointer", 3);
+    TEST_ASSERT_EQUAL_STRING("leave", str_at(op, "kind"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(op, "button"));
+    TEST_ASSERT_EQUAL_INT(5, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    /* WheelUp: dy -1. WheelDown: dy +1. */
+    params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 5.5);
+    cJSON_AddNumberToObject(params, "y", 2.5);
+    cJSON_AddNumberToObject(params, "dx", 0);
+    cJSON_AddNumberToObject(params, "dy", -1);
+    send_input(&p, params);
+    op = wait_recv_op("wheel", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    assert_number_at(op, "x", 5.5);
+    assert_number_at(op, "y", 2.5);
+    assert_number_at(op, "dx", 0.0);
+    assert_number_at(op, "dy", -1.0);
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(op, "shift"));
+    TEST_ASSERT_EQUAL_INT(6, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 5.5);
+    cJSON_AddNumberToObject(params, "y", 2.5);
+    cJSON_AddNumberToObject(params, "dx", 0);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    send_input(&p, params);
+    op = wait_recv_op("wheel", 1);
+    assert_number_at(op, "dy", 1.0);
+    cJSON_Delete(op);
+
+    /* Shift+WheelUp: shift passes through and the plugin inverts dy to +1. */
+    params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 5.5);
+    cJSON_AddNumberToObject(params, "y", 2.5);
+    cJSON_AddNumberToObject(params, "dx", 0);
+    cJSON_AddNumberToObject(params, "dy", -1);
+    cJSON_AddBoolToObject(params, "shift", 1);
+    send_input(&p, params);
+    op = wait_recv_op("wheel", 2);
+    assert_number_at(op, "dy", 1.0);
+    TEST_ASSERT_TRUE(bool_at(op, "shift"));
+    TEST_ASSERT_EQUAL_INT(7, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    /* Shift+WheelDown: inverted to dy -1. Alt/ctrl/meta pass through. */
+    params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 5.5);
+    cJSON_AddNumberToObject(params, "y", 2.5);
+    cJSON_AddNumberToObject(params, "dx", 0);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    cJSON_AddBoolToObject(params, "shift", 1);
+    cJSON_AddBoolToObject(params, "alt", 1);
+    cJSON_AddBoolToObject(params, "ctrl", 1);
+    cJSON_AddBoolToObject(params, "meta", 1);
+    send_input(&p, params);
+    op = wait_recv_op("wheel", 3);
+    assert_number_at(op, "dy", -1.0);
+    TEST_ASSERT_TRUE(bool_at(op, "shift"));
+    TEST_ASSERT_TRUE(bool_at(op, "alt"));
+    TEST_ASSERT_TRUE(bool_at(op, "ctrl"));
+    TEST_ASSERT_TRUE(bool_at(op, "meta"));
+    TEST_ASSERT_EQUAL_INT(10, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    /* Named key with a modifier, then a single character. */
+    params = input_params("chart-1", "key");
+    cJSON_AddStringToObject(params, "key", "pagedown");
+    cJSON_AddBoolToObject(params, "shift", 1);
+    send_input(&p, params);
+    op = wait_recv_op("key", 0);
+    TEST_ASSERT_EQUAL_STRING("pagedown", str_at(op, "key"));
+    TEST_ASSERT_TRUE(bool_at(op, "shift"));
+    TEST_ASSERT_EQUAL_INT(4, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "key");
+    cJSON_AddStringToObject(params, "key", "a");
+    cJSON_AddBoolToObject(params, "ctrl", 1);
+    send_input(&p, params);
+    op = wait_recv_op("key", 1);
+    TEST_ASSERT_EQUAL_STRING("a", str_at(op, "key"));
+    TEST_ASSERT_TRUE(bool_at(op, "ctrl"));
+    cJSON_Delete(op);
+
+    /* Pasted text. */
+    params = input_params("chart-1", "text");
+    cJSON_AddStringToObject(params, "text", "hello world");
+    send_input(&p, params);
+    op = wait_recv_op("text", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_STRING("hello world", str_at(op, "text"));
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    /* focus uses the field name `focused`, not `focus`. */
+    params = input_params("chart-1", "focus");
+    cJSON_AddBoolToObject(params, "focused", 1);
+    send_input(&p, params);
+    op = wait_recv_op("focus", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_TRUE(bool_at(op, "focused"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(op, "focus"));
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "focus");
+    cJSON_AddBoolToObject(params, "focused", 0);
+    send_input(&p, params);
+    op = wait_recv_op("focus", 1);
+    TEST_ASSERT_FALSE(bool_at(op, "focused"));
+    cJSON_Delete(op);
+
+    /* navigate uses `url`; history uses `delta`. */
+    params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "https://example.test/page");
+    send_input(&p, params);
+    op = wait_recv_op("navigate", 0);
+    TEST_ASSERT_EQUAL_STRING("https://example.test/page", str_at(op, "url"));
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "history");
+    cJSON_AddNumberToObject(params, "delta", -2);
+    send_input(&p, params);
+    op = wait_recv_op("history", 0);
+    TEST_ASSERT_EQUAL_INT(-2, int_at(op, "delta"));
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    send_input(&p, input_params("chart-1", "reload"));
+    op = wait_recv_op("reload", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    send_input(&p, input_params("chart-1", "stop"));
+    op = wait_recv_op("stop", 0);
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    /* zoom: in range passes through; out of range is clamped to 0.3..5.0. */
+    params = input_params("chart-1", "zoom");
+    cJSON_AddNumberToObject(params, "level", 2.0);
+    send_input(&p, params);
+    op = wait_recv_op("zoom", 0);
+    assert_number_at(op, "level", 2.0);
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "zoom");
+    cJSON_AddNumberToObject(params, "level", 9);
+    send_input(&p, params);
+    op = wait_recv_op("zoom", 1);
+    assert_number_at(op, "level", 5.0);
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "zoom");
+    cJSON_AddNumberToObject(params, "level", 0.1);
+    send_input(&p, params);
+    op = wait_recv_op("zoom", 2);
+    assert_number_at(op, "level", 0.3);
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "zoom");
+    cJSON_AddNumberToObject(params, "level", -2);
+    send_input(&p, params);
+    op = wait_recv_op("zoom", 3);
+    assert_number_at(op, "level", 0.3);
+    cJSON_Delete(op);
+
+    /* dialog: accept travels with its text; a cancel never carries text. */
+    params = input_params("chart-1", "dialog");
+    cJSON_AddBoolToObject(params, "accept", 1);
+    cJSON_AddStringToObject(params, "text", "OK");
+    send_input(&p, params);
+    op = wait_recv_op("dialog", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_TRUE(bool_at(op, "accept"));
+    TEST_ASSERT_EQUAL_STRING("OK", str_at(op, "text"));
+    TEST_ASSERT_EQUAL_INT(4, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    params = input_params("chart-1", "dialog");
+    cJSON_AddBoolToObject(params, "accept", 0);
+    cJSON_AddStringToObject(params, "text", "ignored");
+    send_input(&p, params);
+    op = wait_recv_op("dialog", 1);
+    TEST_ASSERT_FALSE(bool_at(op, "accept"));
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(op, "text"), "cancel carries no text");
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    /* menu: an item chose it; no item dismisses it. */
+    params = input_params("chart-1", "menu");
+    cJSON_AddNumberToObject(params, "item", 2);
+    send_input(&p, params);
+    op = wait_recv_op("menu", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_EQUAL_INT(2, int_at(op, "item"));
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    send_input(&p, input_params("chart-1", "menu"));
+    op = wait_recv_op("menu", 1);
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(op, "item"), "dismiss carries no item");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+
+    /* Malformed inputs are ignored, never forwarded. */
+    send_input(&p, input_params("chart-1", "bogus"));
+    params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "press");
+    cJSON_AddNumberToObject(params, "x", 1.0); /* no y */
+    send_input(&p, params);
+    params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "wiggle");
+    cJSON_AddNumberToObject(params, "x", 1.0);
+    cJSON_AddNumberToObject(params, "y", 1.0);
+    send_input(&p, params);
+    params = input_params("chart-1", "pointer");
+    cJSON_AddStringToObject(params, "action", "press");
+    cJSON_AddStringToObject(params, "button", "side");
+    cJSON_AddNumberToObject(params, "x", 1.0);
+    cJSON_AddNumberToObject(params, "y", 1.0);
+    send_input(&p, params);
+    params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 1.0); /* no y */
+    send_input(&p, params);
+    params = input_params("chart-1", "wheel");
+    cJSON_AddStringToObject(params, "x", "1"); /* wrong type */
+    cJSON_AddNumberToObject(params, "y", 1.0);
+    send_input(&p, params);
+    send_input(&p, input_params("chart-1", "key")); /* no key */
+    send_input(&p, input_params("chart-1", "text")); /* no text */
+    params = input_params("chart-1", "focus");
+    cJSON_AddStringToObject(params, "focused", "yes"); /* wrong type */
+    send_input(&p, params);
+    send_input(&p, input_params("chart-1", "navigate")); /* no url */
+    send_input(&p, input_params("chart-1", "history"));  /* no delta */
+    send_input(&p, input_params("chart-1", "zoom"));     /* no level */
+    send_input(&p, input_params("chart-1", "dialog"));   /* no accept */
+    params = input_params("chart-1", "menu");
+    cJSON_AddNumberToObject(params, "item", -1);
+    send_input(&p, params);
+    send_input(&p, input_params("chart-99", "reload")); /* no such view */
+
+    /* A final valid input is the marker: tg reads its ops in order, so once
+     * it has logged this key every malformed input sent before it has been
+     * processed and dropped. */
+    params = input_params("chart-1", "key");
+    cJSON_AddStringToObject(params, "key", "F1");
+    send_input(&p, params);
+    cJSON_Delete(wait_recv_op("key", 2));
+
+    LogEntries l = {0};
+    log_load(&l, g_tg_log);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(4, log_count_recv_op(&l, "pointer"), "a malformed pointer reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(4, log_count_recv_op(&l, "wheel"), "a malformed wheel reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(3, log_count_recv_op(&l, "key"), "a malformed key reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "text"), "a malformed text reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, log_count_recv_op(&l, "focus"), "a malformed focus reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "navigate"), "a malformed navigate reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "history"), "a malformed history reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "reload"), "an input for another view reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, log_count_recv_op(&l, "stop"), "a malformed stop reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(4, log_count_recv_op(&l, "zoom"), "a malformed zoom reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, log_count_recv_op(&l, "dialog"), "a malformed dialog reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, log_count_recv_op(&l, "menu"), "a malformed menu reached tg");
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* Phase 6b: input for a view tg has not opened yet is dropped (core sends
+ * media/input only after media/ready, but tg may still be starting): nothing
+ * reaches tg until its `open` has gone out, and focus is not forwarded then
+ * either. */
+static void test_fake_tg_input_ignored_until_open(void) {
+    Plugin p;
+    open_chart(&p); /* media/ready not sent yet: no tg serve running */
+
+    cJSON *params = input_params("chart-1", "wheel");
+    cJSON_AddNumberToObject(params, "x", 1.5);
+    cJSON_AddNumberToObject(params, "y", 1.5);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    send_input(&p, params);
+    params = input_params("chart-1", "focus");
+    cJSON_AddBoolToObject(params, "focused", 1);
+    send_input(&p, params);
+
+    grant_ready(&p, "chart-1", 100, 40, 10, 20, 40, 8);
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "open", 0, 3000, &l), "no open");
+    log_free(&l);
+
+    /* A reload sent now, after the open, does reach tg. */
+    send_input(&p, input_params("chart-1", "reload"));
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "reload", 0, 3000, &l),
+                             "a reload after the open did not reach tg");
+    log_free(&l);
+    log_load(&l, g_tg_log);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "wheel"), "a wheel before the open reached tg");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, log_count_recv_op(&l, "focus"), "a focus before the open reached tg");
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* Phase 6b: tg events with no core surface (hover, page/title/url/loading,
+ * console, notice, selection, clipboard, dialog, menu) go to tg-serve.log and
+ * never become a media/event. A dialog and a select menu are answered:
+ * dialog {accept:false} and menu with no `item` (dismiss), so a page cannot
+ * block — both while the view is unfocused and while it is focused (scaffold
+ * shows no dialog UI yet); the log line notes which. A non-fatal `error`
+ * prints one notice and keeps the view; a fatal one prints the notice and
+ * sends media/close {view, reason}. */
+static void test_fake_tg_events_logged(void) {
+    Plugin p;
+    begin_session(&p, 100, 40, 10, 20, 40, 8);
+
+    /* navigate fake:<name> makes fake_tg emit that event set. */
+    struct {
+        const char *name;
+        const char *log_line;
+    } logged[] = {
+        {"page", "media: tg page view=chart-1 title=Fake title"},
+        {"page", "media: tg page view=chart-1 url=https://example.test/page"},
+        {"page", "media: tg page view=chart-1 loading=false"},
+        {"page", "media: tg serve event title ignored"},
+        {"hover", "media: tg hover view=chart-1 link=https://example.test/link"},
+        {"hover", "media: tg hover view=chart-1 link=- tooltip=Fake tooltip"},
+        {"console", "media: tg console view=chart-1 error: fake console error"},
+        {"notice", "media: tg notice view=chart-1: fake notice"},
+        {"selection", "media: tg selection view=chart-1: fake selection"},
+        {"clipboard", "media: tg clipboard view=chart-1: fake clipboard"},
+    };
+    const size_t n_logged = sizeof(logged) / sizeof(logged[0]);
+    int nav_nth = 0;
+    for (size_t i = 0; i < n_logged; i++) {
+        cJSON *params = input_params("chart-1", "navigate");
+        char url[64];
+        snprintf(url, sizeof(url), "fake:%s", logged[i].name);
+        cJSON_AddStringToObject(params, "url", url);
+        send_input(&p, params);
+        cJSON *op = wait_recv_op("navigate", nav_nth++);
+        cJSON_Delete(op);
+        TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, logged[i].log_line, 3000), logged[i].log_line);
+    }
+
+    /* A dialog on the unfocused view is answered Cancel ({accept:false}). */
+    cJSON *params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "fake:dialog");
+    send_input(&p, params);
+    cJSON *op = wait_recv_op("dialog", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_FALSE(bool_at(op, "accept"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(op, "text"));
+    TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+    TEST_ASSERT_TRUE_MESSAGE(
+        file_has_within(g_tg_serve_log,
+                        "media: tg dialog view=chart-1 kind=confirm message=Save changes? default=yes "
+                        "(unfocused, answered cancel)",
+                        3000),
+        "the dialog was not logged as unfocused");
+
+    /* Focused too (no dialog UI yet): still Cancel, logged as focused. */
+    params = input_params("chart-1", "focus");
+    cJSON_AddBoolToObject(params, "focused", 1);
+    send_input(&p, params);
+    op = wait_recv_op("focus", 0);
+    cJSON_Delete(op);
+    params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "fake:dialog");
+    send_input(&p, params);
+    op = wait_recv_op("dialog", 1);
+    TEST_ASSERT_FALSE(bool_at(op, "accept"));
+    cJSON_Delete(op);
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "(focused, answered cancel)", 3000),
+                             "the focused dialog was not logged");
+
+    /* A select menu is dismissed (no `item` field). */
+    params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "fake:menu");
+    send_input(&p, params);
+    op = wait_recv_op("menu", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(op, "item"), "menu dismiss carries no item");
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(op));
+    cJSON_Delete(op);
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "media: tg menu view=chart-1 items=2 (focused, dismissed)",
+                                             3000),
+                             "the menu was not logged");
+
+    /* A non-fatal error is one notice, no close, and the view stays. */
+    params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "fake:error");
+    send_input(&p, params);
+    char *raw = wait_line_method(&p, "notice", 3000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the non-fatal error produced no notice");
+    cJSON *line = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(line);
+    TEST_ASSERT_EQUAL_STRING("fake error", str_at(cJSON_GetObjectItem(line, "params"), "text"));
+    cJSON_Delete(line);
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/close", 200), "a non-fatal error closed the view");
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "media: tg error view=chart-1 fatal=false: fake error",
+                                             3000),
+                             "the non-fatal error was not logged");
+    send_input(&p, input_params("chart-1", "reload"));
+    op = wait_recv_op("reload", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    cJSON_Delete(op);
+
+    /* A fatal error is the notice plus media/close {view, reason}. */
+    params = input_params("chart-1", "navigate");
+    cJSON_AddStringToObject(params, "url", "fake:fatal");
+    send_input(&p, params);
+    raw = wait_line_method(&p, "notice", 3000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the fatal error produced no notice");
+    line = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(line);
+    TEST_ASSERT_EQUAL_STRING("fake fatal error", str_at(cJSON_GetObjectItem(line, "params"), "text"));
+    cJSON_Delete(line);
+    raw = wait_line_method(&p, "media/close", 3000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the fatal error sent no media/close");
+    line = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_NOT_NULL(line);
+    cJSON *cp = cJSON_GetObjectItem(line, "params");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(cp, "view"));
+    TEST_ASSERT_EQUAL_STRING("fake fatal error", str_at(cp, "reason"));
+    cJSON_Delete(line);
+    TEST_ASSERT_TRUE_MESSAGE(file_has_within(g_tg_serve_log, "media: tg error view=chart-1 fatal=true: fake fatal error",
+                                             3000),
+                             "the fatal error was not logged");
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l),
+                             "the fatal error sent tg no close");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(log_find_recv_op(&l, "close", 0), "view"));
+    log_free(&l);
+
+    assert_no_media_event(&p, 200);
+    plugin_shutdown(&p);
+}
+
 /* A frame whose base64 is over the plugin's 8 MiB line cap: tg_client drops
  * the line, notes it in tg-serve.log, and the next event still gets through. */
 static void test_fake_tg_over_cap_line(void) {
@@ -2660,10 +3274,14 @@ int main(void) {
     RUN_TEST(test_headless_without_snapshot_refused);
     RUN_TEST(test_plain_sink_view_no_tg);
     RUN_TEST(test_plain_sink_snapshot);
+    RUN_TEST(test_plain_sink_input_dropped);
     RUN_TEST(test_fake_tg_hello_ratio_two);
     RUN_TEST(test_fake_tg_full_session);
     RUN_TEST(test_fake_tg_live_ops);
     RUN_TEST(test_fake_tg_activity_before_open);
+    RUN_TEST(test_fake_tg_input_ops);
+    RUN_TEST(test_fake_tg_input_ignored_until_open);
+    RUN_TEST(test_fake_tg_events_logged);
     RUN_TEST(test_fake_tg_over_cap_line);
     RUN_TEST(test_fake_tg_over_cap_line_resync);
     RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);

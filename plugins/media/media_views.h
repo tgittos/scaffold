@@ -44,6 +44,7 @@ typedef struct {
     bool ready;     /* media/ready arrived (always true for headless views) */
     bool graphics;  /* media/ready granted graphics: forward frames and acks */
     bool opened;    /* the tg `open` request was sent */
+    bool focused;   /* the keyboard-focused view: media/ready's `focused`, then media/input focus */
     bool headless;  /* non-repl snapshot view: no core block, no media/open */
     bool wants_snapshot;  /* the tool call asked for snapshot: true */
     bool hidden_activity; /* open tg with activity:"hidden" (plain-sink snapshot) */

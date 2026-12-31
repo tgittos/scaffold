@@ -35,6 +35,15 @@
  *     tg has not said hello yet (the pid, winsize and args files are written
  *     before the sleep).
  *
+ *   - A `navigate` op whose `url` is `fake:<name>` makes fake_tg emit the tg
+ *     event(s) of that name for the op's view, so a test can drive the plugin's
+ *     event handling through an ordinary `media/input` navigate: `page` (the
+ *     `page` title/url/loading/back events plus the raw `title`/`url`/
+ *     `loading` names), `hover`, `console`, `notice`, `selection`, `clipboard`,
+ *     `dialog` (confirm), `menu` (two items), `error` (non-fatal) and `fatal`
+ *     (an error with `fatal:true`). The plugin's answers (`dialog`, `menu`) are
+ *     logged like every other received op.
+ *
  * Every received op is logged verbatim and parsed to $FAKE_TG_LOG; the startup
  * winsize is written to $FAKE_TG_ARGS_FILE and the pid to $FAKE_TG_PID_FILE.
  * The rlimits it inherited (raised by the plugin before spawning it) are
@@ -419,6 +428,145 @@ static ViewFrame *view_slot(const char *id, int create) {
     return NULL;
 }
 
+/* --- Fake page events (a navigate op to `fake:<name>`) --- */
+
+static void emit_fake_page(const char *view) {
+    cJSON *ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "event", "page");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddStringToObject(ev, "title", "Fake title");
+    emit_json(ev);
+
+    ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "event", "page");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddStringToObject(ev, "url", "https://example.test/page");
+    emit_json(ev);
+
+    ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "event", "page");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddBoolToObject(ev, "loading", 0);
+    emit_json(ev);
+
+    ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "event", "page");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddBoolToObject(ev, "back", 0);
+    cJSON_AddBoolToObject(ev, "forward", 1);
+    emit_json(ev);
+
+    /* The raw event names tg does not use (its page fields cover them) still
+     * arrive as log-only events. */
+    ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "event", "title");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddStringToObject(ev, "title", "Raw title");
+    emit_json(ev);
+
+    ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "event", "url");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddStringToObject(ev, "url", "https://example.test/raw");
+    emit_json(ev);
+
+    ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "event", "loading");
+    cJSON_AddStringToObject(ev, "view", view);
+    cJSON_AddBoolToObject(ev, "loading", 0);
+    emit_json(ev);
+}
+
+static void emit_fake_events(const char *view, const char *what) {
+    cJSON *ev;
+    if (strcmp(what, "page") == 0) {
+        emit_fake_page(view);
+    } else if (strcmp(what, "hover") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "hover");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "link", "https://example.test/link");
+        emit_json(ev);
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "hover");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "tooltip", "Fake tooltip");
+        emit_json(ev);
+    } else if (strcmp(what, "console") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "console");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "level", "error");
+        cJSON_AddStringToObject(ev, "text", "fake console error");
+        emit_json(ev);
+    } else if (strcmp(what, "notice") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "notice");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "text", "fake notice");
+        emit_json(ev);
+    } else if (strcmp(what, "selection") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "selection");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "text", "fake selection");
+        emit_json(ev);
+    } else if (strcmp(what, "clipboard") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "clipboard");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "text", "fake clipboard");
+        emit_json(ev);
+    } else if (strcmp(what, "dialog") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "dialog");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "kind", "confirm");
+        cJSON_AddStringToObject(ev, "message", "Save changes?");
+        cJSON_AddStringToObject(ev, "default", "yes");
+        emit_json(ev);
+    } else if (strcmp(what, "menu") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "menu");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON *items = cJSON_AddArrayToObject(ev, "items");
+        cJSON *item = cJSON_CreateObject();
+        if (item != NULL) {
+            cJSON_AddNumberToObject(item, "id", 1);
+            cJSON_AddStringToObject(item, "label", "Back");
+            cJSON_AddBoolToObject(item, "selected", 0);
+            cJSON_AddBoolToObject(item, "enabled", 1);
+            cJSON_AddNullToObject(item, "group");
+            cJSON_AddItemToArray(items, item);
+        }
+        item = cJSON_CreateObject();
+        if (item != NULL) {
+            cJSON_AddNumberToObject(item, "id", 2);
+            cJSON_AddStringToObject(item, "label", "Reload");
+            cJSON_AddBoolToObject(item, "selected", 0);
+            cJSON_AddBoolToObject(item, "enabled", 1);
+            cJSON_AddNullToObject(item, "group");
+            cJSON_AddItemToArray(items, item);
+        }
+        emit_json(ev);
+    } else if (strcmp(what, "error") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "error");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "message", "fake error");
+        cJSON_AddBoolToObject(ev, "fatal", 0);
+        emit_json(ev);
+    } else if (strcmp(what, "fatal") == 0) {
+        ev = cJSON_CreateObject();
+        cJSON_AddStringToObject(ev, "event", "error");
+        cJSON_AddStringToObject(ev, "view", view);
+        cJSON_AddStringToObject(ev, "message", "fake fatal error");
+        cJSON_AddBoolToObject(ev, "fatal", 1);
+        cJSON_AddStringToObject(ev, "cause", "content");
+        emit_json(ev);
+    }
+}
+
 static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned long long *frame_no,
                         const Frame *png, const char *snap_b64) {
     cJSON *parsed = cJSON_Parse(line);
@@ -481,6 +629,9 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
         }
     } else if (strcmp(op, "close") == 0) {
         emit_closed(json_string(parsed, "view", "v1"));
+    } else if (strcmp(op, "navigate") == 0) {
+        const char *url = json_string(parsed, "url", "");
+        if (strncmp(url, "fake:", 5) == 0) emit_fake_events(json_string(parsed, "view", "v1"), url + 5);
     } else if (strcmp(op, "snapshot") == 0) {
         if (getenv("FAKE_TG_NO_SNAPSHOT") == NULL) {
             emit_snapshot(json_string(parsed, "view", "v1"), (unsigned long long)json_int(parsed, "request", 0),

@@ -21,6 +21,21 @@
  * `media/resize` becomes `resize {cols, rows}`. tg's `layout` event is
  * forwarded to core; its `cell` event is only noted in the log because core
  * already owns the pixel geometry.
+ *
+ * Input: core's `media/input` notifications become tg's input ops with the
+ * same field names (`pointer`, `wheel`, `key`, `text`, `focus {focused}`,
+ * `navigate {url}`, `history {delta}`, `reload`, `stop`, `zoom {level}`,
+ * `dialog {accept, text?}`, `menu {item?}`). The Shift-wheel inversion lives
+ * in the plugin: tg serve passes `shift` through without inverting, so a
+ * wheel with `shift` set has its `dy` sign flipped here.
+ *
+ * Incoming tg events with no core surface (`hover`, `page`, `title`, `url`,
+ * `loading`, `console`, `notice`, `selection`, `clipboard`, `theme`,
+ * `loaded`, `drawn`, `rendered`, `settled`, `poster`) are only noted in the
+ * log: there is no `media/event` to core. `error` becomes a one-line notice
+ * and a fatal one also closes the view (tg `close` and `media/close`);
+ * `dialog` and `menu` are answered by the plugin's hooks
+ * (`on_dialog`/`on_menu`), which dismiss them so a page cannot block.
  */
 #ifndef TG_CLIENT_H
 #define TG_CLIENT_H
@@ -28,6 +43,14 @@
 #include <stddef.h>
 
 typedef struct TgClient TgClient;
+
+/* Held modifier keys for a pointer/wheel/key op; false fields are omitted. */
+typedef struct {
+    int shift;
+    int alt;
+    int ctrl;
+    int meta;
+} TgModifiers;
 
 typedef struct {
     void *ctx;
@@ -44,6 +67,12 @@ typedef struct {
      * pixels, not the PNG's. */
     void (*on_snapshot)(void *ctx, const char *view, unsigned long long request, const char *png, int width,
                         int height);
+    /* A page `dialog` or select `menu` event. The hook answers it (the
+     * plugin cancels/dismisses both so the page cannot block); `default_text`
+     * is the dialog's suggested answer or NULL, `items` the menu's item
+     * count. Without a hook the client cancels/dismisses it itself. */
+    void (*on_dialog)(void *ctx, const char *view, const char *kind, const char *message, const char *default_text);
+    void (*on_menu)(void *ctx, const char *view, int items);
     /* A line over the client's line cap was dropped; reading resyncs at the
      * next newline. `cap` is the cap in bytes. */
     void (*on_line_dropped)(void *ctx, size_t cap);
@@ -89,6 +118,34 @@ int tg_client_send_close(TgClient *c, const char *view);
  * `request` back. `width` is what the plugin asks tg to render at (tg clamps
  * 64..4096 and never upscales). */
 int tg_client_send_snapshot(TgClient *c, const char *view, unsigned long long request, int width);
+
+/* Input and page ops. Each returns 0 when written, -1 when the child is
+ * gone. `button` is "left", "middle" or "right" (NULL omits it, which tg
+ * reads as left); `kind` is "move", "press", "release" or "leave". */
+int tg_client_send_pointer(TgClient *c, const char *view, const char *kind, const char *button, double x,
+                           double y, TgModifiers mods);
+/* `x`/`y` are view cells; `dx`/`dy` are wheel cell deltas where a positive
+ * `dy` scrolls down. Callers invert `dy` for a Shift-wheel first. */
+int tg_client_send_wheel(TgClient *c, const char *view, double x, double y, double dx, double dy,
+                         TgModifiers mods);
+int tg_client_send_key(TgClient *c, const char *view, const char *key, TgModifiers mods);
+int tg_client_send_text(TgClient *c, const char *view, const char *text);
+int tg_client_send_focus(TgClient *c, const char *view, int focused);
+int tg_client_send_navigate(TgClient *c, const char *view, const char *url);
+int tg_client_send_history(TgClient *c, const char *view, int delta);
+int tg_client_send_reload(TgClient *c, const char *view);
+int tg_client_send_stop(TgClient *c, const char *view);
+/* tg rejects a level outside 0.3..5.0; the caller clamps it first. */
+int tg_client_send_zoom(TgClient *c, const char *view, double level);
+/* Answer a page dialog: accept false cancels it; text is only sent with
+ * accept, and an absent text accepts with tg's empty answer. */
+int tg_client_send_dialog(TgClient *c, const char *view, int accept, const char *text);
+/* Answer a select menu: has_item false dismisses it (no `item` field). */
+int tg_client_send_menu(TgClient *c, const char *view, int has_item, unsigned int item);
+
+/* Append one line to the client's log file (the plugin's notes share
+ * tg-serve.log with tg's stderr). */
+void tg_client_log(TgClient *c, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
 
 /* Close stdin (tg exits 0), wait briefly, SIGKILL, reap. Idempotent. */
 void tg_client_stop(TgClient *c);
