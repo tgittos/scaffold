@@ -62,6 +62,7 @@ private:
     bool mouse_ = false;
     int main_kitty_ = 0;
     int alt_kitty_ = 0;
+    char string_kind_ = 0;  // inside an APC ('_') or DCS ('P') string
 };
 
 }  // namespace tui::test

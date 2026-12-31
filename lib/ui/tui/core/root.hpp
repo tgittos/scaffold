@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <utility>
 
@@ -36,6 +37,12 @@ public:
     void resize(Size s);
     std::optional<int64_t> next_deadline() const;
     Tree& tree() { return tree_; }
+    /* The backend's cell grid and pixel size, read when called. */
+    CellMetrics metrics() const { return backend_.metrics(); }
+    /* Receives decoded terminal replies (APC strings and DA1 replies);
+     * without one they are dropped. */
+    using ReplySink = std::function<void(const InputEvent&)>;
+    void set_reply_sink(ReplySink sink) { reply_sink_ = std::move(sink); }
 
     /* Terminal input bytes: decoded and dispatched; call pump() to render. */
     void feed_input(std::string_view bytes);
@@ -66,6 +73,7 @@ private:
     std::optional<Point> press_;
     std::optional<std::pair<Point, Point>> sel_;
     CellBuffer painted_;
+    ReplySink reply_sink_;
 };
 
 }  // namespace tui

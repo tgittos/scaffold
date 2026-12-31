@@ -157,6 +157,10 @@ void Root::dispatch_events() {
      * event produced (one read often carries several keys). */
     const std::vector<InputEvent> events = decoder_.take();
     for (size_t i = 0; i < events.size(); i++) {
+        if (std::holds_alternative<ApcEvent>(events[i]) || std::holds_alternative<Da1Event>(events[i])) {
+            if (reply_sink_) reply_sink_(events[i]);
+            continue;
+        }
         if (const int sig = signal_for(events[i])) {
             raise(sig);
             continue;

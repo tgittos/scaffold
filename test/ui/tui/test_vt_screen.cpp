@@ -102,6 +102,19 @@ static void test_unsupported_sequence_recorded(void) {
     TEST_ASSERT_EQUAL_UINT(1, s.errors().size());
 }
 
+/* APC graphics strings and DCS strings write nothing to the grid and are
+ * not errors; a string split across feeds is still consumed whole. */
+static void test_apc_and_dcs_strings_are_consumed(void) {
+    VtScreen s(10, 3);
+    s.feed("a\x1b_Gi=31;OK\x1b\\b\x1bP1+r544e\x1b\\c");
+    TEST_ASSERT_EQUAL_STRING("abc", s.row(0).c_str());
+    assert_clean(s);
+    s.feed("\x1b_Gi=3");
+    s.feed("1;OK\x1b\\d\x1b_Ga=t\x07" "e");
+    TEST_ASSERT_EQUAL_STRING("abcde", s.row(0).c_str());
+    assert_clean(s);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_text_and_crlf);
@@ -115,5 +128,6 @@ int main(void) {
     RUN_TEST(test_modes);
     RUN_TEST(test_resize_shorter_keeps_cursor_row);
     RUN_TEST(test_unsupported_sequence_recorded);
+    RUN_TEST(test_apc_and_dcs_strings_are_consumed);
     return UNITY_END();
 }

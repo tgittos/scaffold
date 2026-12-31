@@ -28,6 +28,19 @@ int arg(const std::vector<int>& n, size_t i, int fallback) {
     return i < n.size() && n[i] != 0 ? n[i] : fallback;
 }
 
+/* Index just past the terminator of the APC/DCS body at b[pos]: ST (ESC \)
+ * always, BEL too for APC. npos while the string is still open. */
+size_t string_end(std::string_view b, size_t pos, char kind) {
+    for (size_t i = pos; i < b.size(); i++) {
+        if (kind == '_' && b[i] == '\x07') return i + 1;
+        if (b[i] != '\x1b') continue;
+        if (i + 1 >= b.size()) return std::string_view::npos;
+        if (b[i + 1] == '\\') return i + 2;
+        i++;
+    }
+    return std::string_view::npos;
+}
+
 }  // namespace
 
 VtScreen::VtScreen(int cols, int rows) : cols_(cols), rows_(rows) {
@@ -188,11 +201,21 @@ void VtScreen::csi(std::string_view params, char final) {
 
 void VtScreen::feed(std::string_view bytes) {
     for (size_t pos = 0; pos < bytes.size();) {
+        if (string_kind_ != 0) {
+            const size_t end = string_end(bytes, pos, string_kind_);
+            if (end == std::string_view::npos) return;  // still inside the string
+            string_kind_ = 0;
+            pos = end;
+            continue;
+        }
         const Cluster c = next_cluster(bytes, pos);
         const std::string_view piece = bytes.substr(pos, c.len);
         pos += c.len;
         if (piece[0] == '\x1b') {
-            if (piece.size() >= 3 && piece[1] == '[') {
+            if (piece.size() == 2 && (piece[1] == '_' || piece[1] == 'P')) {
+                /* APC and DCS strings write nothing to the grid. */
+                string_kind_ = piece[1];
+            } else if (piece.size() >= 3 && piece[1] == '[') {
                 csi(piece.substr(2, piece.size() - 3), piece.back());
             } else if (piece.starts_with("\x1b]52;c;") && piece.back() == '\x07') {
                 clipboard_ = std::string(piece.substr(7, piece.size() - 8));

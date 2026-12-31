@@ -45,12 +45,17 @@ void TtyBackend::write(std::string_view bytes) {
 }
 
 Size TtyBackend::size() const {
+    const CellMetrics m = metrics();
+    return {m.cols, m.rows};
+}
+
+CellMetrics TtyBackend::metrics() const {
     struct winsize ws{};
     if (::ioctl(fd_, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0) {
-        return {ws.ws_col, ws.ws_row};
+        return {ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel};
     }
     const int cols = env_int("COLUMNS"), rows = env_int("LINES");
-    return {cols > 0 ? cols : 80, rows > 0 ? rows : 24};
+    return {cols > 0 ? cols : 80, rows > 0 ? rows : 24, 0, 0};
 }
 
 }  // namespace tui

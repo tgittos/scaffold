@@ -423,6 +423,15 @@ void ui_shutdown(void) {
 
 UiSinkKind ui_sink(void) { return ui().kind; }
 
+void ui_terminal_metrics(int* cols, int* rows, int* px_w, int* px_h) {
+    tui::CellMetrics m{};
+    if (Tty* t = ui().tty.get()) m = t->root->metrics();
+    if (cols) *cols = m.cols;
+    if (rows) *rows = m.rows;
+    if (px_w) *px_w = m.px_w;
+    if (px_h) *px_h = m.px_h;
+}
+
 int ui_capture_start(void) {
     try {
         Ui& u = ui();

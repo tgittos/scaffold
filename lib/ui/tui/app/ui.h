@@ -28,6 +28,10 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process);
 void ui_set_interactive(int interactive);
 void ui_shutdown(void);
 UiSinkKind ui_sink(void);
+/* The terminal sink's cell grid and pixel size (0 where the terminal
+ * reports no pixel size); all zeros under the plain sink. Any pointer may
+ * be NULL. */
+void ui_terminal_metrics(int *cols, int *rows, int *px_w, int *px_h);
 
 /* Replaces fd 1 and fd 2 with pipes and shows what arrives on them as
  * transcript lines (stderr's as errors), so a stray write from a tool or
