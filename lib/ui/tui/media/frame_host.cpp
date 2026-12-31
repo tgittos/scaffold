@@ -779,6 +779,9 @@ FrameIngestResult FrameHost::ingest_image(std::string_view view, uint64_t frame,
     if (!cfg_.terminal_graphics || probe_ == ProbeState::None || (v->geometry_known && !v->visible)) {
         ack_queue_.push_back({v->plugin, v->id, frame, false, false});
         if (cfg_.terminal_graphics && probe_ != ProbeState::None) v->credit_withheld = true;
+        /* Everything queued for republish is moot while off screen; the
+         * resume asks again. */
+        v->refresh_requested = false;
         return FrameIngestResult::DroppedHidden;
     }
 
@@ -954,9 +957,28 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
 
     const bool metrics_changed = had_metrics && (metrics.cols != old_metrics.cols || metrics.rows != old_metrics.rows ||
                                                  cw_ != old_cw || ch_ != old_ch);
-    if (metrics_changed && caps_.graphics_kitty) {
+    const bool resized = metrics_changed && caps_.graphics_kitty;
+    if (resized) {
         for (const auto& up : views_) {
             if (up->ready_sent) emit_resize(*up);
+        }
+    }
+
+    if (replay_pending_) {
+        replay_pending_ = false;
+        for (auto& up : views_) {
+            MediaView& v = *up;
+            /* A view hidden at the resume gets nothing now: everything queued
+             * for republish is moot while off screen, and becoming visible
+             * asks again (the activity transition or plan()). */
+            if (!v.ready_sent || !caps_.graphics_kitty || !v.visible) continue;
+            /* tg's `shown` went with the screen the resume replaced: ask for a
+             * republish (the terminal geometry rides along in media/resize,
+             * already sent above when it changed) and note it is owed so
+             * plan() does not ask twice. */
+            if (!resized) emit_resize(v);
+            emit_refresh(v);
+            v.refresh_requested = true;
         }
     }
 
@@ -1038,6 +1060,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
                 v.pending_frame = 0;
                 v.credit_withheld = true;
             }
+            v.refresh_requested = false;
             v.placement.valid = false;
             v.state = MediaViewState::Hidden;
             continue;
@@ -1130,16 +1153,11 @@ void FrameHost::reenter(Writer& writer) {
     const bool had_images = forget_images();
     if (views_.empty()) return;  // dormant: no APC bytes, no notifications
     if (had_images) writer.text(::tui::delete_all());
-    for (auto& up : views_) {
-        MediaView& v = *up;
-        if (!v.ready_sent || !caps_.graphics_kitty) continue;
-        /* tg's `shown` went with the screen: ask for a republish (the terminal
-         * geometry rides along in media/resize) and note it is owed so plan()
-         * does not ask twice. */
-        emit_resize(v);
-        emit_refresh(v);
-        v.refresh_requested = true;
-    }
+    /* The plugin notifications (media/resize then media/refresh) go out from
+     * pump(), after its resize check, so a terminal resized while the resume
+     * was pending gets the new geometry and no stale resize, and a view hidden
+     * at the resume is skipped rather than marked refreshed. */
+    replay_pending_ = true;
 }
 
 FrameHostOverlay::FrameHostOverlay(FrameHost& host, const MediaGeometrySet& geometry, const Theme& theme)

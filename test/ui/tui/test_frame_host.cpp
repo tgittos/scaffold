@@ -84,6 +84,18 @@ static ImageBuffer png_buffer(int width, int height, const char* base64 = "AAAA"
 
 static bool contains(const std::string& s, const char* needle) { return s.find(needle) != std::string::npos; }
 
+static int count_view(const Capture& cap, const char* method, const char* view) {
+    const std::string needle = std::string("\"method\":\"") + method + "\"";
+    const std::string view_needle = std::string("\"view\":\"") + view + "\"";
+    int n = 0;
+    for (const auto& note : cap.notes) {
+        if (note.second.find(needle) != std::string::npos &&
+            note.second.find(view_needle) != std::string::npos)
+            n++;
+    }
+    return n;
+}
+
 /* --- A scanner for the planner's frame output: the APC graphics commands it
  * wrote with the CUP cursor each arrived after, plus the largest base64
  * chunk. --- */
@@ -1300,6 +1312,10 @@ static void test_reenter_replays_placed_and_notifies(void) {
     host.reenter(w);
     TEST_ASSERT_EQUAL_STRING("\x1b_Ga=d,q=2,d=A\x1b\\", w.out().c_str());
     TEST_ASSERT_FALSE(host.has_terminal_images());
+    /* The asks ride on the next pump(), after its resize check. */
+    TEST_ASSERT_EQUAL_INT(resize_before, cap.count("media/resize"));
+    TEST_ASSERT_EQUAL_INT(refresh_before, cap.count("media/refresh"));
+    pump_once(host, 1000, geo);
     TEST_ASSERT_EQUAL_INT(ready_before, cap.count("media/ready"));  // D7: one ready per view
     TEST_ASSERT_EQUAL_INT(resize_before + 1, cap.count("media/resize"));
     TEST_ASSERT_EQUAL_INT(refresh_before + 1, cap.count("media/refresh"));
@@ -1362,6 +1378,7 @@ static void test_reenter_evicted_view_gets_refresh_only(void) {
     Writer w(TermStyleCaps{});
     host.reenter(w);
     TEST_ASSERT_TRUE(contains(w.out(), "a=d,q=2,d=A"));
+    pump_once(host, 1000, geo);
     TEST_ASSERT_EQUAL_INT(resize_before + 2, cap.count("media/resize"));
     TEST_ASSERT_EQUAL_INT(refresh_before + 2, cap.count("media/refresh"));
 
@@ -1375,6 +1392,90 @@ static void test_reenter_evicted_view_gets_refresh_only(void) {
     TEST_ASSERT_EQUAL_INT(1, (int)replay.placements.size());
     TEST_ASSERT_EQUAL_INT(1001, replay.placements[0].image);
     TEST_ASSERT_EQUAL_INT(refresh_before + 2, cap.count("media/refresh"));
+}
+
+/* A view hidden at the resume is not asked to republish: everything queued is
+ * moot while off screen. When it scrolls back in, the resume asks again
+ * (media/refresh) and, its `placed` buffer having been evicted by the budget,
+ * the republished frame is retransmitted and re-placed. */
+static void test_reenter_skips_hidden_view_until_it_scrolls_back(void) {
+    Capture cap;
+    const size_t frame_bytes = 1024u * 1024u;
+    const std::string payload(frame_bytes, 'A');
+    FrameHost host(kitty_config(), {capture_notify, &cap}, frame_bytes);
+    MediaGeometrySet geo;
+    for (const char* id : {"v1", "v2"}) {
+        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 40, 20));
+        geo.add(host.view_tag(id), {0, 0, 40, 20}, {0, 0, 80, 24});
+    }
+    resolve_kitty(host, geo);
+    /* v1 shows a frame; v2's frame evicts v1's placed buffer. */
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+    plan_once(host, geo);
+    host.take_acks();
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v2", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+    plan_once(host, geo);
+    host.take_acks();
+    TEST_ASSERT_TRUE(host.find_view("v1")->placed.empty());
+    TEST_ASSERT_TRUE(host.find_view("v1")->has_shown);
+
+    /* v1 scrolls out of the viewport, then the screen is re-entered (resume). */
+    geo.clear();
+    geo.add(host.view_tag("v2"), {0, 0, 40, 20}, {0, 0, 80, 24});
+    pump_once(host, 100, geo);
+    TEST_ASSERT_FALSE(host.find_view("v1")->visible);
+    const int v1_resize_before = count_view(cap, "media/resize", "v1");
+    const int v1_refresh_before = count_view(cap, "media/refresh", "v1");
+    Writer w(TermStyleCaps{});
+    host.reenter(w);
+    pump_once(host, 110, geo);
+    /* Off screen at the resume: no resize, no refresh, nothing owed. */
+    TEST_ASSERT_EQUAL_INT(v1_resize_before, count_view(cap, "media/resize", "v1"));
+    TEST_ASSERT_EQUAL_INT(v1_refresh_before, count_view(cap, "media/refresh", "v1"));
+    TEST_ASSERT_FALSE(host.find_view("v1")->refresh_requested);
+
+    /* Back in view: it is asked to republish, and the frame it sends is
+     * retransmitted and re-placed even though `placed` was evicted. */
+    geo.add(host.view_tag("v1"), {0, 0, 40, 20}, {0, 0, 80, 24});
+    pump_once(host, 120, geo);
+    TEST_ASSERT_EQUAL_INT(v1_refresh_before + 1, count_view(cap, "media/refresh", "v1"));
+    TEST_ASSERT_TRUE(host.find_view("v1")->refresh_requested);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+    const ScannedFrame replay = scan_plan(plan_once(host, geo));
+    TEST_ASSERT_EQUAL_INT(1, (int)replay.transmitted.size());
+    TEST_ASSERT_EQUAL_INT(1000, replay.transmitted[0]);
+    TEST_ASSERT_EQUAL_INT(1, (int)replay.placements.size());
+    TEST_ASSERT_EQUAL_INT(1000, replay.placements[0].image);
+}
+
+/* A terminal resized while the resume was pending: the replay's resize carries
+ * the new geometry, one corrected resize rather than a stale one followed by
+ * the corrected one, and the refresh follows it. */
+static void test_reenter_after_resize_emits_one_fresh_resize(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
+    show_view(host, geo);
+    resolve_kitty(host, geo);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
+    plan_once(host, geo);
+    host.take_acks();
+    const int resize_before = cap.count("media/resize");
+    const int refresh_before = cap.count("media/refresh");
+
+    Writer w(TermStyleCaps{});
+    host.reenter(w);
+    pump_once(host, 100, geo, CellMetrics{100, 30, 1000, 600});
+    TEST_ASSERT_EQUAL_INT(resize_before + 1, cap.count("media/resize"));
+    TEST_ASSERT_EQUAL_INT(refresh_before + 1, cap.count("media/refresh"));
+    TEST_ASSERT_TRUE(contains(cap.notes[cap.notes.size() - 2].second, "\"method\":\"media/resize\""));
+    TEST_ASSERT_TRUE(contains(cap.notes[cap.notes.size() - 2].second, "\"terminal\":{\"cols\":100,\"rows\":30}"));
+    TEST_ASSERT_TRUE(contains(cap.notes[cap.notes.size() - 1].second, "\"method\":\"media/refresh\""));
 }
 
 int main(void) {
@@ -1409,5 +1510,7 @@ int main(void) {
     RUN_TEST(test_debug_log_reports_fps);
     RUN_TEST(test_reenter_replays_placed_and_notifies);
     RUN_TEST(test_reenter_evicted_view_gets_refresh_only);
+    RUN_TEST(test_reenter_skips_hidden_view_until_it_scrolls_back);
+    RUN_TEST(test_reenter_after_resize_emits_one_fresh_resize);
     return UNITY_END();
 }

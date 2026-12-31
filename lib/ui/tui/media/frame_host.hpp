@@ -286,11 +286,14 @@ public:
     /* The alternate screen was (re-)entered (first frame, or a resume after a
      * suspend): forgets the terminal's images, writes `a=d,q=2,d=A` when it
      * held one, and asks each ready view's plugin to republish (media/resize
-     * then media/refresh) so tg resets `shown`. The next plan() retransmits
-     * each visible view from its `placed` buffer without waiting for tg; a
-     * view whose buffer the held-bytes budget evicted has only the refresh
-     * (D16). A view never gets a second media/ready (D7), and with no view
-     * nothing is written or sent. */
+     * then media/refresh) so tg resets `shown`. The ask is emitted by the next
+     * pump(), after its resize check, so a terminal resized while the resume
+     * was pending gets the new geometry (one corrected resize, never a stale
+     * one), and a view hidden at the resume is skipped and asks again when it
+     * scrolls back. The next plan() retransmits each visible view from its
+     * `placed` buffer without waiting for tg; a view whose buffer the
+     * held-bytes budget evicted has only the refresh (D16). A view never gets
+     * a second media/ready (D7), and with no view nothing is written or sent. */
     void reenter(Writer& writer);
     /* True while the terminal holds at least one of our images. */
     bool has_terminal_images() const;
@@ -345,6 +348,9 @@ private:
     std::vector<MediaAck> ack_queue_;
     std::vector<std::string> unfocused_;
     uint64_t seq_ = 0;
+    /* reenter() ran since the last pump(): ask ready, visible views to
+     * republish there. */
+    bool replay_pending_ = false;
 };
 
 /* Bridges a FrameHost to the fullscreen renderer's FrameOverlay hooks.

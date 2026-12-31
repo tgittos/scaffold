@@ -98,7 +98,7 @@ void on_tstp(int) {
 void claim_screen_signals(int fd) {
     g_screen_fd = fd;
     g_media_images = 0;
-    tui::app::restore_screen_on_crash(fd);
+    tui::app::restore_screen_on_crash(fd, &g_media_images);
     struct sigaction sa = {};
     sa.sa_handler = on_tstp;
     sigemptyset(&sa.sa_mask);
@@ -117,7 +117,7 @@ void claim_screen_signals(int fd) {
 void release_screen_signals() {
     sigaction(SIGTERM, &g_prev_term, nullptr);
     sigaction(SIGTSTP, &g_prev_tstp, nullptr);
-    tui::app::restore_screen_on_crash(-1);
+    tui::app::restore_screen_on_crash(-1, nullptr);
     g_screen_fd = -1;
     g_media_images = 0;
 }

@@ -33,8 +33,9 @@ public:
     virtual void delete_all(Writer& w) = 0;
     /* The alternate screen was (re-)entered: enter() calls this instead of
      * delete_all(). The default deletes what delete_all() would; a frame host
-     * also asks its plugins to republish (media/resize + media/refresh) and
-     * lets the next plan() retransmit each view from its `placed` buffer. */
+     * also has its plugins asked to republish (media/resize + media/refresh,
+     * from the next pump() so it carries the frame's geometry) and lets the
+     * next plan() retransmit each view from its `placed` buffer. */
     virtual void reenter(Writer& w) { delete_all(w); }
     /* Rects of the media views on screen this frame; a row-diff write that
      * intersects one is reported for re-place trigger (d). */

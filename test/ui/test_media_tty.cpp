@@ -117,9 +117,14 @@ int count_substr(const std::string& hay, const std::string& needle) {
 }
 
 /* A child running media_tty_child_main on a pty of 80x24 cells with 10x20 px
- * cells. It answers the probe query as a kitty terminal would. */
+ * cells. It answers the probe query as a kitty terminal would. The child is a
+ * session leader with the pty as its controlling terminal and the app runs as
+ * a fork below it in its own, non-orphaned process group that owns the pty's
+ * foreground: a session leader's group is orphaned, so a job-control stop
+ * (Ctrl+Z) would be discarded instead of stopping the app. */
 struct Pty {
-    pid_t pid = -1;
+    pid_t pid = -1;  // session leader: stays alive so the app's group is not orphaned
+    pid_t app = -1;  // the process running media_tty_child_main
     int master = -1;
     VtScreen vt{80, 24};
     std::string raw;
@@ -133,28 +138,68 @@ struct Pty {
         home = make_home();
         winsize ws{24, 80, 800, 480};
         int slave = -1;
+        int pids[2] = {-1, -1};
+        int sync[2] = {-1, -1};
         TEST_ASSERT_EQUAL(0, openpty(&master, &slave, nullptr, nullptr, &ws));
+        TEST_ASSERT_EQUAL(0, pipe(pids));
+        TEST_ASSERT_EQUAL(0, pipe(sync));
         pid = fork();
         if (pid == 0) {
             close(master);
+            close(pids[0]);
+            close(sync[1]);
             setsid();
             ioctl(slave, TIOCSCTTY, 0);
-            dup2(slave, STDIN_FILENO);
-            dup2(slave, STDOUT_FILENO);
-            dup2(slave, STDERR_FILENO);
+            const pid_t child = fork();
+            if (child == 0) {
+                close(pids[1]);
+                setpgid(0, 0);
+                /* Wait until the session leader made this group the pty's
+                 * foreground one: a background job's tcsetattr (raw mode)
+                 * would raise SIGTTOU. */
+                char go;
+                (void)!read(sync[0], &go, 1);
+                close(sync[0]);
+                dup2(slave, STDIN_FILENO);
+                dup2(slave, STDOUT_FILENO);
+                dup2(slave, STDERR_FILENO);
+                close(slave);
+                setenv("TERM", "xterm-256color", 1);
+                setenv("MEDIA_TTY_LOG", log.c_str(), 1);
+                setenv("SCAFFOLD_HOME", home.c_str(), 1);
+                if (json_mode) setenv("MEDIA_TTY_JSON", "1", 1);
+                if (debug_log) setenv("MEDIA_TTY_DEBUG", "1", 1);
+                if (!api_url.empty()) setenv("MEDIA_TTY_API_URL", api_url.c_str(), 1);
+                _exit(media_tty_child_main());
+            }
+            if (child < 0) _exit(1);
+            /* Both sides set the group so there is no race with the exec-less
+             * child, then this leader hands the pty to it as the foreground
+             * group and tells the test its pid. */
+            setpgid(child, child);
+            tcsetpgrp(slave, child);
+            (void)!write(pids[1], &child, sizeof(child));
+            close(pids[1]);
+            const char go = 'g';
+            (void)!write(sync[1], &go, 1);
+            close(sync[1]);
+            close(sync[0]);
             close(slave);
-            setenv("TERM", "xterm-256color", 1);
-            setenv("MEDIA_TTY_LOG", log.c_str(), 1);
-            setenv("SCAFFOLD_HOME", home.c_str(), 1);
-            if (json_mode) setenv("MEDIA_TTY_JSON", "1", 1);
-            if (debug_log) setenv("MEDIA_TTY_DEBUG", "1", 1);
-            if (!api_url.empty()) setenv("MEDIA_TTY_API_URL", api_url.c_str(), 1);
-            _exit(media_tty_child_main());
+            int status = 0;
+            while (waitpid(child, &status, 0) == child) {
+            }
+            _exit(0);
         }
         close(slave);
+        close(pids[1]);
+        close(sync[0]);
+        close(sync[1]);
+        if (read(pids[0], &app, sizeof(app)) != (ssize_t)sizeof(app)) app = -1;
+        close(pids[0]);
     }
 
     ~Pty() {
+        if (app > 0) kill(-app, SIGKILL);
         if (pid > 0) {
             kill(-pid, SIGKILL);
             waitpid(pid, nullptr, 0);
@@ -598,7 +643,8 @@ static void test_media_pty_clear_closes_views(void) {
 }
 
 /* Suspend/resume: Ctrl+Z (SIGTSTP) writes the kitty delete-all and hands the
- * main screen back; the resume re-enters the alt screen, deletes again,
+ * main screen back, and really stops the child until the test (as the shell)
+ * sends SIGCONT; the resume re-enters the alt screen, deletes again,
  * retransmits and re-places the view from core's `placed` buffer without
  * waiting for the plugin, and tells the plugin media/resize + media/refresh
  * (never a second media/ready). */
@@ -612,6 +658,16 @@ static void test_media_pty_suspend_resume_replays_view(void) {
     const size_t mark = t.raw.size();
 
     t.type("\x1b[122;5u");  // Ctrl+Z as CSI u
+    const char* kScreenOff = "\x1b[<u\x1b[?1002;1006l\x1b[?1049l";
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_until([&] { return t.raw.find(kScreenOff, mark) != std::string::npos; }),
+                             t.raw.substr(mark).c_str());
+    /* Stopped: the screen stays with the shell until SIGCONT. */
+    t.pump(300);
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("\x1b[?1049h", mark) == std::string::npos,
+                             "the child did not stop on SIGTSTP");
+    TEST_ASSERT_TRUE_MESSAGE(t.app > 0, "no app pid from the pty child");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, kill(t.app, SIGCONT), "SIGCONT failed");
+
     const auto resumed = [&] {
         const size_t back = t.raw.find("\x1b[?1049h", mark);
         return back != std::string::npos && t.raw.find("a=p", back) != std::string::npos;
@@ -621,7 +677,7 @@ static void test_media_pty_suspend_resume_replays_view(void) {
     const std::string after = t.raw.substr(mark);
     /* Leaving: the delete-all precedes handing the main screen back. */
     const size_t erase = after.find("a=d,q=2,d=A");
-    const size_t off = after.find("\x1b[<u\x1b[?1002;1006l\x1b[?1049l");
+    const size_t off = after.find(kScreenOff);
     TEST_ASSERT_TRUE_MESSAGE(erase != std::string::npos, after.c_str());
     TEST_ASSERT_TRUE_MESSAGE(off != std::string::npos, after.c_str());
     TEST_ASSERT_TRUE_MESSAGE(erase < off, "the delete-all did not precede leaving the screen");
