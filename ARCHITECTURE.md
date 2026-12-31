@@ -747,13 +747,13 @@ graph TB
 
 ### Subagent Configuration
 - `max_subagents`: Maximum concurrent subagents (default: 5)
-- `subagent_timeout`: Timeout in seconds (default: 1800, max 3600). Read from config at session startup via `subagent_timeout_from_config()`; out-of-range values fall back to `SUBAGENT_TIMEOUT_DEFAULT`.
+- `subagent_timeout`: Timeout in seconds (default 3600, 60 minutes). `0` disables the timeout; positive values are used as given with no upper cap; negative values fall back to `SUBAGENT_TIMEOUT_DEFAULT`. Read from config at session startup via `subagent_timeout_from_config()`, and used as the manager's default for every spawned subagent.
 
 ### Subagent Conversation History
 A subagent's context is its task. `agent_init()` calls `conversation_tracker_set_persistent(0)` for `--subagent` runs, so `load_conversation_history()` returns an empty history and the subagent's messages stay in memory, out of the project's conversation index.
 
 ### Subagent Tool Commands
-- `subagent`: Spawn a new subagent with a task; optional `model` and `mode` are passed to the child as `--model` and `--mode`, and an unknown mode is rejected before spawning
+- `subagent`: Spawn a new subagent with a task; optional `model` and `mode` are passed to the child as `--model` and `--mode`, and an unknown mode is rejected before spawning. Optional `timeout` (seconds) overrides the configured default for that subagent only: omitted inherits the manager's timeout, `0` removes the timeout, a positive value sets it (no upper cap); a negative or non-numeric value is rejected before spawning. The per-subagent timeout lives on `Subagent.timeout_seconds` and is what `subagent_poll_all()` and `subagent_get_status()` enforce.
 - `subagent_status`: Query subagent status with optional blocking wait
 
 ### Subagent Activity Display

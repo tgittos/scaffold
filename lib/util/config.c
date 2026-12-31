@@ -697,6 +697,12 @@ int config_set(const char *key, const char *value)
             int parsed = atoi(value);
             if (parsed > 0 && parsed <= 20) g_config->max_workers_per_goal = parsed;
         }
+    } else if (strcmp(key, "subagent_timeout") == 0) {
+        free(new_val);
+        if (value) {
+            int parsed = atoi(value);
+            if (parsed >= 0) g_config->subagent_timeout = parsed;
+        }
     } else {
         free(new_val);
         return -1;
