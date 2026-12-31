@@ -576,7 +576,7 @@ static int extract_json_boolean_value(const char *json, const char *key, int def
 }
 
 /**
- * Extract an optional non-negative number from JSON by key using cJSON.
+ * Extract an optional non-negative integer from JSON by key using cJSON.
  * Sets *found to 0 when the key is absent, otherwise 1 and writes the value
  * to *value_out. Returns -1 when the key is present but is not a non-negative
  * integer. JSON null is treated like an absent key, matching the sibling
@@ -667,7 +667,16 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
 
     parameters[4].name = strdup("timeout");
     parameters[4].type = strdup("number");
-    parameters[4].description = strdup("Timeout in seconds for this subagent only. Omit to use the configured default (60 minutes); 0 removes the timeout so it runs until it finishes or is cancelled; any positive value sets that limit.");
+    char timeout_desc[256];
+    if (manager->timeout_seconds > 0) {
+        snprintf(timeout_desc, sizeof(timeout_desc),
+                 "Timeout in seconds for this subagent only. Omit to use the configured default (%d seconds); 0 removes the timeout so it runs until it finishes or is cancelled; any positive value sets that limit.",
+                 manager->timeout_seconds);
+    } else {
+        snprintf(timeout_desc, sizeof(timeout_desc),
+                 "Timeout in seconds for this subagent only. Omit to use the configured default (no timeout); 0 removes the timeout so it runs until it finishes or is cancelled; any positive value sets that limit.");
+    }
+    parameters[4].description = strdup(timeout_desc);
     parameters[4].enum_values = NULL;
     parameters[4].enum_count = 0;
     parameters[4].required = 0;
@@ -685,13 +694,27 @@ int register_subagent_tool(ToolRegistry *registry, SubagentManager *manager) {
         }
     }
 
-    int result = register_tool(registry, "subagent",
-                              "Spawn a background subagent to execute a delegated task independently. "
-                              "The subagent runs with fresh context and its own tool access (except spawning further subagents). "
-                              "Results are delivered as a message when complete — do not poll. "
-                              "Use for parallelizable work like searching code, running tests, or independent subtasks. "
-                              "Keep task descriptions self-contained since the subagent has no access to your conversation. "
-                              "Subagents time out after 60 minutes by default; pass timeout to change or remove that limit.",
+    char description[768];
+    if (manager->timeout_seconds > 0) {
+        snprintf(description, sizeof(description),
+                 "Spawn a background subagent to execute a delegated task independently. "
+                 "The subagent runs with fresh context and its own tool access (except spawning further subagents). "
+                 "Results are delivered as a message when complete — do not poll. "
+                 "Use for parallelizable work like searching code, running tests, or independent subtasks. "
+                 "Keep task descriptions self-contained since the subagent has no access to your conversation. "
+                 "Subagents time out after %d seconds by default; pass timeout to change or remove that limit.",
+                 manager->timeout_seconds);
+    } else {
+        snprintf(description, sizeof(description),
+                 "Spawn a background subagent to execute a delegated task independently. "
+                 "The subagent runs with fresh context and its own tool access (except spawning further subagents). "
+                 "Results are delivered as a message when complete — do not poll. "
+                 "Use for parallelizable work like searching code, running tests, or independent subtasks. "
+                 "Keep task descriptions self-contained since the subagent has no access to your conversation. "
+                 "Subagents have no timeout by default; pass timeout to set one.");
+    }
+
+    int result = register_tool(registry, "subagent", description,
                               parameters, 5, execute_subagent_tool_call);
 
     for (int i = 0; i < 5; i++) {
@@ -819,9 +842,6 @@ int execute_subagent_tool_call(const ToolCall *tool_call, ToolResult *result) {
         result->result = strdup("{\"error\": \"Invalid timeout. Must be a non-negative number of seconds (0 removes the timeout)\"}");
         result->success = 0;
         return 0;
-    }
-    if (!timeout_found) {
-        timeout_override = -1;
     }
 
     PromptMode prompt_mode;

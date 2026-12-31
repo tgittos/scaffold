@@ -52,7 +52,8 @@ typedef struct SubagentManager {
 } SubagentManager;
 
 /**
- * Initialize with explicit limits. max_subagents is clamped to 1..SUBAGENT_HARD_CAP.
+ * Initialize with explicit limits. max_subagents below 1 falls back to
+ * SUBAGENT_MAX_DEFAULT and above SUBAGENT_HARD_CAP is clamped to it.
  * timeout_seconds is this manager's default for subagents: 0 = no timeout, a
  * positive value is used as given (no upper cap), a negative value falls back
  * to SUBAGENT_TIMEOUT_DEFAULT.

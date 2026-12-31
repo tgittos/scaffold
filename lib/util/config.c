@@ -703,8 +703,16 @@ int config_set(const char *key, const char *value)
     } else if (strcmp(key, "subagent_timeout") == 0) {
         free(new_val);
         if (value) {
-            int parsed = atoi(value);
-            if (parsed >= 0) g_config->subagent_timeout = parsed;
+            char *end = NULL;
+            errno = 0;
+            long parsed = strtol(value, &end, 10);
+            if (end != value && *end == '\0' && errno == 0 &&
+                parsed >= 0 && parsed <= INT_MAX) {
+                g_config->subagent_timeout = (int)parsed;
+            } else {
+                LOG_WARN("Ignoring invalid \"subagent_timeout\" value %s; expected a non-negative integer",
+                         value);
+            }
         }
     } else {
         free(new_val);

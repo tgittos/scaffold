@@ -1,6 +1,7 @@
 #include "../../test/unity/unity.h"
 #include "util/config.h"
 #include "util/app_home.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -740,6 +741,36 @@ void test_config_subagent_timeout(void) {
     TEST_ASSERT_EQUAL(3600, config_get_int("subagent_timeout", -1));
 }
 
+void test_config_set_subagent_timeout_strict_parse(void) {
+    TEST_ASSERT_EQUAL(0, config_init());
+    TEST_ASSERT_EQUAL(3600, config_get_int("subagent_timeout", -1));
+
+    /* 0 disables the timeout, a positive integer is used as given. */
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "0"));
+    TEST_ASSERT_EQUAL(0, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "7200"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+
+    /* Fractions, garbage, negatives and out-of-range values are ignored and
+     * leave the current value unchanged rather than truncating to 0. */
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "1.5"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "abc"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", ""));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "-1"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "99999999999999999999"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "2147483648"));
+    TEST_ASSERT_EQUAL(7200, config_get_int("subagent_timeout", -1));
+
+    /* INT_MAX itself is accepted. */
+    TEST_ASSERT_EQUAL(0, config_set("subagent_timeout", "2147483647"));
+    TEST_ASSERT_EQUAL(INT_MAX, config_get_int("subagent_timeout", -1));
+}
+
 int main(void) {
     UNITY_BEGIN();
     
@@ -777,6 +808,7 @@ int main(void) {
     RUN_TEST(test_config_model_configs_resolve_named_before_raw);
     RUN_TEST(test_config_cleanup_frees_model_configs);
     RUN_TEST(test_config_subagent_timeout);
+    RUN_TEST(test_config_set_subagent_timeout_strict_parse);
 
     return UNITY_END();
 }

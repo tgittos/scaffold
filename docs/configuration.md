@@ -59,7 +59,7 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `max_subagents` | number | `5` | Maximum concurrent subagents |
-| `subagent_timeout` | number | `3600` | Subagent (worker) timeout in seconds (60 minutes); `0` disables the timeout, any positive integer is used as given; negative or fractional values are ignored, leaving the current value (the default) in place |
+| `subagent_timeout` | number | `3600` | Subagent (worker) timeout in seconds (60 minutes); `0` disables the timeout, any positive integer up to `INT_MAX` (2147483647) is used as given; larger, negative, fractional or non-numeric values are ignored, leaving the current value (the default) in place |
 | `max_workers_per_goal` | number | `3` | Max workers per GOAP goal (1-20) |
 
 #### Terminal UI settings

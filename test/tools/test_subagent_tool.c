@@ -172,6 +172,15 @@ void test_subagent_config_set_timeout_zero_is_no_timeout(void) {
     TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "-5"));
     TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
 
+    /* Fractions, garbage and out-of-range values are ignored too, not
+     * truncated to 0 (which would silently disable the timeout). */
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "1.5"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "abc"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "2147483648"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
+
     cfg->subagent_timeout = saved;
 }
 
@@ -1221,6 +1230,26 @@ void test_execute_subagent_tool_call_timeout_param(void) {
     free(result.result);
 
     tool_call.arguments = "{\"task\": \"test\", \"timeout\": -0.5}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Values past INT_MAX are rejected, not overflowed. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": 2147483648}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Booleans are not accepted as a timeout. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": true}";
     memset(&result, 0, sizeof(result));
     TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
     TEST_ASSERT_EQUAL_INT(0, result.success);
