@@ -48,6 +48,11 @@ typedef struct {
     model_config_t *model_configs;
     size_t model_config_count;
 
+    /* Plugin executable basenames that get unlimited hard rlimits at spawn
+     * (the built-in "media" entry is always included too). */
+    char **plugin_unrestricted;
+    size_t plugin_unrestricted_count;
+
     char *config_file_path;
     bool config_loaded;
 } agent_config_t;
@@ -62,6 +67,16 @@ typedef struct {
  * @return 0 on success, -1 on error
  */
 int config_init(void);
+
+/**
+ * Initialize the configuration like config_init() but never write a default
+ * file: $SCAFFOLD_HOME/config.json is read when it exists and nothing is
+ * created when it does not (defaults and environment variables apply).
+ * A no-op when config_init() already ran.
+ *
+ * @return 0 on success, -1 on error
+ */
+int config_init_existing(void);
 
 /**
  * Get the global configuration instance

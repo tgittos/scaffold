@@ -8,7 +8,16 @@
 extern "C" {
 #endif
 
-#define PLUGIN_PROTOCOL_VERSION 2
+#define PLUGIN_PROTOCOL_VERSION 3
+
+/* A plugin's media/... notification line starts with exactly this prefix: the
+ * router in plugin_manager.c matches it before parsing JSON, so the key order
+ * (jsonrpc, method, params) is part of the protocol (docs/plugins.md). */
+#define PLUGIN_MEDIA_NOTIFY_PREFIX "{\"jsonrpc\":\"2.0\",\"method\":\"media/"
+
+#define PLUGIN_CAPABILITY_NAME_MAX 32
+#define PLUGIN_CAPABILITY_HINT_MAX 200
+#define PLUGIN_MAX_CAPABILITIES 8
 
 /* Line in a plugin release's notes naming the protocol the plugin needs;
  * written by .github/workflows/plugin-release.yml. */
@@ -29,6 +38,15 @@ typedef struct {
     int timeout_ms;    /**< Clamped to 120000 when turn, else 5000 */
 } PluginCommand;
 
+/** One entry of the manifest's capabilities object. status is one of
+ * "ready", "partial", "missing" or "disabled"; hint is a one-line string
+ * (never NULL, possibly empty). */
+typedef struct {
+    char *name;
+    char *status;
+    char *hint;
+} PluginCapability;
+
 /** Plugin manifest parsed from initialize response */
 typedef struct {
     char *name;
@@ -40,8 +58,15 @@ typedef struct {
     int tool_count;
     PluginCommand *commands;
     int command_count;
+    PluginCapability *capabilities;
+    int capability_count;
     int priority;
 } PluginManifest;
+
+/** Hook receiving an id-less media/... notification from a plugin that declares
+ * the media capability (or the captured prefix of a dropped overlong line that
+ * started with the media prefix), owned by the caller only during the call. */
+typedef void (*PluginMediaRouteFn)(const char *plugin_name, const char *line);
 
 /** Kinds of id-less message a plugin may send at any time */
 typedef enum {
@@ -91,6 +116,17 @@ char *plugin_protocol_build_shutdown(void);
 /* --- Response parsers --- */
 
 int plugin_protocol_parse_manifest(const char *json, PluginManifest *out);
+
+/* The manifest's capability named `name` (case-sensitive), or NULL. */
+const PluginCapability *plugin_manifest_capability(const PluginManifest *manifest, const char *name);
+
+/* Nonzero when the capability's status is "ready". */
+int plugin_capability_is_ready(const PluginCapability *capability);
+
+/* Hint of the first capability whose status is not "ready" and whose hint is
+ * non-empty; NULL when there is none. */
+const char *plugin_manifest_unready_hint(const PluginManifest *manifest);
+
 int plugin_protocol_parse_hook_response(const char *json, HookResponse *out);
 int plugin_protocol_parse_tool_result(const char *json, PluginToolResult *out);
 int plugin_protocol_parse_command_result(const char *json, PluginCommandResult *out);

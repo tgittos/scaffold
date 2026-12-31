@@ -4,6 +4,7 @@
 #include "plugin/plugin_protocol.h"
 #include "plugin/hook_dispatcher.h"
 #include "util/app_home.h"
+#include "util/config.h"
 #include "util/interrupt.h"
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,7 @@ void setUp(void) {
 void tearDown(void) {
     restore_var("XDG_RUNTIME_DIR", saved_xdg, had_xdg);
     restore_var("PULSE_SERVER", saved_pulse, had_pulse);
+    config_cleanup();
 }
 
 static char tmpdir[256];
@@ -156,7 +158,7 @@ static const char *NOTICE_PLUGIN_SCRIPT =
     "  esac\n"
     "done\n";
 
-static void setup_test_env_with(const char *script) {
+static void setup_named_plugin_env(const char *name, const char *script) {
     strcpy(tmpdir, "/tmp/scaffold_plugin_int_XXXXXX");
     TEST_ASSERT_NOT_NULL(mkdtemp(tmpdir));
     app_home_init(tmpdir);
@@ -165,7 +167,7 @@ static void setup_test_env_with(const char *script) {
     TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(plugins_path));
     mkdir(plugins_path, 0755);
 
-    n = snprintf(plugin_script_path, sizeof(plugin_script_path), "%s/test-ipc", plugins_path);
+    n = snprintf(plugin_script_path, sizeof(plugin_script_path), "%s/%s", plugins_path, name);
     TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(plugin_script_path));
     FILE *f = fopen(plugin_script_path, "w");
     TEST_ASSERT_NOT_NULL(f);
@@ -174,12 +176,19 @@ static void setup_test_env_with(const char *script) {
     chmod(plugin_script_path, 0755);
 }
 
+static void setup_test_env_with(const char *script) {
+    setup_named_plugin_env("test-ipc", script);
+}
+
 static void setup_test_env(void) {
     setup_test_env_with(PLUGIN_SCRIPT);
 }
 
 static void cleanup_test_env(void) {
+    char config_path[400];
+    snprintf(config_path, sizeof(config_path), "%s/config.json", tmpdir);
     unlink(plugin_script_path);
+    unlink(config_path);
     rmdir(plugins_path);
     rmdir(tmpdir);
 }
@@ -459,6 +468,232 @@ static void test_plugin_env_passes_audio_vars(void) {
     audio_plugin_reports("/tmp/xdg-test|unix:/tmp/p");
 }
 
+/* Reports the terminal variables and SCAFFOLD_HOME it received in its manifest
+ * description, '|'-separated. */
+static const char *TERM_ENV_PLUGIN_SCRIPT =
+    "#!/bin/bash\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$TERM_PROGRAM\" \"$TERM_PROGRAM_VERSION\" \"$COLORTERM\" \"$KITTY_WINDOW_ID\" \"$LC_TERMINAL\" \"$SSH_CONNECTION\" \"$SSH_TTY\" \"$DISPLAY\" \"$WAYLAND_DISPLAY\" \"$SCAFFOLD_HOME\"\n"
+    "      ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'\n"
+    "      exit 0\n"
+    "      ;;\n"
+    "  esac\n"
+    "done\n";
+
+static const char *TERM_ENV_NAMES[] = {
+    "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "KITTY_WINDOW_ID", "LC_TERMINAL",
+    "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY"
+};
+#define TERM_ENV_COUNT ((int)(sizeof(TERM_ENV_NAMES) / sizeof(TERM_ENV_NAMES[0])))
+
+/* Terminal variables reach the plugin when set, and SCAFFOLD_HOME always names
+ * the home directory scaffold runs with. */
+static void test_plugin_env_passes_terminal_vars(void) {
+    char saved[TERM_ENV_COUNT][256];
+    int had[TERM_ENV_COUNT];
+    for (int i = 0; i < TERM_ENV_COUNT; i++) {
+        save_var(TERM_ENV_NAMES[i], saved[i], sizeof(saved[i]), &had[i]);
+        unsetenv(TERM_ENV_NAMES[i]);
+    }
+
+    setup_test_env_with(TERM_ENV_PLUGIN_SCRIPT);
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    char expected[600];
+    snprintf(expected, sizeof(expected), "|||||||||%s", tmpdir);
+    TEST_ASSERT_EQUAL_STRING(expected, mgr.plugins[0].manifest.description);
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+
+    for (int i = 0; i < TERM_ENV_COUNT; i++) {
+        char value[16];
+        snprintf(value, sizeof(value), "v%d", i);
+        setenv(TERM_ENV_NAMES[i], value, 1);
+    }
+    setup_test_env_with(TERM_ENV_PLUGIN_SCRIPT);
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    snprintf(expected, sizeof(expected), "v0|v1|v2|v3|v4|v5|v6|v7|v8|%s", tmpdir);
+    TEST_ASSERT_EQUAL_STRING(expected, mgr.plugins[0].manifest.description);
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+
+    for (int i = 0; i < TERM_ENV_COUNT; i++) restore_var(TERM_ENV_NAMES[i], saved[i], had[i]);
+}
+
+/* Reports soft|hard for RLIMIT_CPU, RLIMIT_AS and RLIMIT_FSIZE in its manifest
+ * description. */
+static const char *RLIMIT_PLUGIN_SCRIPT =
+    "#!/bin/bash\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      cpu=$(awk '/Max cpu time/ {print $4 \"|\" $5}' /proc/self/limits 2>/dev/null)\n"
+    "      as=$(awk '/Max address space/ {print $4 \"|\" $5}' /proc/self/limits 2>/dev/null)\n"
+    "      fs=$(awk '/Max file size/ {print $4 \"|\" $5}' /proc/self/limits 2>/dev/null)\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s|%s|%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$cpu\" \"$as\" \"$fs\"\n"
+    "      ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'\n"
+    "      exit 0\n"
+    "      ;;\n"
+    "  esac\n"
+    "done\n";
+
+static const char *RLIMIT_CAPPED =
+    "30|30|536870912|536870912|52428800|52428800";
+static const char *RLIMIT_UNRESTRICTED =
+    "30|unlimited|536870912|unlimited|52428800|unlimited";
+
+static void write_config_json(const char *json) {
+    char path[400];
+    snprintf(path, sizeof(path), "%s/config.json", tmpdir);
+    FILE *f = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs(json, f);
+    fclose(f);
+}
+
+static void assert_plugin_rlimits(const char *name, const char *config_json, const char *expected) {
+    config_cleanup();
+    setup_named_plugin_env(name, RLIMIT_PLUGIN_SCRIPT);
+    if (config_json) write_config_json(config_json);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(1, mgr.count);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING(expected, mgr.plugins[0].manifest.description);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+/* Ordinary plugins keep soft = hard limits; "media" is gated by default; a
+ * plugin named in plugin_unrestricted is gated only once the key names it. */
+static void test_plugin_rlimits_gate(void) {
+    assert_plugin_rlimits("ordinary", NULL, RLIMIT_CAPPED);
+    assert_plugin_rlimits("media", NULL, RLIMIT_UNRESTRICTED);
+    assert_plugin_rlimits("custom", NULL, RLIMIT_CAPPED);
+    assert_plugin_rlimits("custom", "{\"plugin_unrestricted\":[\"custom\"]}", RLIMIT_UNRESTRICTED);
+    /* Invalid entries are ignored; a valid one beside them still applies. */
+    assert_plugin_rlimits("custom",
+                          "{\"plugin_unrestricted\":[7,\"\",\"a/b\",\"custom\"]}",
+                          RLIMIT_UNRESTRICTED);
+    assert_plugin_rlimits("other",
+                          "{\"plugin_unrestricted\":[7,\"\",\"a/b\",\"custom\"]}",
+                          RLIMIT_CAPPED);
+}
+
+/* Raises its own soft RLIMIT_CPU, then reports the soft CPU limit a child it
+ * spawns sees: only a gated plugin's raise succeeds, and a child inherits it. */
+static const char *RAISE_PLUGIN_SCRIPT =
+    "#!/bin/bash\n"
+    "while IFS= read -r line; do\n"
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+    "  case \"$line\" in\n"
+    "    *'\"method\":\"initialize\"'*)\n"
+    "      ulimit -S -t unlimited 2>/dev/null || true\n"
+    "      child=$(sh -c 'ulimit -t' 2>/dev/null)\n"
+    "      printf '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"name\":\"test-ipc\",\"version\":\"1.0.0\",\"description\":\"%s\",\"hooks\":[],\"tools\":[]}}\\n' \"$child\"\n"
+    "      ;;\n"
+    "    *'\"method\":\"shutdown\"'*)\n"
+    "      echo '{\"jsonrpc\":\"2.0\",\"id\":'$id',\"result\":{\"status\":\"ok\"}}'\n"
+    "      exit 0\n"
+    "      ;;\n"
+    "  esac\n"
+    "done\n";
+
+static void assert_raised_cpu(const char *name, const char *expected) {
+    config_cleanup();
+    setup_named_plugin_env(name, RAISE_PLUGIN_SCRIPT);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(1, mgr.count);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING(expected, mgr.plugins[0].manifest.description);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
+static void test_plugin_gated_can_raise_own_limits(void) {
+    assert_raised_cpu("media", "unlimited");
+    assert_raised_cpu("ordinary", "30");
+}
+
+static void read_text_file(const char *path, char *buf, size_t size) {
+    FILE *f = fopen(path, "rb");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t n = fread(buf, 1, size - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+}
+
+/* Starting plugins reads an existing config.json for the rlimit gate but
+ * never writes one: a run that only starts plugins (an update check) must not
+ * leave a generated config file behind, and must not leave it loaded. */
+static void test_start_all_does_not_create_config(void) {
+    char saved_key[256];
+    int had_key;
+    save_var("OPENAI_API_KEY", saved_key, sizeof(saved_key), &had_key);
+    setenv("OPENAI_API_KEY", "sk-not-written-to-disk", 1);
+
+    config_cleanup();
+    setup_named_plugin_env("ordinary", RLIMIT_PLUGIN_SCRIPT);
+    char config_path[400];
+    snprintf(config_path, sizeof(config_path), "%s/config.json", tmpdir);
+    unlink(config_path);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING(RLIMIT_CAPPED, mgr.plugins[0].manifest.description);
+    TEST_ASSERT_TRUE(access(config_path, F_OK) != 0);
+    TEST_ASSERT_NULL(config_get());
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+    restore_var("OPENAI_API_KEY", saved_key, had_key);
+}
+
+/* An existing config.json supplies plugin_unrestricted and is left as it was. */
+static void test_start_all_reads_existing_config_without_rewriting(void) {
+    const char *json = "{\"plugin_unrestricted\":[\"custom\"]}";
+    config_cleanup();
+    setup_named_plugin_env("custom", RLIMIT_PLUGIN_SCRIPT);
+    write_config_json(json);
+    char config_path[400];
+    snprintf(config_path, sizeof(config_path), "%s/config.json", tmpdir);
+
+    PluginManager mgr;
+    plugin_manager_init(&mgr);
+    plugin_manager_discover(&mgr);
+    TEST_ASSERT_EQUAL(0, plugin_manager_start_all(&mgr, NULL));
+    TEST_ASSERT_EQUAL_STRING(RLIMIT_UNRESTRICTED, mgr.plugins[0].manifest.description);
+    TEST_ASSERT_NULL(config_get());
+
+    char after[512];
+    read_text_file(config_path, after, sizeof(after));
+    TEST_ASSERT_EQUAL_STRING(json, after);
+
+    plugin_manager_shutdown_all(&mgr);
+    cleanup_test_env();
+}
+
 /* A pending interrupt must not cut shutdown short: the plugin finishes its
  * shutdown work (marker file) before the harness closes it. */
 static void test_shutdown_not_interruptible(void) {
@@ -661,6 +896,9 @@ static void test_timed_out_request_notifies_plugin(void) {
     stop_recording_plugin(&mgr);
 }
 
+/* A line over PLUGIN_MAX_RESPONSE_BYTES is dropped and the reader resyncs at
+ * the next newline, so the request gets no answer and times out; the
+ * connection stays usable. */
 static void test_oversized_response_notifies_plugin(void) {
     PluginManager mgr;
     start_recording_plugin(&mgr);
@@ -668,11 +906,11 @@ static void test_oversized_response_notifies_plugin(void) {
 
     char *response = NULL;
     TEST_ASSERT_EQUAL(-1, plugin_send_stamped_request(&mgr.plugins[0],
-        "{\"jsonrpc\":\"2.0\",\"method\":\"big\",\"params\":{},\"id\":0}", 0, 1, &response));
+        "{\"jsonrpc\":\"2.0\",\"method\":\"big\",\"params\":{},\"id\":0}", 300, 1, &response));
     TEST_ASSERT_NULL(response);
 
     ping_ok(&mgr);
-    assert_cancel_logged(read_recv_log(), id, "error");
+    assert_cancel_logged(read_recv_log(), id, "timeout");
     stop_recording_plugin(&mgr);
 }
 
@@ -923,6 +1161,11 @@ int main(void) {
     RUN_TEST(test_plugin_env_passes_herdr_vars_only);
     RUN_TEST(test_plugin_has_no_nproc_limit);
     RUN_TEST(test_plugin_env_passes_audio_vars);
+    RUN_TEST(test_plugin_env_passes_terminal_vars);
+    RUN_TEST(test_plugin_rlimits_gate);
+    RUN_TEST(test_plugin_gated_can_raise_own_limits);
+    RUN_TEST(test_start_all_does_not_create_config);
+    RUN_TEST(test_start_all_reads_existing_config_without_rewriting);
     RUN_TEST(test_shutdown_not_interruptible);
     RUN_TEST(test_ctrl_c_cancels_slow_plugin_tool);
     RUN_TEST(test_interrupted_request_notifies_plugin);

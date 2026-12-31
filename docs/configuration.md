@@ -44,6 +44,7 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | `shell_max_timeout` | number | `300` | Upper bound in seconds on the `shell` tool's `timeout`; also bounds a REPL `!`/`!!` command |
 | `check_timeout` | number | `shell_max_timeout` | Seconds a goal's check command may run before it is killed and fails |
 | `check_output_tail_bytes` | number | `8192` | Bytes of output kept from the end of each goal check run |
+| `plugin_unrestricted` | array of strings | `[]` | Plugin executable names (basenames, no `/`) that get unlimited hard resource limits at spawn so they can raise their own soft limits; `media` is always included. Invalid entries, and a value that is not an array, are ignored with a warning. See [Plugins](plugins.md#environment-and-limits) |
 | `mcpServers` | object | none | MCP servers to connect. Read from `~/.local/scaffold/config.json` and from the project's `scaffold.config.json`, and also from the project's `.mcp.json` and `~/.claude.json`; later sources replace same-named servers, and project sources need a one-time trust answer. Each HTTP server may carry an `oauth` object (`clientId`, `clientSecret`, `scope`) for sign-in. See [MCP Servers](mcp.md) |
 
 #### API retry settings
