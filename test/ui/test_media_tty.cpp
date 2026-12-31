@@ -292,6 +292,7 @@ static void test_media_pty_places_png_frame(void) {
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\",\"params\":{\"view\":\"v1\",\"cols\":20,\"rows\":6") != std::string::npos,
                              log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"graphics\":\"kitty\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"shm\":false,\"raw\":false,\"png\":true") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"pixels\":{\"cw\":10,\"ch\":20}") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"terminal\":{\"cols\":80,\"rows\":24}") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ack\""), log.c_str());
@@ -299,6 +300,28 @@ static void test_media_pty_places_png_frame(void) {
                              read_log(t.log).c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/theme\"") < log.find("\"method\":\"media/ready\""),
                              "media/theme must precede media/ready");
+    /* PNG passthrough is the only transport: no raw f=24/f=32 transmit. */
+    TEST_ASSERT_TRUE(t.raw.find("a=t,f=24") == std::string::npos);
+    TEST_ASSERT_TRUE(t.raw.find("a=t,f=32") == std::string::npos);
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
+}
+
+/* A media/frame whose transport is not "png": acknowledged shown:false,
+ * credit:true, no escape written, and the block stays open. */
+static void test_media_pty_rejects_non_png_transport(void) {
+    Pty t;
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for_screen(">"), t.screen().c_str());
+    t.type("/testmedia shm\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ready\""), read_log(t.log).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_log("\"method\":\"media/ack\""), read_log(t.log).c_str());
+    const std::string log = read_log(t.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"frame\":2,\"shown\":false,\"credit\":true") != std::string::npos, log.c_str());
+    t.pump(200);
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("a=t,f=24") == std::string::npos, "a raw transmit escape was written");
+    TEST_ASSERT_TRUE_MESSAGE(t.raw.find("a=t,f=32") == std::string::npos, "a raw transmit escape was written");
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("Chart") != std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("a=t") == std::string::npos, t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/close\"") == std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
 }
 
@@ -369,6 +392,7 @@ static void test_media_plain_sink_falls_back_to_text(void) {
     const std::string log = read_log(p.log);
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\"") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"graphics\":\"none\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"shm\":false,\"raw\":false,\"png\":false") != std::string::npos, log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/theme\"") < log.find("\"method\":\"media/ready\""),
                              log.c_str());
     TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/frame\"") == std::string::npos,
@@ -401,6 +425,7 @@ int main(void) {
     signal(SIGHUP, SIG_IGN);
     UNITY_BEGIN();
     RUN_TEST(test_media_pty_places_png_frame);
+    RUN_TEST(test_media_pty_rejects_non_png_transport);
     RUN_TEST(test_media_pty_scroll_replaces_placement);
     RUN_TEST(test_media_plain_sink_falls_back_to_text);
     RUN_TEST(test_media_json_run_drops_the_block);

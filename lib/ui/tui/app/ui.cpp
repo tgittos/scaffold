@@ -34,7 +34,6 @@ extern "C" {
 #include "../components/table.hpp"
 #include "../core/root.hpp"
 #include "../media/frame_host.hpp"
-#include "../media/shm_frame.hpp"
 #include "../term/raw_mode.hpp"
 #include "../testing.hpp"
 #include "capture.hpp"
@@ -270,13 +269,17 @@ void route_media_line(const char* plugin, const char* line, int dropped) {
         } else if (name == "media/frame") {
             const std::string transport = f.str("transport");
             const unsigned long long frame = f.u64("frame");
-            const int width = f.integer("width"), height = f.integer("height");
-            const int cols = f.integer("cols"), rows = f.integer("rows");
-            if (!view.empty() && transport == "shm") {
-                ui_media_frame_shm(view.c_str(), frame, f.str("name").c_str(), f.str("format").c_str(), width, height,
-                                   cols, rows);
-            } else if (!view.empty() && transport == "png") {
-                ui_media_frame_png(view.c_str(), frame, f.str("png").c_str(), width, height, cols, rows);
+            if (view.empty()) {
+                cJSON_Delete(root);
+                return;
+            }
+            if (transport == "png") {
+                ui_media_frame_png(view.c_str(), frame, f.str("png").c_str(), f.integer("width"), f.integer("height"),
+                                   f.integer("cols"), f.integer("rows"));
+            } else {
+                /* PNG passthrough is the only transport: any other transport
+                 * (e.g. "shm") is acknowledged shown:false, credit:true. */
+                ui_media_frame_rejected(view.c_str(), frame);
             }
         } else if (name == "media/close") {
             if (!view.empty()) ui_media_close(view.c_str(), f.str("reason").c_str());
@@ -444,16 +447,11 @@ std::unique_ptr<Tty> open_tty(bool interactive) {
     t->root = std::make_unique<tui::Root>(*t->backend, std::move(options));
     if (t->fullscreen) {
         /* The media frame host: dormant until a media block opens (its probe,
-         * shm check and every escape wait for the first view). */
+         * and every escape, wait for the first view). */
         tui::MediaHostConfig cfg;
         cfg.terminal_graphics = true;
         cfg.tmux = getenv("TMUX") != nullptr;
         cfg.remote = getenv("SSH_CONNECTION") != nullptr || getenv("SSH_TTY") != nullptr;
-        cfg.probe_shm = true;
-        if (const char* transport = config_get_string("media_transport")) {
-            if (strcmp(transport, "png") == 0) cfg.transport = tui::MediaTransportPreference::Png;
-            else if (strcmp(transport, "raw") == 0) cfg.transport = tui::MediaTransportPreference::Raw;
-        }
         t->host = std::make_unique<tui::FrameHost>(
             cfg, tui::MediaTransport{.notify = notify_media_line, .ctx = g_plugin_manager.load()});
         t->root->set_media_host(t->host.get());
@@ -641,7 +639,6 @@ void ui_media_frame_png(const char* view, unsigned long long frame, const char* 
         ev::MediaFrame e;
         e.view = str(view);
         e.frame = frame;
-        e.buffer.format = tui::ImageFormat::Png;
         e.buffer.base64 = str(base64);
         e.buffer.width = width;
         e.buffer.height = height;
@@ -652,32 +649,9 @@ void ui_media_frame_png(const char* view, unsigned long long frame, const char* 
     }
 }
 
-void ui_media_frame_shm(const char* view, unsigned long long frame, const char* name_suffix, const char* format,
-                        int width, int height, int cols, int rows) {
+void ui_media_frame_rejected(const char* view, unsigned long long frame) {
     if (!ui_media_supported() || view == nullptr) return;
-    try {
-        ev::MediaFrame e;
-        e.view = str(view);
-        e.frame = frame;
-        e.from_shm = true;
-        e.cols = cols;
-        e.rows = rows;
-        e.buffer.width = width;
-        e.buffer.height = height;
-        const std::string fmt = str(format);
-        if (fmt == "rgb" || fmt == "rgba") {
-            e.buffer.format = fmt == "rgba" ? tui::ImageFormat::Rgba : tui::ImageFormat::Rgb;
-            const size_t expected =
-                static_cast<size_t>(width) * static_cast<size_t>(height) * static_cast<size_t>(tui::image_bpp(e.buffer.format));
-            /* A bad format or pixel size leaves the buffer empty: the host
-             * acks it shown:false, credit:false as a bad frame. */
-            if (width > 0 && height > 0 && expected <= tui::kMaxShmBytes) {
-                e.shm = tui::shm_open_and_copy(str(name_suffix), expected, &e.buffer);
-            }
-        }
-        dispatch(std::move(e));
-    } catch (...) {
-    }
+    dispatch(ev::MediaFrameRejected{str(view), frame});
 }
 
 void ui_media_close(const char* view, const char* reason) {

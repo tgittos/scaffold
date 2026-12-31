@@ -21,7 +21,8 @@
 /* The harness plugin: answers initialize with protocol 3 and a ready media
  * capability, and on /testmedia opens one view v1 (title "Chart") or, with
  * the argument "two", two views (v1 "One", v2 "Two") after a screenful of
- * padding lines. Every line it receives is appended to the log named by
+ * padding lines; with "shm" a frame whose transport is not "png" (rejected
+ * by core). Every line it receives is appended to the log named by
  * $MEDIA_TTY_LOG. On media/ready it sends one small PNG frame per view
  * (200x120 px for 20x6 cells of a 10x20 px cell). */
 static void write_media_plugin(const char* home) {
@@ -46,14 +47,21 @@ static void write_media_plugin(const char* home) {
             "\"capabilities\":{\"media\":{\"status\":\"ready\"}}}' ;;\n"
             "    *'\"method\":\"command/execute\"'*)\n"
             "      if printf '%%s' \"$line\" | grep -q '\"args\":\"two\"'; then\n"
+            "        mode=png\n"
             "        reply '{\"output\":\"opening two\"}'\n"
             "        send '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v1\",\"cols\":20,"
             "\"rows\":6,\"title\":\"One\",\"kind\":\"image\"}}'\n"
             "        send '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v2\",\"cols\":20,"
             "\"rows\":6,\"title\":\"Two\",\"kind\":\"image\"}}'\n"
+            "      elif printf '%%s' \"$line\" | grep -q '\"args\":\"shm\"'; then\n"
+            "        mode=shm\n"
+            "        reply '{\"output\":\"opening shm\"}'\n"
+            "        send '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v1\",\"cols\":20,"
+            "\"rows\":6,\"title\":\"Chart\",\"kind\":\"image\"}}'\n"
             "      elif printf '%%s' \"$line\" | grep -q '\"args\":\"pad\"'; then\n"
             "        reply '{\"output\":\"pad0\\np1\\np2\\np3\\np4\\np5\\np6\\np7\\np8\\np9\\np10\\np11\\np12\\np13\\np14\"}'\n"
             "      else\n"
+            "        mode=png\n"
             "        reply '{\"output\":\"opening one\"}'\n"
             "        send '{\"jsonrpc\":\"2.0\",\"method\":\"media/open\",\"params\":{\"view\":\"v1\",\"cols\":20,"
             "\"rows\":6,\"title\":\"Chart\",\"kind\":\"image\"}}'\n"
@@ -62,9 +70,13 @@ static void write_media_plugin(const char* home) {
             "      case \"$line\" in\n"
             "        *'\"graphics\":\"kitty\"'*)\n"
             "          view=$(printf '%%s' \"$line\" | sed -n 's/.*\"view\":\"\\([^\"]*\\)\".*/\\1/p')\n"
-            "          send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":"
+            "          if [ \"$mode\" = \"shm\" ]; then\n"
+            "            send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":\\\"$view\\\",\\\"frame\\\":2,\\\"transport\\\":\\\"shm\\\",\\\"name\\\":\\\"abcdefghijklmnopq\\\",\\\"format\\\":\\\"rgb\\\",\\\"width\\\":200,\\\"height\\\":120,\\\"cols\\\":20,\\\"rows\\\":6}}\"\n"
+            "          else\n"
+            "            send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":"
             "\\\"$view\\\",\\\"frame\\\":1,\\\"transport\\\":\\\"png\\\",\\\"png\\\":\\\"iVBORw0KGgo=\\\","
-            "\\\"width\\\":200,\\\"height\\\":120,\\\"cols\\\":20,\\\"rows\\\":6}}\" ;;\n"
+            "\\\"width\\\":200,\\\"height\\\":120,\\\"cols\\\":20,\\\"rows\\\":6}}\"\n"
+            "          fi ;;\n"
             "      esac ;;\n"
             "    *'\"method\":\"shutdown\"'*) reply '{}'; exit 0 ;;\n"
             "  esac\n"

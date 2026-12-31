@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "../input/events.hpp"
-#include "../render/writer.hpp"
 
 namespace tui {
 
@@ -33,22 +32,8 @@ std::string encode_base64(std::string_view bytes);
 /* Splits base64 into chunks of at most max_chunk characters, in order. */
 std::vector<std::string> chunk_base64(std::string_view base64, size_t max_chunk = 4096);
 
-/* Raw rows that fit in one chunk while staying within 3072 raw bytes
- * (4096 base64 characters). At least one row, even when a single row is
- * larger than the bound. */
-int rows_per_chunk(int width, int bpp);
-
 /* One a=t,f=100 transmission; m=1 on every chunk but the last. */
 std::string transmit_png(int image_id, std::string_view base64);
-
-/* One a=t,f=24|32 transmission, row-aligned; the first chunk carries the
- * image header, continuations carry only m. Writes straight into the frame
- * Writer (each chunk base64-encoded in place); nothing is emitted for an
- * invalid format or a byte count short of width*height*bpp. */
-void transmit_raw(Writer& writer, int image_id, int format, int width, int height, std::string_view bytes);
-
-/* The same output as one string, for tests and callers without a Writer. */
-std::string transmit_raw(int image_id, int format, int width, int height, std::string_view bytes);
 
 std::string delete_image(int image_id);
 std::string delete_all();

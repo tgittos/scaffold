@@ -11,11 +11,7 @@
 #include "../components/markdown_parse.hpp"
 #include "../components/select_list.hpp"
 #include "../components/table.hpp"
-#include "../media/shm_frame.hpp"
-
-namespace tui {
-class FrameHost;
-}
+#include "../media/frame_host.hpp"
 
 namespace tui::app {
 
@@ -143,16 +139,15 @@ struct MediaOpen {
     int cols = 0, rows = 0;
 };
 struct MediaLayout { std::string view; int cols = 0, rows = 0; };
-/* A frame's pixels: copied from the shared-memory object off the UI thread
- * (from_shm, with `shm` its copy result) or the validated PNG base64. */
+/* A frame's payload: the validated PNG base64 and the image's pixel size. */
 struct MediaFrame {
     std::string view;
     uint64_t frame = 0;
     ImageBuffer buffer;
-    ShmResult shm = ShmResult::Ok;
-    bool from_shm = false;
     int cols = 0, rows = 0;
 };
+/* A frame whose transport is not "png": acknowledged shown:false, credit:true. */
+struct MediaFrameRejected { std::string view; uint64_t frame = 0; };
 struct MediaClose { std::string view, reason; };
 struct MediaStatus { std::string plugin, status, hint; };
 /* Focus moved (a click on a block, Esc): the host already changed it; this
@@ -162,7 +157,7 @@ struct MediaFocus { std::string view; bool focused = false; };
 
 using Event = std::variant<ev::TurnStart, ev::TextDelta, ev::ThinkingDelta, ev::RoundEnd, ev::ToolStart, ev::ToolProgress,
                            ev::ToolEnd, ev::ToolStop, ev::ToolLine, ev::TurnEnd, ev::Notice, ev::StatusPatch, ev::Print, ev::Queued, ev::Steered, ev::OpenView, ev::Table, ev::OpenChoice, ev::CloseChoice,
-                           ev::MediaOpen, ev::MediaLayout, ev::MediaFrame, ev::MediaClose, ev::MediaStatus, ev::MediaFocus>;
+                           ev::MediaOpen, ev::MediaLayout, ev::MediaFrame, ev::MediaFrameRejected, ev::MediaClose, ev::MediaStatus, ev::MediaFocus>;
 
 void reduce(AppState& s, Event e, int64_t now_ms);
 

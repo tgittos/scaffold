@@ -48,7 +48,7 @@ endef
 TUI_TEXT_OBJECTS := $(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o $(LIBDIR)/ui/tui/text/text.o $(LIBDIR)/ui/tui/text/text_c.o $(LIBDIR)/ui/tui/text/ansi.o
 TUI_STYLE_OBJECTS := $(LIBDIR)/ui/tui/style/style.o $(LIBDIR)/ui/tui/style/theme.o
 TUI_RENDER_OBJECTS := $(LIBDIR)/ui/tui/term/tty_backend.o $(LIBDIR)/ui/tui/render/cell_buffer.o $(LIBDIR)/ui/tui/render/writer.o $(LIBDIR)/ui/tui/render/differ.o $(LIBDIR)/ui/tui/render/inline_renderer.o $(LIBDIR)/ui/tui/render/fullscreen_renderer.o
-TUI_MEDIA_OBJECTS := $(LIBDIR)/ui/tui/media/kitty_graphics.o $(LIBDIR)/ui/tui/media/shm_frame.o $(LIBDIR)/ui/tui/media/frame_host.o
+TUI_MEDIA_OBJECTS := $(LIBDIR)/ui/tui/media/kitty_graphics.o $(LIBDIR)/ui/tui/media/frame_host.o
 TUI_CORE_OBJECTS := $(LIBDIR)/ui/tui/core/element.o $(LIBDIR)/ui/tui/core/scheduler.o $(LIBDIR)/ui/tui/core/reconciler.o $(LIBDIR)/ui/tui/layout/flex.o $(LIBDIR)/ui/tui/core/root.o $(LIBDIR)/ui/tui/render/painter.o $(LIBDIR)/ui/tui/testing.o \
     $(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/input/focus.o $(LIBDIR)/ui/tui/input/keymap.o $(TUI_MEDIA_OBJECTS)
 TUI_COMPONENT_OBJECTS := $(LIBDIR)/ui/tui/components/basic.o $(LIBDIR)/ui/tui/components/media_block.o $(LIBDIR)/ui/tui/components/history.o $(LIBDIR)/ui/tui/components/line_editor.o $(LIBDIR)/ui/tui/components/text_input.o $(LIBDIR)/ui/tui/components/scroll_view.o $(LIBDIR)/ui/tui/components/select_list.o $(LIBDIR)/ui/tui/components/confirm.o $(LIBDIR)/ui/tui/components/table.o $(LIBDIR)/ui/tui/components/highlight.o $(LIBDIR)/ui/tui/components/code_block.o $(LIBDIR)/ui/tui/components/markdown_parse.o $(LIBDIR)/ui/tui/components/markdown.o $(HISTORY_LIB)

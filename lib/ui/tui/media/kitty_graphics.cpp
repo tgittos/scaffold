@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <utility>
 
 namespace tui {
 
@@ -102,11 +101,6 @@ std::vector<std::string> chunk_base64(std::string_view base64, size_t max_chunk)
     return chunks;
 }
 
-int rows_per_chunk(int width, int bpp) {
-    if (width <= 0 || bpp <= 0) return 1;
-    return std::max(1, 3072 / (width * bpp));
-}
-
 std::string transmit_png(int image_id, std::string_view base64) {
     const std::vector<std::string> chunks = chunk_base64(base64, 4096);
     std::string out;
@@ -119,41 +113,6 @@ std::string transmit_png(int image_id, std::string_view base64) {
         }
     }
     return out;
-}
-
-void transmit_raw(Writer& writer, int image_id, int format, int width, int height, std::string_view bytes) {
-    if (width <= 0 || height <= 0 || (format != 24 && format != 32)) return;
-    const int bpp = format == 32 ? 4 : 3;
-    const size_t need = (size_t)width * (size_t)height * (size_t)bpp;
-    if (bytes.size() < need) return;
-
-    const int per_chunk = rows_per_chunk(width, bpp);
-    bool first = true;
-    for (int row = 0; row < height;) {
-        const int take = std::min(per_chunk, height - row);
-        const bool more = row + take < height;
-        const size_t off = (size_t)row * (size_t)width * (size_t)bpp;
-        const size_t len = (size_t)take * (size_t)width * (size_t)bpp;
-        writer.text(kApcStart);
-        if (first) {
-            writer.text("a=t,f=" + std::to_string(format) + ",s=" + std::to_string(width) + ",v=" +
-                        std::to_string(height) + ",t=d,i=" + std::to_string(image_id) + ",q=2,m=" +
-                        (more ? "1" : "0"));
-            first = false;
-        } else {
-            writer.text(more ? "m=1" : "m=0");
-        }
-        writer.text(";");
-        encode_base64_append(bytes.substr(off, len), writer.out());
-        writer.text(kSt);
-        row += take;
-    }
-}
-
-std::string transmit_raw(int image_id, int format, int width, int height, std::string_view bytes) {
-    Writer writer(TermStyleCaps{});
-    transmit_raw(writer, image_id, format, width, height, bytes);
-    return std::move(writer.out());
 }
 
 std::string delete_image(int image_id) {

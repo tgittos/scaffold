@@ -57,15 +57,6 @@ static void test_chunk_base64(void) {
     TEST_ASSERT_EQUAL_STRING(input.c_str(), (chunks[0] + chunks[1] + chunks[2]).c_str());
 }
 
-static void test_rows_per_chunk(void) {
-    TEST_ASSERT_EQUAL_INT(102, rows_per_chunk(10, 3));
-    TEST_ASSERT_EQUAL_INT(10, rows_per_chunk(100, 3));
-    TEST_ASSERT_EQUAL_INT(1, rows_per_chunk(1024, 3));
-    TEST_ASSERT_EQUAL_INT(1, rows_per_chunk(1025, 3));
-    TEST_ASSERT_EQUAL_INT(7, rows_per_chunk(100, 4));
-    TEST_ASSERT_EQUAL_INT(1, rows_per_chunk(768, 4));
-}
-
 static void test_transmit_png_single_and_multi_chunk(void) {
     const std::string one = transmit_png(1031, "Zm9v");
     TEST_ASSERT_EQUAL_STRING("\x1b_Ga=t,f=100,t=d,i=1031,q=2,m=0;Zm9v\x1b\\", one.c_str());
@@ -79,41 +70,11 @@ static void test_transmit_png_single_and_multi_chunk(void) {
     /* The continuation control carries only m. */
     const size_t second = many.find("\x1b_G", 3);
     TEST_ASSERT_TRUE(many.compare(second, 7, "\x1b_Gm=1;") == 0);
-}
-
-static void test_transmit_raw_single_chunk(void) {
-    std::string bytes(10 * 5 * 3, 'x');
-    const std::string expected = "\x1b_Ga=t,f=24,s=10,v=5,t=d,i=1001,q=2,m=0;" + encode_base64(bytes) + "\x1b\\";
-    TEST_ASSERT_EQUAL_STRING(expected.c_str(), transmit_raw(1001, 24, 10, 5, bytes).c_str());
-}
-
-static void test_transmit_raw_row_aligned_chunks(void) {
-    std::string bytes(1024 * 3 * 3, 'y');
-    const std::string out = transmit_raw(1001, 24, 1024, 3, bytes);
-    TEST_ASSERT_EQUAL_UINT(3, count_apc(out));
-    const std::string prefix = "\x1b_Ga=t,f=24,s=1024,v=3,t=d,i=1001,q=2";
-    TEST_ASSERT_TRUE(out.compare(0, prefix.size(), prefix) == 0);
-    TEST_ASSERT_TRUE(out.find("q=2,m=1;") != std::string::npos);
-    TEST_ASSERT_TRUE(out.find("\x1b_Gm=1;") != std::string::npos);
-    TEST_ASSERT_TRUE(out.find("\x1b_Gm=0;") != std::string::npos);
-
-    /* Past the 4096-char bound a row is one chunk on its own. */
-    std::string wide(1025 * 2 * 3, 'z');
-    const std::string wide_out = transmit_raw(1001, 24, 1025, 2, wide);
-    TEST_ASSERT_EQUAL_UINT(2, count_apc(wide_out));
-    const std::string wide_prefix = "\x1b_Ga=t,f=24,s=1025,v=2,t=d,i=1001";
-    TEST_ASSERT_TRUE(wide_out.compare(0, wide_prefix.size(), wide_prefix) == 0);
-    const size_t semi = wide_out.find(';');
-    const size_t end = wide_out.find("\x1b\\");
-    TEST_ASSERT_EQUAL_UINT(4096 + 4, end - semi - 1);  // 1025*3 bytes -> 4100 base64 chars
-}
-
-static void test_transmit_raw_rgba_and_invalid(void) {
-    std::string bytes(100 * 2 * 4, 'q');
-    const std::string out = transmit_raw(1001, 32, 100, 2, bytes);
-    TEST_ASSERT_TRUE(out.find("a=t,f=32,s=100,v=2,t=d,i=1001,q=2,m=0;") != std::string::npos);
-    TEST_ASSERT_EQUAL_STRING("", transmit_raw(1001, 16, 10, 2, bytes).c_str());
-    TEST_ASSERT_EQUAL_STRING("", transmit_raw(1001, 32, 100, 2, bytes.substr(0, bytes.size() - 1)).c_str());
+    /* PNG passthrough is the only transmit form: no raw f=24/f=32 escape exists. */
+    TEST_ASSERT_TRUE(one.find("f=24") == std::string::npos);
+    TEST_ASSERT_TRUE(one.find("f=32") == std::string::npos);
+    TEST_ASSERT_TRUE(many.find("f=24") == std::string::npos);
+    TEST_ASSERT_TRUE(many.find("f=32") == std::string::npos);
 }
 
 static void test_delete_and_place(void) {
@@ -135,11 +96,7 @@ int main(void) {
     RUN_TEST(test_classify_probe);
     RUN_TEST(test_base64_vectors);
     RUN_TEST(test_chunk_base64);
-    RUN_TEST(test_rows_per_chunk);
     RUN_TEST(test_transmit_png_single_and_multi_chunk);
-    RUN_TEST(test_transmit_raw_single_chunk);
-    RUN_TEST(test_transmit_raw_row_aligned_chunks);
-    RUN_TEST(test_transmit_raw_rgba_and_invalid);
     RUN_TEST(test_delete_and_place);
     return UNITY_END();
 }

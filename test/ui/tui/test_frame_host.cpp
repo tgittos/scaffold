@@ -2,11 +2,6 @@
 #include "ui/tui/media/frame_host.hpp"
 #include "ui/tui/media/kitty_graphics.hpp"
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,7 +41,6 @@ static void capture_notify(void* ctx, const char* plugin, const char* json) {
 static MediaHostConfig kitty_config() {
     MediaHostConfig c;
     c.terminal_graphics = true;
-    c.shm_available = true;
     return c;
 }
 
@@ -77,17 +71,12 @@ static void resolve_kitty(FrameHost& host, const MediaGeometrySet& geo, uint64_t
     pump_once(host, now, geo);
 }
 
-static ImageBuffer raw_buffer(int width, int height, ImageFormat format, uint8_t fill = 0x11) {
+static ImageBuffer png_buffer(int width, int height, const char* base64 = "AAAA") {
     ImageBuffer b;
     b.width = width;
     b.height = height;
-    b.format = format;
-    b.pixels.assign((size_t)width * (size_t)height * (size_t)image_bpp(format), fill);
+    b.base64 = base64;
     return b;
-}
-
-static std::string raw_bytes(const ImageBuffer& b) {
-    return std::string((const char*)b.pixels.data(), b.pixels.size());
 }
 
 static bool contains(const std::string& s, const char* needle) { return s.find(needle) != std::string::npos; }
@@ -123,16 +112,16 @@ static void test_lifecycle_probe_gating_and_ack_timing(void) {
     TEST_ASSERT_TRUE(contains(cap.notes[1].second, "\"cols\":40,\"rows\":20"));
     TEST_ASSERT_TRUE(contains(cap.notes[1].second, "\"pixels\":{\"cw\":10,\"ch\":20}"));
     TEST_ASSERT_TRUE(contains(cap.notes[1].second, "\"terminal\":{\"cols\":80,\"rows\":24}"));
-    TEST_ASSERT_TRUE(contains(cap.notes[1].second, "\"graphics\":\"kitty\",\"remote\":false,\"shm\":true,\"raw\":true,\"png\":true"));
+    TEST_ASSERT_TRUE(contains(cap.notes[1].second, "\"graphics\":\"kitty\",\"remote\":false,\"shm\":false,\"raw\":false,\"png\":true"));
     // Exactly one ready, and no probe again.
     pump_once(host, 60, geo);
     TEST_ASSERT_EQUAL_INT(2, (int)cap.notes.size());
     TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
 
     // Ingest posts the frame into pending, no ack yet and no placement yet.
-    const ImageBuffer ref = raw_buffer(400, 400, ImageFormat::Rgb);
+    const ImageBuffer ref = png_buffer(400, 400);
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 7, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 7, png_buffer(400, 400), 40, 20));
     TEST_ASSERT_EQUAL_INT(0, (int)host.take_acks().size());
     const MediaView* view = host.find_view("v1");
     TEST_ASSERT_TRUE(view != nullptr);
@@ -140,9 +129,11 @@ static void test_lifecycle_probe_gating_and_ack_timing(void) {
     TEST_ASSERT_FALSE(view->placement.valid);
 
     // The plan transmits and places; the ack is queued only after that write.
-    const std::string expected = transmit_raw(1000, 24, 400, 400, raw_bytes(ref)) + "\x1b[1;1H" +
-                                 place(1000, 1, 40, 20);
+    const std::string expected = transmit_png(1000, ref.base64) + "\x1b[1;1H" + place(1000, 1, 40, 20);
     TEST_ASSERT_EQUAL_STRING(expected.c_str(), plan_once(host, geo).c_str());
+    TEST_ASSERT_TRUE(contains(expected, "a=t,f=100,"));
+    TEST_ASSERT_FALSE(contains(expected, "f=24"));
+    TEST_ASSERT_FALSE(contains(expected, "f=32"));
     std::vector<MediaAck> acks = host.take_acks();
     TEST_ASSERT_EQUAL_INT(1, (int)acks.size());
     TEST_ASSERT_EQUAL_STRING("plug", acks[0].plugin.c_str());
@@ -177,7 +168,7 @@ static void test_hidden_view_frame_is_dropped_without_placement(void) {
     TEST_ASSERT_TRUE(contains(*cap.find("media/activity"), "\"activity\":\"hidden\""));
 
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedHidden,
-                          (int)host.ingest_image("v1", 1, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400), 40, 20));
     std::vector<MediaAck> acks = host.take_acks();
     TEST_ASSERT_EQUAL_INT(1, (int)acks.size());
     TEST_ASSERT_TRUE(acks[0].frame == 1);
@@ -191,7 +182,7 @@ static void test_hidden_view_frame_is_dropped_without_placement(void) {
     TEST_ASSERT_EQUAL_INT(2, cap.count("media/activity"));
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"visible\""));
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 2, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 2, png_buffer(400, 400), 40, 20));
     TEST_ASSERT_TRUE(contains(plan_once(host, geo), "\x1b_Ga=p,"));
     acks = host.take_acks();
     TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 2 && acks[0].shown && acks[0].credit);
@@ -200,7 +191,7 @@ static void test_hidden_view_frame_is_dropped_without_placement(void) {
     pump_once(host, 100, geo);
     TEST_ASSERT_EQUAL_STRING(delete_image(1000).c_str(), plan_once(host, geo).c_str());
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedHidden,
-                          (int)host.ingest_image("v1", 3, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 3, png_buffer(400, 400), 40, 20));
     TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
     acks = host.take_acks();
     TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 3 && !acks[0].shown && !acks[0].credit);
@@ -215,10 +206,10 @@ static void test_superseded_pending_frame_acked_false_true(void) {
     resolve_kitty(host, geo);
 
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 1, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
     TEST_ASSERT_EQUAL_INT(0, (int)host.take_acks().size());
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 2, raw_buffer(400, 400, ImageFormat::Rgba), 40, 20));
+                          (int)host.ingest_image("v1", 2, png_buffer(400, 400, "BBBB"), 40, 20));
     std::vector<MediaAck> acks = host.take_acks();
     TEST_ASSERT_EQUAL_INT(1, (int)acks.size());
     TEST_ASSERT_TRUE(acks[0].frame == 1);
@@ -226,7 +217,7 @@ static void test_superseded_pending_frame_acked_false_true(void) {
     TEST_ASSERT_TRUE(acks[0].credit);
 
     const std::string out = plan_once(host, geo);
-    TEST_ASSERT_TRUE(contains(out, "f=32,"));
+    TEST_ASSERT_TRUE(contains(out, transmit_png(1000, "BBBB").c_str()));
     acks = host.take_acks();
     TEST_ASSERT_EQUAL_INT(1, (int)acks.size());
     TEST_ASSERT_TRUE(acks[0].frame == 2);
@@ -243,12 +234,12 @@ static void test_close_with_pending_acks_false_false_and_deletes(void) {
     resolve_kitty(host, geo);
 
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 1, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400), 40, 20));
     plan_once(host, geo);
     host.take_acks();
 
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 2, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 2, png_buffer(400, 400), 40, 20));
     host.close_view("v1");
     TEST_ASSERT_EQUAL_STRING(delete_image(1000).c_str(), plan_once(host, geo).c_str());
     std::vector<MediaAck> acks = host.take_acks();
@@ -280,8 +271,8 @@ static void test_caps_decision_table(void) {
         Capture cap;
         MediaCaps caps;
         const std::string ready = ready_json_for(kitty_config(), cap, &caps);
-        TEST_ASSERT_TRUE(caps.graphics_kitty && !caps.remote && caps.shm && caps.raw && caps.png);
-        TEST_ASSERT_TRUE(contains(ready, "\"graphics\":\"kitty\",\"remote\":false,\"shm\":true,\"raw\":true,\"png\":true"));
+        TEST_ASSERT_TRUE(caps.graphics_kitty && !caps.remote && !caps.shm && !caps.raw && caps.png);
+        TEST_ASSERT_TRUE(contains(ready, "\"graphics\":\"kitty\",\"remote\":false,\"shm\":false,\"raw\":false,\"png\":true"));
     }
     {
         Capture cap;
@@ -291,15 +282,6 @@ static void test_caps_decision_table(void) {
         const std::string ready = ready_json_for(cfg, cap, &caps);
         TEST_ASSERT_TRUE(caps.graphics_kitty && caps.remote && !caps.shm && !caps.raw && caps.png);
         TEST_ASSERT_TRUE(contains(ready, "\"graphics\":\"kitty\",\"remote\":true,\"shm\":false,\"raw\":false,\"png\":true"));
-    }
-    {
-        Capture cap;
-        MediaHostConfig cfg = kitty_config();
-        cfg.transport = MediaTransportPreference::Png;
-        MediaCaps caps;
-        const std::string ready = ready_json_for(cfg, cap, &caps);
-        TEST_ASSERT_TRUE(caps.graphics_kitty && !caps.remote && caps.shm && !caps.raw && caps.png);
-        TEST_ASSERT_TRUE(contains(ready, "\"graphics\":\"kitty\",\"remote\":false,\"shm\":true,\"raw\":false,\"png\":true"));
     }
     {
         Capture cap;
@@ -315,6 +297,8 @@ static void test_caps_decision_table(void) {
         MediaCaps caps;
         const std::string ready = ready_json_for(cfg, cap, &caps);
         TEST_ASSERT_TRUE(contains(ready, "\"graphics\":\"none\""));
+        TEST_ASSERT_TRUE(!caps.graphics_kitty && !caps.shm && !caps.raw && !caps.png);
+        TEST_ASSERT_TRUE(contains(ready, "\"shm\":false,\"raw\":false,\"png\":false"));
         TEST_ASSERT_EQUAL_INT(0, cap.count("media/activity"));
     }
     {
@@ -327,6 +311,8 @@ static void test_caps_decision_table(void) {
         // TMUX implies remote even when the caller did not set it.
         TEST_ASSERT_TRUE(caps.remote);
         TEST_ASSERT_TRUE(contains(ready, "\"remote\":true"));
+        TEST_ASSERT_TRUE(!caps.graphics_kitty && !caps.shm && !caps.raw && !caps.png);
+        TEST_ASSERT_TRUE(contains(ready, "\"shm\":false,\"raw\":false,\"png\":false"));
     }
 }
 
@@ -392,7 +378,7 @@ static void test_dormant_without_a_media_block(void) {
     TEST_ASSERT_EQUAL_INT(0, (int)cap.notes.size());
 }
 
-static void test_format_flips_rgb_to_rgba_and_delete_before_retransmit(void) {
+static void test_delete_before_retransmit(void) {
     Capture cap;
     FrameHost host(kitty_config(), {capture_notify, &cap});
     MediaGeometrySet geo;
@@ -400,24 +386,22 @@ static void test_format_flips_rgb_to_rgba_and_delete_before_retransmit(void) {
     show_view(host, geo);
     resolve_kitty(host, geo);
 
-    const ImageBuffer rgb = raw_buffer(400, 400, ImageFormat::Rgb, 0x22);
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 1, raw_buffer(400, 400, ImageFormat::Rgb, 0x22), 40, 20));
-    const std::string first = transmit_raw(1000, 24, 400, 400, raw_bytes(rgb)) + "\x1b[1;1H" +
-                              place(1000, 1, 40, 20);
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
+    const std::string first = transmit_png(1000, "AAAA") + "\x1b[1;1H" + place(1000, 1, 40, 20);
     TEST_ASSERT_EQUAL_STRING(first.c_str(), plan_once(host, geo).c_str());
     host.take_acks();
 
-    const ImageBuffer rgba = raw_buffer(400, 400, ImageFormat::Rgba, 0x33);
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 2, raw_buffer(400, 400, ImageFormat::Rgba, 0x33), 40, 20));
-    const std::string second = delete_image(1000) +
-                               transmit_raw(1000, 32, 400, 400, raw_bytes(rgba)) + "\x1b[1;1H" +
+                          (int)host.ingest_image("v1", 2, png_buffer(400, 400, "BBBB"), 40, 20));
+    const std::string second = delete_image(1000) + transmit_png(1000, "BBBB") + "\x1b[1;1H" +
                                place(1000, 1, 40, 20);
     TEST_ASSERT_EQUAL_STRING(second.c_str(), plan_once(host, geo).c_str());
+    TEST_ASSERT_FALSE(second.find("f=24") != std::string::npos);
+    TEST_ASSERT_FALSE(second.find("f=32") != std::string::npos);
     const std::vector<MediaAck> acks = host.take_acks();
     TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 2 && acks[0].shown && acks[0].credit);
-    TEST_ASSERT_TRUE(host.find_view("v1")->placed.format == ImageFormat::Rgba);
+    TEST_ASSERT_EQUAL_STRING("BBBB", host.find_view("v1")->placed.base64.c_str());
 }
 
 static void test_png_frame_round_trip(void) {
@@ -447,7 +431,7 @@ static void test_partial_clip_trims_placement_and_source_rect(void) {
     geo.add(host.view_tag("v1"), {2, 5, 40, 20}, {2, 5, 40, 10});
     resolve_kitty(host, geo);
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 1, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400), 40, 20));
     const std::string out = plan_once(host, geo);
     const std::string suffix = "\x1b[6;3H" + place(1000, 1, 40, 10, 0, 0, 400, 200);
     TEST_ASSERT_EQUAL_INT(0, (int)out.compare(out.size() - suffix.size(), suffix.size(), suffix));
@@ -471,7 +455,7 @@ static void test_re_place_on_repaint_region(void) {
     show_view(host, geo);
     resolve_kitty(host, geo);
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 1, raw_buffer(400, 400, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400), 40, 20));
     plan_once(host, geo);
     host.take_acks();
     TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
@@ -546,81 +530,92 @@ static void test_focus_view_by_tag_reports_every_change(void) {
 
 static void test_held_bytes_budget_evicts_oldest_placed_buffer(void) {
     Capture cap;
-    FrameHost host(kitty_config(), {capture_notify, &cap});
-    const CellMetrics big{1000, 1000, 1000, 1000};  // 1x1 px cells
+    const size_t frame_bytes = 1024u * 1024u;
+    const std::string payload(frame_bytes, 'A');
+    FrameHost host(kitty_config(), {capture_notify, &cap}, 3 * frame_bytes);
     MediaGeometrySet geo;
-    for (const char* id : {"v1", "v2", "v3"}) {
-        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 2400, 2400));
-        geo.add(host.view_tag(id), {0, 0, 2400, 2400}, {0, 0, 2400, 2400});
+    for (const char* id : {"v1", "v2", "v3", "v4"}) {
+        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 40, 20));
+        geo.add(host.view_tag(id), {0, 0, 40, 20}, {0, 0, 80, 24});
     }
-    pump_once(host, 0, geo, big);
+    pump_once(host, 0, geo);
     host.on_apc(ApcEvent{"Gi=31;OK"});
-    pump_once(host, 0, geo, big);
+    pump_once(host, 0, geo);
 
-    const size_t frame_bytes = 2400u * 2400u * 4u;  // 23,040,000
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 1, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
     plan_once(host, geo);
     host.take_acks();
     TEST_ASSERT_EQUAL_INT((int)frame_bytes, (int)host.held_bytes());
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v2", 1, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+                          (int)host.ingest_image("v2", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
     plan_once(host, geo);
     host.take_acks();
     TEST_ASSERT_EQUAL_INT((int)(2 * frame_bytes), (int)host.held_bytes());
     TEST_ASSERT_FALSE(host.find_view("v1")->placed.empty());
     TEST_ASSERT_FALSE(host.find_view("v2")->placed.empty());
 
-    // A third buffer would exceed 64 MiB: the oldest placed buffer (v1) is evicted.
+    // A third placed buffer exactly fills the budget; nothing is evicted.
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v3", 1, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
-    TEST_ASSERT_TRUE(host.find_view("v1")->placed.empty());
-    TEST_ASSERT_FALSE(host.find_view("v2")->placed.empty());
-    TEST_ASSERT_TRUE(host.find_view("v3")->has_pending);
-    TEST_ASSERT_EQUAL_INT((int)(2 * frame_bytes), (int)host.held_bytes());
+                          (int)host.ingest_image("v3", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+    TEST_ASSERT_FALSE(host.find_view("v1")->placed.empty());
     plan_once(host, geo);
     host.take_acks();
-    TEST_ASSERT_EQUAL_INT((int)(2 * frame_bytes), (int)host.held_bytes());
+    TEST_ASSERT_EQUAL_INT((int)(3 * frame_bytes), (int)host.held_bytes());
+    TEST_ASSERT_FALSE(host.find_view("v1")->placed.empty());
+    TEST_ASSERT_FALSE(host.find_view("v3")->placed.empty());
+
+    // A fourth would exceed the budget: the oldest placed buffer (v1) is evicted.
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v4", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+    TEST_ASSERT_TRUE(host.find_view("v1")->placed.empty());
+    TEST_ASSERT_FALSE(host.find_view("v2")->placed.empty());
+    TEST_ASSERT_TRUE(host.find_view("v4")->has_pending);
+    TEST_ASSERT_EQUAL_INT((int)(3 * frame_bytes), (int)host.held_bytes());
+    plan_once(host, geo);
+    host.take_acks();
+    TEST_ASSERT_EQUAL_INT((int)(3 * frame_bytes), (int)host.held_bytes());
     TEST_ASSERT_TRUE(host.find_view("v1")->placed.empty());
 
     // Hiding and showing the evicted view asks the plugin to republish.
     geo.clear();
-    pump_once(host, 10, geo, big);
+    pump_once(host, 10, geo);
     plan_once(host, geo);
     host.take_acks();
-    geo.add(host.view_tag("v1"), {0, 0, 2400, 2400}, {0, 0, 2400, 2400});
-    pump_once(host, 20, geo, big);
+    geo.add(host.view_tag("v1"), {0, 0, 40, 20}, {0, 0, 80, 24});
+    pump_once(host, 20, geo);
     plan_once(host, geo);
     TEST_ASSERT_EQUAL_INT(1, cap.count("media/refresh"));
 }
 
 static void test_budget_replacing_pending_keeps_placed_and_fits(void) {
     Capture cap;
-    FrameHost host(kitty_config(), {capture_notify, &cap});
-    const CellMetrics big{1000, 1000, 1000, 1000};  // 1x1 px cells
+    const size_t frame_bytes = 1024u * 1024u;
+    const std::string payload(frame_bytes, 'A');
+    FrameHost host(kitty_config(), {capture_notify, &cap}, 2 * frame_bytes);
     MediaGeometrySet geo;
     for (const char* id : {"v1", "v2"}) {
-        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 2400, 2400));
-        geo.add(host.view_tag(id), {0, 0, 2400, 2400}, {0, 0, 2400, 2400});
+        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 40, 20));
+        geo.add(host.view_tag(id), {0, 0, 40, 20}, {0, 0, 80, 24});
     }
-    pump_once(host, 0, geo, big);
+    pump_once(host, 0, geo);
     host.on_apc(ApcEvent{"Gi=31;OK"});
-    pump_once(host, 0, geo, big);
+    pump_once(host, 0, geo);
 
-    const size_t frame_bytes = 2400u * 2400u * 4u;  // 23,040,000
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 1, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
     plan_once(host, geo);
     host.take_acks();
     TEST_ASSERT_EQUAL_INT((int)frame_bytes, (int)host.held_bytes());
 
     // v2 holds a pending frame and receives another: the replaced pending slot
     // is not counted against the budget, so v1's placed buffer is not evicted
-    // (23M placed + 23M pending = 46M, under the 64 MiB cap).
+    // (1M placed + 1M pending = 2M, at the 2M budget; counting the replaced
+    // pending byte-for-byte would have evicted v1).
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v2", 1, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+                          (int)host.ingest_image("v2", 1, png_buffer(400, 400, payload.c_str()), 40, 20));
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v2", 2, raw_buffer(2400, 2400, ImageFormat::Rgba), 2400, 2400));
+                          (int)host.ingest_image("v2", 2, png_buffer(400, 400, payload.c_str()), 40, 20));
     TEST_ASSERT_FALSE(host.find_view("v1")->placed.empty());
     TEST_ASSERT_TRUE(host.find_view("v2")->has_pending);
     TEST_ASSERT_EQUAL_INT(2, (int)host.find_view("v2")->pending_frame);
@@ -660,7 +655,7 @@ static void test_frame_dims_mismatch_dropped_shown_false(void) {
 
     // Expected 400x400; 400x300 is stale.
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedDims,
-                          (int)host.ingest_image("v1", 9, raw_buffer(400, 300, ImageFormat::Rgb), 40, 20));
+                          (int)host.ingest_image("v1", 9, png_buffer(400, 300), 40, 20));
     std::vector<MediaAck> acks = host.take_acks();
     TEST_ASSERT_EQUAL_INT(1, (int)acks.size());
     TEST_ASSERT_TRUE(acks[0].frame == 9);
@@ -672,8 +667,8 @@ static void test_frame_dims_mismatch_dropped_shown_false(void) {
 
     // One pixel of tolerance is accepted.
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_image("v1", 10, raw_buffer(401, 400, ImageFormat::Rgb), 40, 20));
-    TEST_ASSERT_TRUE(contains(plan_once(host, geo), "s=401,v=400"));
+                          (int)host.ingest_image("v1", 10, png_buffer(401, 400), 40, 20));
+    TEST_ASSERT_TRUE(contains(plan_once(host, geo), "a=t,f=100,"));
     host.take_acks();
 }
 
@@ -697,58 +692,9 @@ static void test_terminal_resize_emits_media_resize(void) {
     TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"pixels\":{\"cw\":20,\"ch\":30}"));
 }
 
-static void test_shm_name_validation(void) {
-    TEST_ASSERT_TRUE(shm_valid_name("abcdefghijklmnopq"));   // 17
-    TEST_ASSERT_TRUE(shm_valid_name(std::string(29, 'z')));  // 29
-    TEST_ASSERT_FALSE(shm_valid_name(std::string(16, 'a')));
-    TEST_ASSERT_FALSE(shm_valid_name(std::string(30, 'a')));
-    TEST_ASSERT_FALSE(shm_valid_name(""));
-    TEST_ASSERT_FALSE(shm_valid_name("/abcdefghijklmnopq"));
-    TEST_ASSERT_FALSE(shm_valid_name("abcdefghijklmnopqr "));
-    TEST_ASSERT_FALSE(shm_valid_name("ABCDEFGHIJKLMNOPQ"));
-    TEST_ASSERT_FALSE(shm_valid_name("abcdefghijklmnop_"));
-    TEST_ASSERT_FALSE(shm_valid_name("abcdefghijklmnop."));
-    TEST_ASSERT_FALSE(shm_valid_name("abcdefghijklmnop-"));
-    TEST_ASSERT_FALSE(shm_valid_name("abcdefghijklmnop/"));
-    TEST_ASSERT_TRUE(shm_available_probe());
-}
-
-static std::string make_shm_object(const std::string& suffix, size_t size, uint8_t fill) {
-    const std::string name = "/" + suffix;
-    const int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    TEST_ASSERT_TRUE(fd >= 0);
-    TEST_ASSERT_EQUAL_INT(0, ftruncate(fd, (off_t)size));
-    void* map = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    TEST_ASSERT_TRUE(map != MAP_FAILED);
-    for (size_t i = 0; i < size; i++) ((uint8_t*)map)[i] = (uint8_t)(fill + (i % 251));
-    munmap(map, size);
-    close(fd);
-    return name;
-}
-
-static void test_shm_open_and_copy_sizes(void) {
-    const std::string suffix = "abcdefghijklmnopq";  // 17
-    // Padded object: 32768 on disk for 17408 valid bytes, as macOS reports it.
-    const std::string name = make_shm_object(suffix, 32768, 0x40);
-    ImageBuffer out;
-    out.width = 64;
-    out.height = 68;
-    out.format = ImageFormat::Rgba;
-    TEST_ASSERT_EQUAL_INT((int)ShmResult::Ok, (int)shm_open_and_copy(suffix, 17408, &out));
-    TEST_ASSERT_EQUAL_INT(17408, (int)out.pixels.size());
-    TEST_ASSERT_EQUAL_INT((int)(uint8_t)(0x40), (int)out.pixels[0]);
-    TEST_ASSERT_EQUAL_INT((int)(uint8_t)(0x40 + (17407 % 251)), (int)out.pixels[17407]);
-
-    TEST_ASSERT_EQUAL_INT((int)ShmResult::BadSize, (int)shm_open_and_copy(suffix, 40000, &out));
-    TEST_ASSERT_EQUAL_INT(0, (int)out.pixels.size());
-    TEST_ASSERT_EQUAL_INT((int)ShmResult::BadSize, (int)shm_open_and_copy(suffix, kMaxShmBytes + 1, &out));
-    TEST_ASSERT_EQUAL_INT((int)ShmResult::BadName, (int)shm_open_and_copy("short", 16, &out));
-    shm_unlink(name.c_str());
-
-    TEST_ASSERT_EQUAL_INT((int)ShmResult::Missing, (int)shm_open_and_copy(suffix, 17408, &out));
-}
-
-static void test_shm_frame_ingest_and_bad_name(void) {
+/* PNG passthrough is the only transport: a frame with any other transport is
+ * acked shown:false, credit:true, writes nothing and leaves the view open. */
+static void test_rejected_non_png_transport_frame(void) {
     Capture cap;
     FrameHost host(kitty_config(), {capture_notify, &cap});
     MediaGeometrySet geo;
@@ -756,31 +702,30 @@ static void test_shm_frame_ingest_and_bad_name(void) {
     show_view(host, geo);
     resolve_kitty(host, geo);
 
-    const std::string suffix = "zyxwvutsrqponmlkj";  // 17
-    const std::string name = make_shm_object(suffix, 400 * 400 * 3, 0x21);
-    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
-                          (int)host.ingest_shm_frame("v1", 5, suffix, "rgb", 400, 400, 40, 20));
-    const std::string out = plan_once(host, geo);
-    TEST_ASSERT_TRUE(contains(out, "a=t,f=24,s=400,v=400,t=d,i=1000,q=2"));
-    TEST_ASSERT_TRUE(out.find(suffix) == std::string::npos);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedTransport, (int)host.reject_frame_transport("v1", 5));
     const std::vector<MediaAck> acks = host.take_acks();
-    TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 5 && acks[0].shown && acks[0].credit);
-    shm_unlink(name.c_str());
+    TEST_ASSERT_EQUAL_INT(1, (int)acks.size());
+    TEST_ASSERT_TRUE(acks[0].frame == 5);
+    TEST_ASSERT_FALSE(acks[0].shown);
+    TEST_ASSERT_TRUE(acks[0].credit);
+    TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
+    TEST_ASSERT_TRUE(host.find_view("v1") != nullptr);
+    TEST_ASSERT_FALSE(host.find_view("v1")->has_pending);
+    TEST_ASSERT_EQUAL_INT(0, cap.count("media/close"));
 
-    // A bad shm name is dropped shown:false credit:true and closes the view.
-    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedBadName,
-                          (int)host.ingest_shm_frame("v1", 6, "not a valid name", "rgb", 400, 400, 40, 20));
-    const std::vector<MediaAck> bad = host.take_acks();
-    TEST_ASSERT_EQUAL_INT(1, (int)bad.size());
-    TEST_ASSERT_TRUE(bad[0].frame == 6);
-    TEST_ASSERT_FALSE(bad[0].shown);
-    TEST_ASSERT_TRUE(bad[0].credit);
-    const std::string* close_note = cap.find("media/close");
-    TEST_ASSERT_TRUE(close_note != nullptr);
-    TEST_ASSERT_TRUE(contains(*close_note, "\"reason\":\"bad shm name\""));
-    TEST_ASSERT_EQUAL_INT(0, (int)host.view_count());
-    const std::string after = plan_once(host, geo);
-    TEST_ASSERT_TRUE(after.find("not a valid name") == std::string::npos);
+    /* The view is still usable: a later PNG frame places normally. */
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 6, "Zm9v", 400, 400, 40, 20));
+    const std::string out = plan_once(host, geo);
+    TEST_ASSERT_TRUE(contains(out, transmit_png(1000, "Zm9v").c_str()));
+    TEST_ASSERT_TRUE(out.find("f=24") == std::string::npos);
+    TEST_ASSERT_TRUE(out.find("f=32") == std::string::npos);
+    const std::vector<MediaAck> later = host.take_acks();
+    TEST_ASSERT_TRUE(later.size() == 1 && later[0].frame == 6 && later[0].shown && later[0].credit);
+
+    /* A frame for an unknown view is ignored. */
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::NoView, (int)host.reject_frame_transport("v9", 7));
+    TEST_ASSERT_EQUAL_INT(0, (int)host.take_acks().size());
 }
 
 static void test_media_theme_from_uses_theme_scheme_and_background(void) {
@@ -809,7 +754,7 @@ int main(void) {
     RUN_TEST(test_no_probe_query_when_graphics_are_unavailable);
     RUN_TEST(test_probe_deadline_single_probe_and_cached_result);
     RUN_TEST(test_dormant_without_a_media_block);
-    RUN_TEST(test_format_flips_rgb_to_rgba_and_delete_before_retransmit);
+    RUN_TEST(test_delete_before_retransmit);
     RUN_TEST(test_png_frame_round_trip);
     RUN_TEST(test_partial_clip_trims_placement_and_source_rect);
     RUN_TEST(test_re_place_on_repaint_region);
@@ -820,9 +765,7 @@ int main(void) {
     RUN_TEST(test_title_is_cut_on_a_utf8_boundary);
     RUN_TEST(test_frame_dims_mismatch_dropped_shown_false);
     RUN_TEST(test_terminal_resize_emits_media_resize);
-    RUN_TEST(test_shm_name_validation);
-    RUN_TEST(test_shm_open_and_copy_sizes);
-    RUN_TEST(test_shm_frame_ingest_and_bad_name);
+    RUN_TEST(test_rejected_non_png_transport_frame);
     RUN_TEST(test_media_theme_from_uses_theme_scheme_and_background);
     return UNITY_END();
 }

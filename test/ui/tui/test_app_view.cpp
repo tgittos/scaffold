@@ -764,13 +764,11 @@ struct MediaCapture {
 static MediaHostConfig view_host_config() {
     MediaHostConfig c;
     c.terminal_graphics = true;
-    c.shm_available = true;
     return c;
 }
 
 static ImageBuffer view_png(int w, int h) {
     ImageBuffer b;
-    b.format = ImageFormat::Png;
     b.base64 = "AAAA";
     b.width = w;
     b.height = h;
@@ -814,11 +812,11 @@ static void test_fullscreen_media_block_places_frame_and_acks(void) {
     const std::string* ready = cap.find("media/ready");
     TEST_ASSERT_NOT_NULL(ready);
     TEST_ASSERT_TRUE(ready->find("\"graphics\":\"kitty\"") != std::string::npos);
-    TEST_ASSERT_TRUE(ready->find("\"shm\":true,\"raw\":true") != std::string::npos);
+    TEST_ASSERT_TRUE(ready->find("\"shm\":false,\"raw\":false,\"png\":true") != std::string::npos);
     TEST_ASSERT_EQUAL(1, cap.count("media/theme"));
 
     store.dispatch([&](AppState& s) {
-        reduce(s, ev::MediaFrame{"v1", 1, view_png(100, 60), ShmResult::Ok, false, 20, 6}, 0);
+        reduce(s, ev::MediaFrame{"v1", 1, view_png(100, 60), 20, 6}, 0);
     });
     r.advance(0);
     const std::string& bytes = r.backend().bytes;
