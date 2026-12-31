@@ -2,6 +2,9 @@
 #include "ui/tui/media/frame_host.hpp"
 #include "ui/tui/media/kitty_graphics.hpp"
 
+#include <cstdlib>
+#include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -80,6 +83,156 @@ static ImageBuffer png_buffer(int width, int height, const char* base64 = "AAAA"
 }
 
 static bool contains(const std::string& s, const char* needle) { return s.find(needle) != std::string::npos; }
+
+/* --- A scanner for the planner's frame output: the APC graphics commands it
+ * wrote with the CUP cursor each arrived after, plus the largest base64
+ * chunk. --- */
+
+struct ScannedPlace {
+    int image = 0, pid = -1, row = 0, col = 0;
+    int c = 0, r = 0, x = 0, y = 0, w = 0, h = 0;
+    bool operator==(const ScannedPlace&) const = default;
+};
+
+struct ScannedFrame {
+    std::vector<int> deleted;      // d=I image ids, in emission order
+    std::vector<int> transmitted;  // a=t image ids
+    std::vector<ScannedPlace> placements;
+    size_t max_chunk = 0;
+    int non_png_transmits = 0;  // any a=t whose f is not 100
+};
+
+static std::string control_value(const std::string& control, const char* key) {
+    size_t start = 0;
+    while (start <= control.size()) {
+        const size_t comma = control.find(',', start);
+        const std::string part = control.substr(start, comma == std::string::npos ? comma : comma - start);
+        const size_t eq = part.find('=');
+        if (eq != std::string::npos && part.substr(0, eq) == key) return part.substr(eq + 1);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return {};
+}
+
+static int control_int(const std::string& control, const char* key, int fallback = 0) {
+    const std::string v = control_value(control, key);
+    return v.empty() ? fallback : atoi(v.c_str());
+}
+
+static ScannedFrame scan_plan(const std::string& out) {
+    ScannedFrame f;
+    int cursor_row = 0, cursor_col = 0;
+    for (size_t i = 0; i < out.size(); i++) {
+        if (out[i] != '\x1b' || i + 1 >= out.size()) continue;
+        if (out[i + 1] == '[') {
+            size_t j = i + 2;
+            int a = 0, b = 0;
+            while (j < out.size() && out[j] >= '0' && out[j] <= '9') { a = a * 10 + (out[j] - '0'); j++; }
+            if (j < out.size() && out[j] == ';') {
+                j++;
+                while (j < out.size() && out[j] >= '0' && out[j] <= '9') { b = b * 10 + (out[j] - '0'); j++; }
+                if (j < out.size() && out[j] == 'H') {
+                    cursor_row = a;
+                    cursor_col = b;
+                    i = j;
+                }
+            }
+            continue;
+        }
+        if (out[i + 1] != '_' || i + 2 >= out.size() || out[i + 2] != 'G') continue;
+        const size_t end = out.find("\x1b\\", i + 3);
+        if (end == std::string::npos) break;
+        const std::string body = out.substr(i + 3, end - (i + 3));
+        const size_t semi = body.find(';');
+        const std::string control = body.substr(0, semi);
+        const size_t payload = semi == std::string::npos ? 0 : body.size() - semi - 1;
+        if (payload > f.max_chunk) f.max_chunk = payload;
+        const std::string action = control_value(control, "a");
+        if (action == "d") {
+            if (control_value(control, "d") == "I") f.deleted.push_back(control_int(control, "i"));
+        } else if (action == "t") {
+            if (control_int(control, "f") != 100) f.non_png_transmits++;
+            f.transmitted.push_back(control_int(control, "i"));
+        } else if (action == "p") {
+            ScannedPlace p;
+            p.image = control_int(control, "i");
+            p.pid = control_int(control, "p", -1);
+            p.row = cursor_row;
+            p.col = cursor_col;
+            p.c = control_int(control, "c");
+            p.r = control_int(control, "r");
+            p.x = control_int(control, "x");
+            p.y = control_int(control, "y");
+            p.w = control_int(control, "w");
+            p.h = control_int(control, "h");
+            f.placements.push_back(p);
+        }
+        i = end + 1;
+    }
+    return f;
+}
+
+/* What the terminal holds after a sequence of frames: the image ids present,
+ * each image's one placement (kitty replaces a placement with the same image
+ * and placement id), and a count of every invariant it saw broken: a
+ * placement before its image was transmitted, a retransmit without a delete
+ * first, a placement id other than 1, two placements for one image in one
+ * frame, or an unchanged placement emitted again. */
+struct TerminalModel {
+    std::set<int> present;
+    std::map<int, ScannedPlace> placed;
+    int violations = 0;
+
+    void apply(const ScannedFrame& f) {
+        for (int id : f.deleted) {
+            present.erase(id);
+            placed.erase(id);
+        }
+        for (int id : f.transmitted) {
+            if (present.count(id)) violations++;
+            present.insert(id);
+            placed.erase(id);
+        }
+        std::set<int> placed_now;
+        for (const ScannedPlace& p : f.placements) {
+            if (!present.count(p.image)) violations++;
+            if (p.pid != 1) violations++;
+            if (!placed_now.insert(p.image).second) violations++;
+            auto it = placed.find(p.image);
+            if (it != placed.end() && it->second == p) violations++;
+            placed[p.image] = p;
+        }
+    }
+};
+
+/* The placement the planner must emit for a block: its visible rect
+ * (`abs` ∩ `clip`) as the cell position and c/r, the pixel source rect only
+ * when clipped. */
+static ScannedPlace expected_place(int image, Rect abs, Rect clip, int cw, int ch) {
+    const Rect vis = abs.intersect(clip);
+    ScannedPlace p;
+    p.image = image;
+    p.pid = 1;
+    p.row = vis.y + 1;
+    p.col = vis.x + 1;
+    p.c = vis.w;
+    p.r = vis.h;
+    if (vis.x > abs.x || vis.y > abs.y || vis.w < abs.w || vis.h < abs.h) {
+        p.x = (vis.x - abs.x) * cw;
+        p.y = (vis.y - abs.y) * ch;
+        p.w = vis.w * cw;
+        p.h = vis.h * ch;
+    }
+    return p;
+}
+
+static const std::string* find_note(const Capture& cap, const char* fragment) {
+    for (const auto& note : cap.notes) {
+        if (note.second.find(fragment) != std::string::npos) return &note.second;
+    }
+    return nullptr;
+}
 
 static void test_lifecycle_probe_gating_and_ack_timing(void) {
     Capture cap;
@@ -180,7 +333,11 @@ static void test_hidden_view_frame_is_dropped_without_placement(void) {
     show_view(host, geo);
     pump_once(host, 90, geo);
     TEST_ASSERT_EQUAL_INT(2, cap.count("media/activity"));
-    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"visible\""));
+    TEST_ASSERT_NOT_NULL(find_note(cap, "\"activity\":\"visible\""));
+    // The hidden drop withheld credit, so becoming visible grants it back.
+    TEST_ASSERT_EQUAL_INT(1, cap.count("media/credit"));
+    TEST_ASSERT_TRUE(contains(*cap.find("media/credit"),
+                              "{\"jsonrpc\":\"2.0\",\"method\":\"media/credit\",\"params\":{\"view\":\"v1\"}}"));
     TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
                           (int)host.ingest_image("v1", 2, png_buffer(400, 400), 40, 20));
     TEST_ASSERT_TRUE(contains(plan_once(host, geo), "\x1b_Ga=p,"));
@@ -780,6 +937,342 @@ static void test_media_theme_from_uses_theme_scheme_and_background(void) {
     TEST_ASSERT_EQUAL_STRING("dark", media_theme_from(light).scheme.c_str());
 }
 
+/* Activity is driven by the painter's geometry and focus, edge-triggered: the
+ * view opens as visible (tg's default), focus outranks visibility, a view
+ * with less than half its rows in the viewport is background, and a focused
+ * view scrolled out of the viewport loses the focus and goes hidden. */
+static void test_activity_transitions_follow_geometry_and_focus(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
+    show_view(host, geo);
+    resolve_kitty(host, geo);
+    // Opened visible: tg already defaults new views to visible, so nothing is sent.
+    TEST_ASSERT_EQUAL_INT(0, cap.count("media/activity"));
+    pump_once(host, 20, geo);
+    TEST_ASSERT_EQUAL_INT(0, cap.count("media/activity"));
+
+    host.set_focused("v1", true);
+    pump_once(host, 30, geo);
+    TEST_ASSERT_EQUAL_INT(1, cap.count("media/activity"));
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"v1\",\"activity\":\"focused\"}}",
+        cap.notes.back().second.c_str());
+    pump_once(host, 40, geo);
+    TEST_ASSERT_EQUAL_INT(1, cap.count("media/activity"));
+
+    // 5 of 20 rows inside the clip: a sliver, so the producer slows to background.
+    host.set_focused("v1", false);
+    geo.clear();
+    geo.add(host.view_tag("v1"), {0, 0, 40, 20}, {0, 0, 80, 5});
+    pump_once(host, 50, geo);
+    TEST_ASSERT_EQUAL_INT(2, cap.count("media/activity"));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"background\""));
+
+    // Half the rows visible counts as mostly visible.
+    geo.clear();
+    geo.add(host.view_tag("v1"), {0, 0, 40, 20}, {0, 0, 80, 10});
+    pump_once(host, 60, geo);
+    TEST_ASSERT_EQUAL_INT(3, cap.count("media/activity"));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"visible\""));
+
+    // A focused view scrolled out of view: unfocused and hidden in one pump.
+    host.set_focused("v1", true);
+    pump_once(host, 70, geo);
+    TEST_ASSERT_EQUAL_INT(4, cap.count("media/activity"));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"focused\""));
+    geo.clear();
+    pump_once(host, 80, geo);
+    TEST_ASSERT_EQUAL_INT(5, cap.count("media/activity"));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"hidden\""));
+    TEST_ASSERT_FALSE(host.find_view("v1")->focused);
+    std::vector<std::string> unfocused = host.take_unfocused();
+    TEST_ASSERT_EQUAL_INT(1, (int)unfocused.size());
+    TEST_ASSERT_EQUAL_STRING("v1", unfocused[0].c_str());
+    TEST_ASSERT_TRUE(host.take_unfocused().empty());
+    pump_once(host, 90, geo);
+    TEST_ASSERT_EQUAL_INT(5, cap.count("media/activity"));
+
+    // Scrolled back into view: visible again (no refresh; it never showed a frame).
+    show_view(host, geo);
+    pump_once(host, 100, geo);
+    TEST_ASSERT_EQUAL_INT(6, cap.count("media/activity"));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"visible\""));
+    TEST_ASSERT_EQUAL_INT(0, cap.count("media/refresh"));
+}
+
+/* A view that goes hidden and comes back: the hidden frame is dropped
+ * shown:false, credit:false (credit withheld), and on resume the planner sends
+ * media/credit and media/refresh (tg resets `shown`, so the previous frame
+ * number is republished) and re-places the frame it still holds. */
+static void test_hidden_view_resumes_with_credit_refresh_and_last_frame(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
+    show_view(host, geo);
+    resolve_kitty(host, geo);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
+    TEST_ASSERT_EQUAL_STRING((transmit_png(1000, "AAAA") + "\x1b[1;1H" + place(1000, 1, 40, 20)).c_str(),
+                             plan_once(host, geo).c_str());
+    std::vector<MediaAck> acks = host.take_acks();
+    TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 1 && acks[0].shown && acks[0].credit);
+    TEST_ASSERT_TRUE(host.find_view("v1")->has_shown);
+    // Scrolled out of the viewport: hidden, the image deleted.
+    geo.clear();
+    pump_once(host, 100, geo);
+    TEST_ASSERT_EQUAL_INT(1, cap.count("media/activity"));
+    TEST_ASSERT_TRUE(contains(cap.notes.back().second, "\"activity\":\"hidden\""));
+    TEST_ASSERT_EQUAL_STRING(delete_image(1000).c_str(), plan_once(host, geo).c_str());
+    TEST_ASSERT_FALSE(host.find_view("v1")->image_present);
+
+    // A frame while hidden: dropped shown:false, credit:false, credit withheld.
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::DroppedHidden,
+                          (int)host.ingest_image("v1", 2, png_buffer(400, 400, "BBBB"), 40, 20));
+    acks = host.take_acks();
+    TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 2 && !acks[0].shown && !acks[0].credit);
+    TEST_ASSERT_TRUE(host.find_view("v1")->credit_withheld);
+
+    // Visible again: activity, then credit, then refresh; the last frame is
+    // retransmitted (after a delete) and re-placed exactly where it was.
+    show_view(host, geo);
+    const size_t resume_before = cap.notes.size();
+    pump_once(host, 200, geo);
+    TEST_ASSERT_EQUAL_INT(resume_before + 3, (int)cap.notes.size());
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"v1\",\"activity\":\"visible\"}}",
+        cap.notes[resume_before].second.c_str());
+    TEST_ASSERT_EQUAL_STRING("{\"jsonrpc\":\"2.0\",\"method\":\"media/credit\",\"params\":{\"view\":\"v1\"}}",
+                             cap.notes[resume_before + 1].second.c_str());
+    TEST_ASSERT_EQUAL_STRING("{\"jsonrpc\":\"2.0\",\"method\":\"media/refresh\",\"params\":{\"view\":\"v1\"}}",
+                             cap.notes[resume_before + 2].second.c_str());
+    TEST_ASSERT_FALSE(host.find_view("v1")->credit_withheld);
+    const std::string resumed = delete_image(1000) + transmit_png(1000, "AAAA") + "\x1b[1;1H" + place(1000, 1, 40, 20);
+    TEST_ASSERT_EQUAL_STRING(resumed.c_str(), plan_once(host, geo).c_str());
+    pump_once(host, 210, geo);
+    TEST_ASSERT_EQUAL_INT(resume_before + 3, (int)cap.notes.size());  // edge-triggered: nothing more
+
+    // The republished frame (same number, tg reset `shown`) is a new generation.
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
+    TEST_ASSERT_EQUAL_STRING((delete_image(1000) + transmit_png(1000, "AAAA") + "\x1b[1;1H" +
+                              place(1000, 1, 40, 20)).c_str(),
+                             plan_once(host, geo).c_str());
+    acks = host.take_acks();
+    TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 1 && acks[0].shown && acks[0].credit);
+}
+
+/* A cell-metric or terminal-size change is one media/resize per ready view per
+ * frame boundary, emitted after media/activity, and it reaches the plugin
+ * before any placement written for that frame (the placement then uses the
+ * new pixel geometry). */
+static void test_resize_follows_activity_and_precedes_placements(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
+    show_view(host, geo);
+    resolve_kitty(host, geo);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
+    plan_once(host, geo);
+    host.take_acks();
+    const size_t notes_before = cap.notes.size();
+
+    // Hidden and resized in the same pump: activity hidden comes before resize.
+    geo.clear();
+    pump_once(host, 60, geo, CellMetrics{100, 30, 1000, 600});
+    TEST_ASSERT_EQUAL_INT(notes_before + 2, cap.notes.size());
+    TEST_ASSERT_TRUE(contains(cap.notes[notes_before].second, "\"method\":\"media/activity\""));
+    TEST_ASSERT_TRUE(contains(cap.notes[notes_before].second, "\"activity\":\"hidden\""));
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"media/resize\",\"params\":{\"view\":\"v1\",\"cols\":40,\"rows\":20,"
+        "\"pixels\":{\"cw\":10,\"ch\":20},\"terminal\":{\"cols\":100,\"rows\":30}}}",
+        cap.notes[notes_before + 1].second.c_str());
+    TEST_ASSERT_EQUAL_STRING(delete_image(1000).c_str(), plan_once(host, geo).c_str());
+    pump_once(host, 70, geo, CellMetrics{100, 30, 1000, 600});
+    TEST_ASSERT_EQUAL_INT(notes_before + 2, cap.notes.size());  // once per change
+
+    // Visible, clipped to 10 rows and with 20x30 px cells: the one resize goes
+    // out before the plan that writes the placement, which carries the source
+    // rect in the new pixel geometry (10 * 30 = 300 px tall).
+    geo.clear();
+    geo.add(host.view_tag("v1"), {0, 0, 40, 20}, {0, 0, 80, 10});
+    const size_t visible_before = cap.notes.size();
+    pump_once(host, 80, geo, CellMetrics{100, 30, 2000, 900});
+    // activity (resumed), then refresh (it had shown a frame), then resize.
+    TEST_ASSERT_EQUAL_INT(visible_before + 3, (int)cap.notes.size());
+    TEST_ASSERT_TRUE(contains(cap.notes[visible_before].second, "\"activity\":\"visible\""));
+    TEST_ASSERT_EQUAL_STRING("{\"jsonrpc\":\"2.0\",\"method\":\"media/refresh\",\"params\":{\"view\":\"v1\"}}",
+                             cap.notes[visible_before + 1].second.c_str());
+    TEST_ASSERT_TRUE(contains(cap.notes[visible_before + 2].second, "\"method\":\"media/resize\""));
+    TEST_ASSERT_TRUE(contains(cap.notes[visible_before + 2].second, "\"pixels\":{\"cw\":20,\"ch\":30}"));
+    TEST_ASSERT_TRUE(contains(cap.notes[visible_before + 2].second, "\"terminal\":{\"cols\":100,\"rows\":30}"));
+    const std::string out = plan_once(host, geo);
+    const ScannedFrame f = scan_plan(out);
+    TEST_ASSERT_EQUAL_INT(1, (int)f.placements.size());
+    ScannedPlace want;
+    want.image = 1000;
+    want.pid = 1;
+    want.row = 1;
+    want.col = 1;
+    want.c = 40;
+    want.r = 10;
+    want.x = 0;
+    want.y = 0;
+    want.w = 400;
+    want.h = 300;
+    TEST_ASSERT_TRUE(f.placements[0] == want);
+}
+
+/* PNG passthrough validation (bad base64, oversize), chunked emission at
+ * most 4096 base64 characters per APC, and no non-PNG (raw) transmit ever. */
+static void test_png_validation_chunks_and_no_raw_escape(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
+    show_view(host, geo);
+    resolve_kitty(host, geo);
+
+    const std::string oversize(4u * 1024u * 1024u + 4u, 'A');
+    const std::vector<std::string> bad_inputs = {"not base64!", "AAA", "A===", "AA=A", oversize, "AA\nA"};
+    for (const std::string& bad : bad_inputs) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE((int)FrameIngestResult::DroppedBadFormat,
+                                      (int)host.ingest_png_frame("v1", 9, bad, 400, 400, 40, 20),
+                                      bad.substr(0, 16).c_str());
+        const std::vector<MediaAck> acks = host.take_acks();
+        TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].frame == 9 && !acks[0].shown && !acks[0].credit);
+    }
+    TEST_ASSERT_EQUAL_STRING("", plan_once(host, geo).c_str());
+
+    // A payload needing three chunks: 4096, 4096, 1808 characters.
+    const std::string payload(10000, 'A');
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 1, payload, 400, 400, 40, 20));
+    const std::string out = plan_once(host, geo);
+    const std::vector<std::string> chunks = chunk_base64(payload, 4096);
+    TEST_ASSERT_EQUAL_INT(3, (int)chunks.size());
+    std::string expected;
+    for (size_t i = 0; i < chunks.size(); i++) {
+        const bool more = i + 1 < chunks.size();
+        expected += i == 0 ? ("\x1b_Ga=t,f=100,t=d,i=1000,q=2,m=" + std::string(more ? "1" : "0") + ";" + chunks[i] + "\x1b\\")
+                           : ("\x1b_Gm=" + std::string(more ? "1" : "0") + ";" + chunks[i] + "\x1b\\");
+    }
+    expected += "\x1b[1;1H" + place(1000, 1, 40, 20);
+    TEST_ASSERT_EQUAL_STRING(expected.c_str(), out.c_str());
+    const ScannedFrame f = scan_plan(out);
+    TEST_ASSERT_EQUAL_UINT(4096, f.max_chunk);
+    TEST_ASSERT_EQUAL_INT(0, f.non_png_transmits);
+    TEST_ASSERT_TRUE(out.find("a=t,f=24") == std::string::npos);
+    TEST_ASSERT_TRUE(out.find("a=t,f=32") == std::string::npos);
+    const std::vector<MediaAck> acks = host.take_acks();
+    TEST_ASSERT_TRUE(acks.size() == 1 && acks[0].shown && acks[0].credit);
+}
+
+/* Scroll ghosting: two blocks in a 12-row viewport scrolled by one row at a
+ * time to past both blocks and back. Every step's placement carries the new
+ * cell row; a block clipped to nothing is deleted and not placed; a partially
+ * visible one carries the reduced c/r and matching x/y/w/h; the terminal model
+ * never sees a stacked, duplicated or changed-id placement; and scrolling back
+ * restores the exact pre-scroll placements. */
+static void test_scroll_steps_reclip_and_restore_placements(void) {
+    Capture cap;
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "A", 40, 20));  // image id 1000, doc rows 0..19
+    TEST_ASSERT_TRUE(host.open_view("plug", "v2", "B", 40, 10));  // image id 1001, doc rows 20..29
+    const Rect clip{0, 0, 80, 12};
+    auto build = [&](int scroll) {
+        geo.clear();
+        geo.add(host.view_tag("v1"), {0, -scroll, 40, 20}, clip);
+        geo.add(host.view_tag("v2"), {0, 20 - scroll, 40, 10}, clip);
+    };
+    TerminalModel model;
+    auto check = [&](int scroll) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, model.violations, "terminal placement invariant broken");
+        const Rect r1 = Rect{0, -scroll, 40, 20}.intersect(clip);
+        const Rect r2 = Rect{0, 20 - scroll, 40, 10}.intersect(clip);
+        const bool v1_visible = r1.w > 0 && r1.h > 0;
+        const bool v2_visible = r2.w > 0 && r2.h > 0;
+        // A block clipped to nothing is deleted and has no placement.
+        if (!v1_visible) TEST_ASSERT_TRUE_MESSAGE(model.placed.count(1000) == 0, "hidden v1 still placed");
+        if (!v2_visible) TEST_ASSERT_TRUE_MESSAGE(model.placed.count(1001) == 0, "hidden v2 still placed");
+        if (!v1_visible) TEST_ASSERT_TRUE_MESSAGE(model.present.count(1000) == 0, "hidden v1 image kept");
+        if (v1_visible) {
+            const ScannedPlace want = expected_place(1000, {0, -scroll, 40, 20}, clip, 10, 20);
+            TEST_ASSERT_TRUE_MESSAGE(model.placed.at(1000) == want, "v1 placement off");
+        }
+        if (v2_visible) {
+            const ScannedPlace want = expected_place(1001, {0, 20 - scroll, 40, 10}, clip, 10, 20);
+            TEST_ASSERT_TRUE_MESSAGE(model.placed.at(1001) == want, "v2 placement off");
+        }
+    };
+    auto step = [&](int scroll) {
+        build(scroll);
+        pump_once(host, (uint64_t)(1000 + scroll), geo);
+        model.apply(scan_plan(plan_once(host, geo)));
+        check(scroll);
+    };
+
+    // At scroll 12 both blocks are in the 12-row viewport: the starting point.
+    build(12);
+    resolve_kitty(host, geo);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 1, png_buffer(400, 400, "AAAA"), 40, 20));
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v2", 1, png_buffer(400, 200, "BBBB"), 40, 10));
+    model.apply(scan_plan(plan_once(host, geo)));
+    check(12);
+    const std::map<int, ScannedPlace> initial = model.placed;
+    TEST_ASSERT_EQUAL_INT(2, (int)initial.size());
+
+    for (int s = 11; s >= 0; s--) step(s);  // v2 scrolls out of the bottom of the viewport
+    for (int s = 1; s <= 30; s++) step(s);
+    // Both blocks are gone at the bottom; v1 went at 20, v2 at 30.
+    TEST_ASSERT_TRUE(model.placed.empty());
+    for (int s = 29; s >= 12; s--) step(s);
+    TEST_ASSERT_TRUE(model.placed == initial);
+}
+
+/* fps logging: placements per second per view through the transport's debug
+ * sink (ui.cpp routes that to the plugin log module, so --log debug shows it). */
+struct DebugSink {
+    std::vector<std::pair<std::string, std::string>> notes;
+    std::vector<std::string> lines;
+    static void notify(void* ctx, const char*, const char* json) {
+        static_cast<DebugSink*>(ctx)->notes.push_back({"plug", json});
+    }
+    static void debug(void* ctx, const char* message) { static_cast<DebugSink*>(ctx)->lines.push_back(message); }
+};
+
+static void test_debug_log_reports_fps(void) {
+    DebugSink sink;
+    FrameHost host(kitty_config(), MediaTransport{.notify = DebugSink::notify, .ctx = &sink, .debug_log = DebugSink::debug});
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 40, 20));
+    show_view(host, geo);
+    resolve_kitty(host, geo);
+    pump_once(host, 1000, geo);  // opens the window at t=1000
+    TEST_ASSERT_TRUE(sink.lines.empty());
+    for (uint64_t f = 1; f <= 3; f++) {
+        TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                              (int)host.ingest_image("v1", f, png_buffer(400, 400, "AAAA"), 40, 20));
+        plan_once(host, geo);
+        host.take_acks();
+    }
+    pump_once(host, 1500, geo);  // window still open: nothing logged yet
+    TEST_ASSERT_TRUE(sink.lines.empty());
+    pump_once(host, 2000, geo);  // one second of three placements
+    TEST_ASSERT_EQUAL_INT(1, (int)sink.lines.size());
+    TEST_ASSERT_TRUE(sink.lines[0].find("media view v1: 3 frames in 1000 ms (3.0 fps)") != std::string::npos);
+    TEST_ASSERT_TRUE(sink.lines[0].find("activity visible") != std::string::npos);
+    pump_once(host, 3000, geo);  // an idle second logs nothing
+    TEST_ASSERT_EQUAL_INT(1, (int)sink.lines.size());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_lifecycle_probe_gating_and_ack_timing);
@@ -804,5 +1297,11 @@ int main(void) {
     RUN_TEST(test_terminal_resize_emits_media_resize);
     RUN_TEST(test_rejected_non_png_transport_frame);
     RUN_TEST(test_media_theme_from_uses_theme_scheme_and_background);
+    RUN_TEST(test_activity_transitions_follow_geometry_and_focus);
+    RUN_TEST(test_hidden_view_resumes_with_credit_refresh_and_last_frame);
+    RUN_TEST(test_resize_follows_activity_and_precedes_placements);
+    RUN_TEST(test_png_validation_chunks_and_no_raw_escape);
+    RUN_TEST(test_scroll_steps_reclip_and_restore_placements);
+    RUN_TEST(test_debug_log_reports_fps);
     return UNITY_END();
 }

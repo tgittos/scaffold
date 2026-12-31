@@ -335,7 +335,8 @@ Scaffold also sends id-less notifications to a plugin whose manifest declares th
 | `media/ready` | `view`, `cols`, `rows`, `pixels:{cw,ch}` (cell size), `terminal:{cols,rows}`, `focused`, `caps:{graphics:"kitty"|"none", remote, shm, raw, png}` (`shm` and `raw` are always `false`, `png` is true exactly when `graphics` is `"kitty"`); sent once per view once the capability probe has resolved |
 | `media/ack` | `view`, `frame`, `shown` (the placement was written to the terminal), `credit` (the producer may send the next frame) |
 | `media/resize` | `view`, `cols`, `rows` (the block's cell budget), `pixels:{cw,ch}` (cell pixel size), `terminal:{cols,rows}` (the whole terminal); `pixels` and `terminal` are the terminal geometry, as in `media/ready` |
-| `media/activity` | `view`, `activity` (`"hidden"` or `"visible"`) |
+| `media/activity` | `view`, `activity` (`"focused"`, `"visible"`, `"background"` or `"hidden"`); sent only when it changes |
+| `media/credit` | `view`; sent when a view becomes visible again after its credit was withheld, before any `media/refresh` |
 | `media/refresh` | `view` |
 | `media/close` | `view`, `reason` |
 

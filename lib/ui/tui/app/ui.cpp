@@ -27,6 +27,7 @@ extern "C" {
 #include "../../../util/app_home.h"
 #include "../../../util/config.h"
 #include "../../../util/interrupt.h"
+#include "../../../util/log.h"
 }
 #include "../components/history.hpp"
 #include "../components/line_editor.hpp"
@@ -175,6 +176,13 @@ std::atomic<PluginManager*> g_plugin_manager{nullptr};
 void notify_media_line(void* ctx, const char* plugin, const char* line) {
     PluginManager* mgr = static_cast<PluginManager*>(ctx);
     if (mgr != nullptr && plugin != nullptr && line != nullptr) plugin_manager_notify(mgr, plugin, line);
+}
+
+/* The frame host's debug sink: its fps lines go to the plugin log module, so
+ * `--log debug` (or `--log-module plugin`) shows them. */
+void media_debug_log(void* ctx, const char* message) {
+    (void)ctx;
+    if (message != nullptr) log_write(LOG_DEBUG, LOG_MOD_PLUGIN, "plugin", "media: %s", message);
 }
 
 void send_media_line(const char* plugin, const std::string& line) {
@@ -454,7 +462,7 @@ std::unique_ptr<Tty> open_tty(bool interactive) {
         cfg.tmux = getenv("TMUX") != nullptr;
         cfg.remote = getenv("SSH_CONNECTION") != nullptr || getenv("SSH_TTY") != nullptr;
         t->host = std::make_unique<tui::FrameHost>(
-            cfg, tui::MediaTransport{.notify = notify_media_line, .ctx = g_plugin_manager.load()});
+            cfg, tui::MediaTransport{.notify = notify_media_line, .ctx = g_plugin_manager.load(), .debug_log = media_debug_log});
         t->root->set_media_host(t->host.get());
     }
     AppState initial;
@@ -569,7 +577,7 @@ int ui_init(UiSinkKind kind, int json_mode, int child_process) {
             cfg.tmux = getenv("TMUX") != nullptr;
             cfg.remote = getenv("SSH_CONNECTION") != nullptr || getenv("SSH_TTY") != nullptr;
             u.media_plain = std::make_unique<tui::FrameHost>(
-                cfg, tui::MediaTransport{.notify = notify_media_line, .ctx = g_plugin_manager.load()});
+                cfg, tui::MediaTransport{.notify = notify_media_line, .ctx = g_plugin_manager.load(), .debug_log = media_debug_log});
             u.state.media_host = u.media_plain.get();
         }
         plugin_manager_set_media_route(route_media_line);

@@ -335,6 +335,10 @@ void Root::frame() {
              * against this frame's geometry; the acks go out only after the
              * frame (with its placements) reached the terminal. */
             media_->pump(static_cast<uint64_t>(sched_.now()), media_geometry_, options_.theme, metrics());
+            /* A view scrolled out of the transcript lost its focus with the
+             * geometry: keep the app's focus mirror in step. */
+            for (const std::string& id : media_->take_unfocused())
+                if (media_focus_) media_focus_(id, false);
             FrameHostOverlay overlay(*media_, media_geometry_, options_.theme);
             fullscreen_.frame(live, cursor, &overlay);
             media_->flush_acks();

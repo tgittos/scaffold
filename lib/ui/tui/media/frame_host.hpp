@@ -52,8 +52,12 @@ struct MediaGeometrySet {
 struct MediaTransport {
     void (*notify)(void* ctx, const char* plugin, const char* json_line) = nullptr;
     void* ctx = nullptr;
+    /* Optional debug-log sink for frame-host diagnostics (the per-second fps
+     * summary). ui.cpp wires it to the plugin log module; null in tests. */
+    void (*debug_log)(void* ctx, const char* message) = nullptr;
 
     void send(std::string_view plugin, std::string_view json_line) const;
+    void log(std::string_view message) const;
 };
 
 /* Terminal facts the host needs; ui.cpp computes them once at session start. */
@@ -97,6 +101,16 @@ std::string media_ack_line(std::string_view view, uint64_t frame, bool shown, bo
 
 enum class MediaViewState { Pending, Live, Hidden };
 
+/* How active a view is on screen; `media/activity` is emitted only when this
+ * changes. A focused view animates fastest, a fully or mostly visible one
+ * (at least half its rows inside the clip) at the visible rate, a sliver of
+ * one at the background rate, and a view scrolled out of the viewport is
+ * hidden: it gets no frames and its credit is withheld until it is visible
+ * again. A view opens as Visible because tg's `open` defaults to it. */
+enum class MediaActivity { Hidden, Background, Visible, Focused };
+
+const char* media_activity_name(MediaActivity activity);
+
 struct MediaPlacement {
     int cell_x = 0, cell_y = 0;
     int cols = 0, rows = 0;
@@ -137,7 +151,9 @@ struct MediaView {
     bool has_pending = false;
     bool ready_sent = false;
     bool image_present = false;
-    bool activity_hidden = false;
+    MediaActivity activity = MediaActivity::Visible;  // last emitted
+    bool has_shown = false;        // a placement was acked shown:true once
+    bool credit_withheld = false;  // last ack withheld credit; media/credit is owed
     bool geometry_known = false;
     bool visible = false;
     Rect abs_rect;
@@ -145,6 +161,9 @@ struct MediaView {
     uint64_t placed_seq = 0;
     bool repaint_dirty = false;
     bool refresh_requested = false;
+    bool fps_open = false;  // fps_window_ms holds an open window
+    uint64_t fps_window_ms = 0;
+    int fps_frames = 0;  // placements written in the current window
 };
 
 enum class FrameIngestResult {
@@ -216,6 +235,15 @@ public:
     void plan(Writer& writer, const MediaGeometrySet& geometry, const Theme& theme);
     std::vector<MediaAck> take_acks();
     void flush_acks();
+    /* The terminal no longer holds any image (a delete-all was written): clear
+     * each view's image_present and placement so the next plan() retransmits
+     * from `placed`. Returns true when at least one view still believed an
+     * image was on the terminal. */
+    bool forget_images();
+    /* Views whose focus was dropped because the transcript scrolled them out
+     * of view (geometry-driven, in pump()/plan()). Root drains this to keep
+     * the app's focus mirror in step; empty when nothing lost focus. */
+    std::vector<std::string> take_unfocused();
 
     // State queries.
     ProbeState probe_state() const { return probe_; }
@@ -233,6 +261,8 @@ private:
     MediaCaps compute_caps() const;
     void update_geometry(const MediaGeometrySet& geometry);
     void emit(const std::string& plugin, const std::string& line) const;
+    void emit_activity(const MediaView& view, MediaActivity activity) const;
+    void emit_credit(const MediaView& view) const;
     void emit_resize(const MediaView& view) const;
     void emit_close(const MediaView& view, std::string_view reason) const;
     void emit_refresh(const MediaView& view) const;
@@ -257,6 +287,7 @@ private:
     std::vector<int> pending_deletes_;
     std::vector<MediaAck> closed_acks_;
     std::vector<MediaAck> ack_queue_;
+    std::vector<std::string> unfocused_;
     uint64_t seq_ = 0;
 };
 

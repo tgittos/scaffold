@@ -163,6 +163,39 @@ void MediaTransport::send(std::string_view plugin, std::string_view json_line) c
     notify(ctx, p.c_str(), line.c_str());
 }
 
+void MediaTransport::log(std::string_view message) const {
+    if (!debug_log) return;
+    std::string m(message);
+    debug_log(ctx, m.c_str());
+}
+
+const char* media_activity_name(MediaActivity activity) {
+    switch (activity) {
+        case MediaActivity::Focused: return "focused";
+        case MediaActivity::Visible: return "visible";
+        case MediaActivity::Background: return "background";
+        case MediaActivity::Hidden: return "hidden";
+    }
+    return "hidden";
+}
+
+namespace {
+
+/* What the painter's geometry says the view's activity is: focus outranks
+ * visibility, a view with less than half its rows inside the clip (or less
+ * than half its columns) only gets the background rate, and one clipped to
+ * nothing is hidden. */
+MediaActivity activity_of(const MediaView& v) {
+    if (!v.visible) return MediaActivity::Hidden;
+    if (v.focused) return MediaActivity::Focused;
+    if ((v.abs_rect.h > 0 && v.visible_rect.h * 2 < v.abs_rect.h) ||
+        (v.abs_rect.w > 0 && v.visible_rect.w * 2 < v.abs_rect.w))
+        return MediaActivity::Background;
+    return MediaActivity::Visible;
+}
+
+}  // namespace
+
 MediaTheme media_theme_from(const Theme& theme) {
     MediaTheme t;
     t.scheme = theme.scheme.empty() ? "dark" : theme.scheme;
@@ -238,6 +271,19 @@ void FrameHost::emit_refresh(const MediaView& view) const {
     emit(view.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/refresh\",\"params\":{\"view\":\"" + json_escape(view.id) + "\"}}");
 }
 
+void FrameHost::emit_credit(const MediaView& view) const {
+    emit(view.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/credit\",\"params\":{\"view\":\"" + json_escape(view.id) + "\"}}");
+}
+
+void FrameHost::emit_activity(const MediaView& view, MediaActivity activity) const {
+    std::string out = "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"";
+    out += json_escape(view.id);
+    out += "\",\"activity\":\"";
+    out += media_activity_name(activity);
+    out += "\"}}";
+    emit(view.plugin, out);
+}
+
 void FrameHost::emit_close(const MediaView& view, std::string_view reason) const {
     emit(view.plugin, media_close_line(view.id, reason));
 }
@@ -288,11 +334,18 @@ void FrameHost::update_geometry(const MediaGeometrySet& geometry) {
             v.visible = false;
             v.abs_rect = {};
             v.visible_rect = {};
-            continue;
+        } else {
+            v.abs_rect = entry->abs_rect;
+            v.visible_rect = entry->abs_rect.intersect(entry->clip);
+            v.visible = v.visible_rect.w > 0 && v.visible_rect.h > 0;
         }
-        v.abs_rect = entry->abs_rect;
-        v.visible_rect = entry->abs_rect.intersect(entry->clip);
-        v.visible = v.visible_rect.w > 0 && v.visible_rect.h > 0;
+        /* A view the transcript scrolled out of the viewport cannot keep the
+         * focus: the app's focus mirror is drained from take_unfocused(). */
+        if (v.focused && !v.visible) {
+            v.focused = false;
+            v.repaint_dirty = true;
+            unfocused_.push_back(v.id);
+        }
     }
 }
 
@@ -402,6 +455,12 @@ std::vector<std::string> FrameHost::clear_focus() {
     return cleared;
 }
 
+std::vector<std::string> FrameHost::take_unfocused() {
+    std::vector<std::string> out = std::move(unfocused_);
+    unfocused_.clear();
+    return out;
+}
+
 std::optional<uint64_t> FrameHost::next_deadline_ms() const {
     if (probe_ != ProbeState::Pending) return std::nullopt;
     return probe_deadline_ms_;
@@ -475,6 +534,7 @@ FrameIngestResult FrameHost::ingest_image(std::string_view view, uint64_t frame,
      * is dropped without holding bytes. */
     if (!cfg_.terminal_graphics || probe_ == ProbeState::None || (v->geometry_known && !v->visible)) {
         ack_queue_.push_back({v->plugin, v->id, frame, false, false});
+        if (cfg_.terminal_graphics && probe_ != ProbeState::None) v->credit_withheld = true;
         return FrameIngestResult::DroppedHidden;
     }
 
@@ -587,14 +647,6 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
     for (auto& up : views_) up->caps = caps_;
     if (probe_ == ProbeState::Pending) return;
 
-    const bool metrics_changed = had_metrics && (metrics.cols != old_metrics.cols || metrics.rows != old_metrics.rows ||
-                                                 cw_ != old_cw || ch_ != old_ch);
-    if (metrics_changed && caps_.graphics_kitty) {
-        for (const auto& up : views_) {
-            if (up->ready_sent) emit_resize(*up);
-        }
-    }
-
     const MediaTheme theme_now = media_theme_from(theme);
     std::vector<std::string> plugins;
     for (const auto& up : views_) {
@@ -631,16 +683,61 @@ void FrameHost::pump(uint64_t now_ms, const MediaGeometrySet& geometry, const Th
         for (auto& up : views_) {
             MediaView& v = *up;
             if (!v.ready_sent) continue;
-            if (!v.visible && !v.activity_hidden) {
-                emit(v.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"" + json_escape(v.id) +
-                                   "\",\"activity\":\"hidden\"}}");
-                v.activity_hidden = true;
-            } else if (v.visible && v.activity_hidden) {
-                emit(v.plugin, "{\"jsonrpc\":\"2.0\",\"method\":\"media/activity\",\"params\":{\"view\":\"" + json_escape(v.id) +
-                                   "\",\"activity\":\"visible\"}}");
-                v.activity_hidden = false;
+            const MediaActivity next = activity_of(v);
+            if (next == v.activity) continue;
+            const MediaActivity prev = v.activity;
+            v.activity = next;
+            emit_activity(v, next);
+            if (next == MediaActivity::Hidden) {
+                /* Everything this view had queued for republish is moot while
+                 * it is off screen; resume asks again. */
+                v.refresh_requested = false;
+            } else if (prev == MediaActivity::Hidden) {
+                /* Resume: grant back the credit withheld while hidden, then ask
+                 * for a republish of the frame the producer already showed (tg
+                 * resets `shown`, so the same frame number comes again). */
+                if (v.credit_withheld) {
+                    emit_credit(v);
+                    v.credit_withheld = false;
+                }
+                if (v.has_shown && !v.refresh_requested) {
+                    emit_refresh(v);
+                    v.refresh_requested = true;
+                }
             }
         }
+    }
+
+    const bool metrics_changed = had_metrics && (metrics.cols != old_metrics.cols || metrics.rows != old_metrics.rows ||
+                                                 cw_ != old_cw || ch_ != old_ch);
+    if (metrics_changed && caps_.graphics_kitty) {
+        for (const auto& up : views_) {
+            if (up->ready_sent) emit_resize(*up);
+        }
+    }
+
+    /* fps: placements written per second per view, logged under --log debug
+     * through the transport's debug sink. */
+    for (auto& up : views_) {
+        MediaView& v = *up;
+        if (!v.ready_sent || !caps_.graphics_kitty) continue;
+        if (!v.fps_open) {
+            v.fps_open = true;
+            v.fps_window_ms = now_ms;
+            v.fps_frames = 0;
+            continue;
+        }
+        if (now_ms < v.fps_window_ms || now_ms - v.fps_window_ms < 1000) continue;
+        const uint64_t span = now_ms - v.fps_window_ms;
+        if (v.fps_frames > 0) {
+            char line[192];
+            std::snprintf(line, sizeof(line), "media view %s: %d frames in %llu ms (%.1f fps), activity %s", v.id.c_str(),
+                          v.fps_frames, (unsigned long long)span, (double)v.fps_frames * 1000.0 / (double)span,
+                          media_activity_name(v.activity));
+            transport_.log(line);
+        }
+        v.fps_window_ms = now_ms;
+        v.fps_frames = 0;
     }
 }
 
@@ -695,6 +792,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
                 v.has_pending = false;
                 v.pending = ImageBuffer{};
                 v.pending_frame = 0;
+                v.credit_withheld = true;
             }
             v.placement.valid = false;
             v.state = MediaViewState::Hidden;
@@ -719,6 +817,8 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
             const uint64_t placed_frame = v.pending_frame;
             v.pending_frame = 0;
             ack_queue_.push_back({v.plugin, v.id, placed_frame, true, true});
+            v.has_shown = true;
+            v.credit_withheld = false;
             v.refresh_requested = false;
             v.repaint_dirty = true;
         } else if (!v.image_present && !v.placed.empty()) {
@@ -750,6 +850,7 @@ void FrameHost::plan(Writer& writer, const MediaGeometrySet& geometry, const The
         } else {
             v.placement.valid = false;
         }
+        if (transmitted_now) v.fps_frames++;
     }
 }
 

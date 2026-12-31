@@ -5,6 +5,8 @@
 #include "ui/tui/term/backend.hpp"
 #include "vt_screen.hpp"
 
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -389,6 +391,141 @@ static void test_overlay_delete_all_on_clear_leave_enter(void) {
     TEST_ASSERT_TRUE(del < off);
 }
 
+/* --- Scroll ghosting on the terminal model --- */
+
+struct ScreenPlace {
+    std::string pid, c, r, x, y, w, h;
+    Point cursor{};
+    bool operator==(const ScreenPlace&) const = default;
+};
+
+/* What the terminal holds after a sequence of frames: image ids present, each
+ * image's single placement (kitty replaces a placement with the same image
+ * and placement id), and a count of broken invariants: placed before its new
+ * transmit, a transmit without a preceding delete of that image, a placement
+ * id other than 1, a non-PNG transmit, or an unchanged placement emitted
+ * again (a stacked or duplicated placement). */
+struct ScreenModel {
+    std::set<std::string> present;
+    std::map<std::string, ScreenPlace> placed;
+    int violations = 0;
+
+    void apply(const std::vector<tui::test::ApcGraphics>& cmds, size_t from) {
+        for (size_t i = from; i < cmds.size(); i++) {
+            const tui::test::ApcGraphics& g = cmds[i];
+            if (g.action == "d") {
+                if (g.param("d") == "I") {
+                    present.erase(g.param("i"));
+                    placed.erase(g.param("i"));
+                } else if (g.param("d") == "A") {
+                    present.clear();
+                    placed.clear();
+                }
+            } else if (g.action == "t") {
+                const std::string id = g.param("i");
+                if (present.count(id)) violations++;
+                if (g.param("f") != "100") violations++;
+                present.insert(id);
+                placed.erase(id);
+            } else if (g.action == "p") {
+                const std::string id = g.param("i");
+                if (!present.count(id)) violations++;
+                if (g.param("p") != "1") violations++;
+                ScreenPlace p{g.param("p"), g.param("c"), g.param("r"), g.param("x"), g.param("y"), g.param("w"), g.param("h"), g.cursor};
+                auto it = placed.find(id);
+                if (it != placed.end() && it->second == p) violations++;
+                placed[id] = p;
+            }
+        }
+    }
+};
+
+static ScreenPlace expected_screen_place(int image, Rect abs, Rect clip, int cw, int ch) {
+    const Rect vis = abs.intersect(clip);
+    ScreenPlace p;
+    p.pid = "1";
+    p.c = std::to_string(vis.w);
+    p.r = std::to_string(vis.h);
+    p.cursor = Point{vis.x, vis.y};
+    if (vis.x > abs.x || vis.y > abs.y || vis.w < abs.w || vis.h < abs.h) {
+        p.x = std::to_string((vis.x - abs.x) * cw);
+        p.y = std::to_string((vis.y - abs.y) * ch);
+        p.w = std::to_string(vis.w * cw);
+        p.h = std::to_string(vis.h * ch);
+    }
+    return p;
+}
+
+/* Two blocks scrolled by one row at a time through a real FullscreenRenderer
+ * and VtScreen: every frame's graphics sequence keeps the placement model
+ * consistent (no stacking, no duplicate placement, every retransmit deleted
+ * first), each step's placement is the clipped visible rect, a block clipped
+ * to nothing holds no placement, and scrolling back restores the exact
+ * pre-scroll placements. */
+static void test_media_scroll_ghosting_through_renderer(void) {
+    MemoryBackend m({80, 12}, kCaps);
+    VtScreen s(80, 12);
+    size_t seen = 0;
+    FrameHost host(kitty_media_config(), {});
+    tui::FullscreenRenderer f(m);
+    MediaGeometrySet geo;
+    TEST_ASSERT_TRUE(host.open_view("plug", "v1", "A", 40, 20));
+    TEST_ASSERT_TRUE(host.open_view("plug", "v2", "B", 40, 10));
+    const Rect clip{0, 0, 80, 12};
+    auto build = [&](int scroll) {
+        geo.clear();
+        geo.add(host.view_tag("v1"), {0, -scroll, 40, 20}, clip);
+        geo.add(host.view_tag("v2"), {0, 20 - scroll, 40, 10}, clip);
+    };
+    const CellMetrics metrics{80, 12, 800, 240};  // 10 x 20 px cells
+    build(12);
+    host.pump(0, geo, tui::theme_default(), metrics);
+    host.on_apc(tui::ApcEvent{"Gi=31;OK"});
+    host.pump(0, geo, tui::theme_default(), metrics);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 1, "AAAA", 400, 400, 40, 20));
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v2", 1, "BBBB", 400, 200, 40, 10));
+
+    ScreenModel model;
+    size_t gseen = 0;
+    auto step = [&](uint64_t now, int scroll) {
+        build(scroll);
+        host.pump(now, geo, tui::theme_default(), metrics);
+        FrameHostOverlay overlay(host, geo, tui::theme_default());
+        f.frame(rows(80, {"top"}), std::nullopt, &overlay);
+        host.flush_acks();
+        pump(m, s, seen);
+        model.apply(s.apc_graphics(), gseen);
+        gseen = s.apc_graphics().size();
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, model.violations, "placement invariant broken");
+        const Rect r1 = Rect{0, -scroll, 40, 20}.intersect(clip);
+        const Rect r2 = Rect{0, 20 - scroll, 40, 10}.intersect(clip);
+        const bool v1_visible = r1.w > 0 && r1.h > 0;
+        const bool v2_visible = r2.w > 0 && r2.h > 0;
+        if (!v1_visible) TEST_ASSERT_TRUE_MESSAGE(model.placed.count("1000") == 0, "hidden v1 still placed");
+        if (!v2_visible) TEST_ASSERT_TRUE_MESSAGE(model.placed.count("1001") == 0, "hidden v2 still placed");
+        if (v1_visible) {
+            const ScreenPlace want = expected_screen_place(1000, {0, -scroll, 40, 20}, clip, 10, 20);
+            TEST_ASSERT_TRUE_MESSAGE(model.placed.at("1000") == want, "v1 placement off");
+        }
+        if (v2_visible) {
+            const ScreenPlace want = expected_screen_place(1001, {0, 20 - scroll, 40, 10}, clip, 10, 20);
+            TEST_ASSERT_TRUE_MESSAGE(model.placed.at("1001") == want, "v2 placement off");
+        }
+    };
+
+    step(1000, 12);
+    const std::map<std::string, ScreenPlace> initial = model.placed;
+    TEST_ASSERT_EQUAL_INT(2, (int)initial.size());
+    for (int sc = 11; sc >= 0; sc--) step(1000 + (uint64_t)(12 - sc), sc);
+    for (int sc = 1; sc <= 30; sc++) step(2000 + (uint64_t)sc, sc);
+    TEST_ASSERT_TRUE(model.placed.empty());
+    for (int sc = 29; sc >= 12; sc--) step(2100 + (uint64_t)(30 - sc), sc);
+    TEST_ASSERT_TRUE(model.placed == initial);
+    TEST_ASSERT_EQUAL_UINT(0, s.errors().size());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_first_frame);
@@ -406,5 +543,6 @@ int main(void) {
     RUN_TEST(test_hidden_view_gets_no_placement);
     RUN_TEST(test_no_apc_bytes_without_a_media_block);
     RUN_TEST(test_overlay_delete_all_on_clear_leave_enter);
+    RUN_TEST(test_media_scroll_ghosting_through_renderer);
     return UNITY_END();
 }
