@@ -520,12 +520,6 @@ FrameIngestResult FrameHost::reject_frame_transport(std::string_view view, uint6
 
 FrameIngestResult FrameHost::ingest_png_frame(std::string_view view, uint64_t frame, std::string_view base64,
                                               int width, int height, int cols, int rows) {
-    MediaView* v = find(view);
-    if (!v) return FrameIngestResult::NoView;
-    if (!valid_png_base64(base64)) {
-        ack_queue_.push_back({v->plugin, v->id, frame, false, false});
-        return FrameIngestResult::DroppedBadFormat;
-    }
     ImageBuffer buffer;
     buffer.base64 = std::string(base64);
     buffer.width = width;

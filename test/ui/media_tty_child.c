@@ -22,9 +22,11 @@
  * capability, and on /testmedia opens one view v1 (title "Chart") or, with
  * the argument "two", two views (v1 "One", v2 "Two") after a screenful of
  * padding lines; with "shm" a frame whose transport is not "png" (rejected
- * by core). Every line it receives is appended to the log named by
- * $MEDIA_TTY_LOG. On media/ready it sends one small PNG frame per view
- * (200x120 px for 20x6 cells of a 10x20 px cell). */
+ * by core), sent on any media/ready whatever `graphics` it carries, so a
+ * plain sink (graphics:"none") exercises the rejection ack too. Every line
+ * it receives is appended to the log named by $MEDIA_TTY_LOG. On media/ready
+ * it sends one small PNG frame per view (200x120 px for 20x6 cells of a 10x20
+ * px cell) when the terminal reported kitty graphics. */
 static void write_media_plugin(const char* home) {
     const char* log = getenv("MEDIA_TTY_LOG");
     char path[PATH_MAX + 32];
@@ -67,17 +69,14 @@ static void write_media_plugin(const char* home) {
             "\"rows\":6,\"title\":\"Chart\",\"kind\":\"image\"}}'\n"
             "      fi ;;\n"
             "    *'\"method\":\"media/ready\"'*)\n"
-            "      case \"$line\" in\n"
-            "        *'\"graphics\":\"kitty\"'*)\n"
-            "          view=$(printf '%%s' \"$line\" | sed -n 's/.*\"view\":\"\\([^\"]*\\)\".*/\\1/p')\n"
-            "          if [ \"$mode\" = \"shm\" ]; then\n"
-            "            send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":\\\"$view\\\",\\\"frame\\\":2,\\\"transport\\\":\\\"shm\\\",\\\"name\\\":\\\"abcdefghijklmnopq\\\",\\\"format\\\":\\\"rgb\\\",\\\"width\\\":200,\\\"height\\\":120,\\\"cols\\\":20,\\\"rows\\\":6}}\"\n"
-            "          else\n"
-            "            send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":"
+            "      view=$(printf '%%s' \"$line\" | sed -n 's/.*\"view\":\"\\([^\"]*\\)\".*/\\1/p')\n"
+            "      if [ \"$mode\" = \"shm\" ]; then\n"
+            "        send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":\\\"$view\\\",\\\"frame\\\":2,\\\"transport\\\":\\\"shm\\\",\\\"name\\\":\\\"abcdefghijklmnopq\\\",\\\"format\\\":\\\"rgb\\\",\\\"width\\\":200,\\\"height\\\":120,\\\"cols\\\":20,\\\"rows\\\":6}}\"\n"
+            "      elif printf '%%s' \"$line\" | grep -q '\"graphics\":\"kitty\"'; then\n"
+            "        send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"media/frame\\\",\\\"params\\\":{\\\"view\\\":"
             "\\\"$view\\\",\\\"frame\\\":1,\\\"transport\\\":\\\"png\\\",\\\"png\\\":\\\"iVBORw0KGgo=\\\","
             "\\\"width\\\":200,\\\"height\\\":120,\\\"cols\\\":20,\\\"rows\\\":6}}\"\n"
-            "          fi ;;\n"
-            "      esac ;;\n"
+            "      fi ;;\n"
             "    *'\"method\":\"shutdown\"'*) reply '{}'; exit 0 ;;\n"
             "  esac\n"
             "done\n",

@@ -171,7 +171,12 @@ enum class FrameIngestResult {
 class FrameHost {
 public:
     static constexpr size_t kMaxViews = 4;
-    static constexpr size_t kMaxHeldBytes = 64u * 1024u * 1024u;
+    /* A frame's PNG base64 is at most 4 MiB (kMaxPngBase64Bytes in
+     * frame_host.cpp) and a view holds at most a `placed` and a `pending`
+     * buffer, so the four-view ceiling is 32 MiB. The default cap is four
+     * max-size frames, which the ingest path can actually reach: a new frame
+     * over it evicts the oldest `placed` buffer (within_budget()). */
+    static constexpr size_t kMaxHeldBytes = 16u * 1024u * 1024u;
     static constexpr uint64_t kProbeTimeoutMs = 200;
 
     FrameHost(MediaHostConfig config, MediaTransport transport, size_t max_held_bytes = kMaxHeldBytes);

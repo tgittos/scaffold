@@ -1,7 +1,6 @@
 #include "kitty_graphics.hpp"
 
 #include <algorithm>
-#include <cstdint>
 
 namespace tui {
 
@@ -54,44 +53,6 @@ ProbeReply classify_probe(const ApcEvent& event) {
 }
 
 ProbeReply classify_probe(const Da1Event&) { return ProbeReply::None; }
-
-namespace {
-
-void encode_base64_append(std::string_view bytes, std::string& out) {
-    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t i = 0;
-    while (i + 3 <= bytes.size()) {
-        const uint32_t n = (uint32_t)(uint8_t)bytes[i] << 16 | (uint32_t)(uint8_t)bytes[i + 1] << 8 |
-                           (uint32_t)(uint8_t)bytes[i + 2];
-        out += kTable[(n >> 18) & 63];
-        out += kTable[(n >> 12) & 63];
-        out += kTable[(n >> 6) & 63];
-        out += kTable[n & 63];
-        i += 3;
-    }
-    const size_t left = bytes.size() - i;
-    if (left == 1) {
-        const uint32_t n = (uint32_t)(uint8_t)bytes[i] << 16;
-        out += kTable[(n >> 18) & 63];
-        out += kTable[(n >> 12) & 63];
-        out += "==";
-    } else if (left == 2) {
-        const uint32_t n = (uint32_t)(uint8_t)bytes[i] << 16 | (uint32_t)(uint8_t)bytes[i + 1] << 8;
-        out += kTable[(n >> 18) & 63];
-        out += kTable[(n >> 12) & 63];
-        out += kTable[(n >> 6) & 63];
-        out += '=';
-    }
-}
-
-}  // namespace
-
-std::string encode_base64(std::string_view bytes) {
-    std::string out;
-    out.reserve(((bytes.size() + 2) / 3) * 4);
-    encode_base64_append(bytes, out);
-    return out;
-}
 
 std::vector<std::string> chunk_base64(std::string_view base64, size_t max_chunk) {
     std::vector<std::string> chunks;

@@ -399,6 +399,28 @@ static void test_media_plain_sink_falls_back_to_text(void) {
                              "a graphics:none plugin must not send frames");
 }
 
+/* Interactive plain sink: a plugin that sends a media/frame anyway, with a
+ * transport other than "png", is acked shown:false, credit:true. The plain
+ * sink's host is pumped only after a media event, so a rejection that skipped
+ * the pump would leave that ack queued and never delivered. */
+static void test_media_plain_sink_flushes_rejection_ack(void) {
+    Plain p;
+    const std::string line = "/testmedia shm\n";
+    TEST_ASSERT_EQUAL((ssize_t)line.size(), write(p.in_fd, line.data(), line.size()));
+    TEST_ASSERT_TRUE_MESSAGE(p.wait_for_output("[media: Chart]"), p.output.c_str());
+    for (int waited = 0; waited < 8000 && read_log(p.log).find("\"method\":\"media/ack\"") == std::string::npos;
+         waited += 50) {
+        p.pump(50);
+    }
+    const std::string log = read_log(p.log);
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ready\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"graphics\":\"none\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/ack\"") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"frame\":2,\"shown\":false,\"credit\":true") != std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(log.find("\"method\":\"media/close\"") == std::string::npos, log.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(p.output.find('\x1b') == std::string::npos, "the plain sink wrote an escape");
+}
+
 /* --json: no block at all. The plugin's media/open is answered with a close,
  * nothing is printed for it, and no escape reaches stdout. */
 static void test_media_json_run_drops_the_block(void) {
@@ -428,6 +450,7 @@ int main(void) {
     RUN_TEST(test_media_pty_rejects_non_png_transport);
     RUN_TEST(test_media_pty_scroll_replaces_placement);
     RUN_TEST(test_media_plain_sink_falls_back_to_text);
+    RUN_TEST(test_media_plain_sink_flushes_rejection_ack);
     RUN_TEST(test_media_json_run_drops_the_block);
     return UNITY_END();
 }

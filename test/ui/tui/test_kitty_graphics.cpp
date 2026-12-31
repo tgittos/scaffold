@@ -34,17 +34,6 @@ static void test_classify_probe(void) {
     TEST_ASSERT_EQUAL_INT((int)ProbeReply::Ignore, (int)classify_probe(ApcEvent{""}));
 }
 
-static void test_base64_vectors(void) {
-    TEST_ASSERT_EQUAL_STRING("", encode_base64("").c_str());
-    TEST_ASSERT_EQUAL_STRING("Zg==", encode_base64("f").c_str());
-    TEST_ASSERT_EQUAL_STRING("Zm8=", encode_base64("fo").c_str());
-    TEST_ASSERT_EQUAL_STRING("Zm9v", encode_base64("foo").c_str());
-    TEST_ASSERT_EQUAL_STRING("Zm9vYg==", encode_base64("foob").c_str());
-    TEST_ASSERT_EQUAL_STRING("Zm9vYmE=", encode_base64("fooba").c_str());
-    TEST_ASSERT_EQUAL_STRING("Zm9vYmFy", encode_base64("foobar").c_str());
-    TEST_ASSERT_EQUAL_STRING("AP8Q", encode_base64(std::string("\x00\xff\x10", 3)).c_str());
-}
-
 static void test_chunk_base64(void) {
     TEST_ASSERT_EQUAL_UINT(0, chunk_base64("", 4096).size());
     const std::string input(9000, 'A');
@@ -94,7 +83,6 @@ int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_probe_query_is_byte_exact);
     RUN_TEST(test_classify_probe);
-    RUN_TEST(test_base64_vectors);
     RUN_TEST(test_chunk_base64);
     RUN_TEST(test_transmit_png_single_and_multi_chunk);
     RUN_TEST(test_delete_and_place);

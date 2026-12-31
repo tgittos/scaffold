@@ -287,11 +287,11 @@ A plugin may write these JSON-RPC notifications (no `id`) on stdout at any time,
 |---|---|
 | `media/open` | `view`, `cols`, `rows`, optional `title`, optional `kind` |
 | `media/layout` | `view`, `cols`, `rows` |
-| `media/frame` | `view`, `frame`, `transport` (`"png"` only; any other value is rejected and acked `shown:false`, `credit:true`), `png` (base64), `width`, `height`, `cols`, `rows` |
+| `media/frame` | `view`, `frame`, `transport` (`"png"` only; any other value is rejected and acked `shown:false`, `credit:true`), `png` (base64, at most 4 MiB), `width`, `height`, `cols`, `rows` |
 | `media/close` | `view`, optional `reason` |
 | `media/status` | `status`, optional `hint` |
 
-Scaffold shows media views only in the interactive REPL on a terminal; `--json`, one-shot and non-terminal runs answer `media/open` with `media/close {view, reason:"no terminal graphics"}` and draw nothing. A terminal that reports no graphics support gets `media/ready` with `caps.graphics:"none"`, and a plain (non-terminal) interactive session gets the same with the block shown as text. A `media/frame` line longer than the reader's ceiling is dropped whole: the view it names is closed with `media/close {view, reason:"frame too large"}` and the frame is acknowledged `shown:false`. PNG passthrough is the only frame transport: core places `png` frames as kitty `a=t,f=100` passthrough and never reads shared memory, there is no raw or shm frame path, and there is no `media_transport` config key.
+Scaffold shows media views only in the interactive REPL on a terminal; `--json`, one-shot and non-terminal runs answer `media/open` with `media/close {view, reason:"no terminal graphics"}` and draw nothing. A terminal that reports no graphics support gets `media/ready` with `caps.graphics:"none"`, and a plain (non-terminal) interactive session gets the same with the block shown as text. A `media/frame` line longer than the reader's ceiling is dropped whole: the view it names is closed with `media/close {view, reason:"frame too large"}` and the frame is acknowledged `shown:false`. A `png` payload over the 4 MiB base64 ceiling, or one that is not valid base64, is dropped and acknowledged `shown:false`, `credit:false` with no reason and no `media/close` (the view stays open). PNG passthrough is the only frame transport: core places `png` frames as kitty `a=t,f=100` passthrough and never reads shared memory, there is no raw or shm frame path, and there is no `media_transport` config key.
 
 ```json
 {"jsonrpc":"2.0","method":"input/submit","params":{"text":"..."}}

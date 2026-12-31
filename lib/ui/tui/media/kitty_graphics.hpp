@@ -26,9 +26,6 @@ std::string probe_query();
 ProbeReply classify_probe(const ApcEvent& event);
 ProbeReply classify_probe(const Da1Event& event);
 
-/* RFC 4648 standard base64 with padding. */
-std::string encode_base64(std::string_view bytes);
-
 /* Splits base64 into chunks of at most max_chunk characters, in order. */
 std::vector<std::string> chunk_base64(std::string_view base64, size_t max_chunk = 4096);
 

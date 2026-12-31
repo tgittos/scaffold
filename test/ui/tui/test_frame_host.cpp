@@ -625,6 +625,39 @@ static void test_budget_replacing_pending_keeps_placed_and_fits(void) {
     TEST_ASSERT_TRUE(acks[0].frame == 1 && !acks[0].shown && acks[0].credit);
 }
 
+/* The default cap is reachable by production frames: four views holding one
+ * max-size (4 MiB) PNG frame each fill it, so the next max-size frame evicts
+ * the oldest placed buffer. */
+static void test_default_budget_binds_at_a_max_size_frame(void) {
+    Capture cap;
+    const size_t frame_bytes = 4u * 1024u * 1024u;  // the PNG base64 ceiling
+    TEST_ASSERT_EQUAL_INT((int)(4 * frame_bytes), (int)FrameHost::kMaxHeldBytes);
+    const std::string payload(frame_bytes, 'A');
+    FrameHost host(kitty_config(), {capture_notify, &cap});
+    MediaGeometrySet geo;
+    for (const char* id : {"v1", "v2", "v3", "v4"}) {
+        TEST_ASSERT_TRUE(host.open_view("plug", id, "Big", 40, 20));
+        geo.add(host.view_tag(id), {0, 0, 40, 20}, {0, 0, 80, 24});
+    }
+    resolve_kitty(host, geo);
+    for (const char* id : {"v1", "v2", "v3", "v4"}) {
+        TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                              (int)host.ingest_image(id, 1, png_buffer(400, 400, payload.c_str()), 40, 20));
+        plan_once(host, geo);
+        host.take_acks();
+    }
+    TEST_ASSERT_EQUAL_INT((int)FrameHost::kMaxHeldBytes, (int)host.held_bytes());
+    TEST_ASSERT_FALSE(host.find_view("v1")->placed.empty());
+
+    // A second max-size frame for the oldest view (v1) would make five frames,
+    // so v1's own placed buffer is the one evicted.
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_image("v1", 2, png_buffer(400, 400, payload.c_str()), 40, 20));
+    TEST_ASSERT_TRUE(host.find_view("v1")->placed.empty());
+    TEST_ASSERT_FALSE(host.find_view("v2")->placed.empty());
+    TEST_ASSERT_EQUAL_INT((int)FrameHost::kMaxHeldBytes, (int)host.held_bytes());
+}
+
 static void test_title_is_cut_on_a_utf8_boundary(void) {
     Capture cap;
     FrameHost host(kitty_config(), {capture_notify, &cap});
@@ -762,6 +795,7 @@ int main(void) {
     RUN_TEST(test_focus_view_by_tag_reports_every_change);
     RUN_TEST(test_held_bytes_budget_evicts_oldest_placed_buffer);
     RUN_TEST(test_budget_replacing_pending_keeps_placed_and_fits);
+    RUN_TEST(test_default_budget_binds_at_a_max_size_frame);
     RUN_TEST(test_title_is_cut_on_a_utf8_boundary);
     RUN_TEST(test_frame_dims_mismatch_dropped_shown_false);
     RUN_TEST(test_terminal_resize_emits_media_resize);

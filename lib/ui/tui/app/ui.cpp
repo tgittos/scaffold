@@ -359,7 +359,8 @@ void dispatch(Event e, const char* fallback = nullptr, FILE* fallback_to = stder
         const bool turn_end = std::holds_alternative<ev::TurnEnd>(e);
         const bool media_event = std::holds_alternative<ev::MediaOpen>(e) || std::holds_alternative<ev::MediaLayout>(e) ||
                                  std::holds_alternative<ev::MediaFrame>(e) || std::holds_alternative<ev::MediaClose>(e) ||
-                                 std::holds_alternative<ev::MediaStatus>(e);
+                                 std::holds_alternative<ev::MediaStatus>(e) ||
+                                 std::holds_alternative<ev::MediaFrameRejected>(e);
         /* The same clock as a Root's default scheduler, so tool start times
          * and the view's elapsed seconds agree. */
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
