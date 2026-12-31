@@ -339,6 +339,35 @@ static void test_plain_sink_media_fallback_has_no_escapes(void) {
     TEST_ASSERT_TRUE(text.find('\x1b') == std::string::npos);
 }
 
+/* A media view closed with no reason removes its item without replacing it,
+ * so the item before it is back at the end of the transcript and grows again;
+ * the lines added to it then must still be printed. */
+static void test_plain_sink_prints_lines_added_after_a_media_item_closes(void) {
+    FILE* out = tmpfile();
+    FILE* err = tmpfile();
+    PlainSink sink(out, err, 80);
+    AppState s;
+    reduce(s, ev::TurnStart{TurnKind::User, ""}, 0);
+    reduce(s, ev::ToolLine{"first"}, 0);
+    sink.write(s);
+    reduce(s, ev::MediaOpen{"plug", "v1", "Chart", "", 20, 6}, 0);
+    sink.write(s);
+    reduce(s, ev::MediaClose{"v1", ""}, 0);
+    TEST_ASSERT_EQUAL(1, s.transcript.size());
+    reduce(s, ev::ToolLine{"second"}, 0);
+    TEST_ASSERT_EQUAL(1, s.transcript.size());
+    TEST_ASSERT_EQUAL_STRING("first\nsecond", s.transcript.back().text.c_str());
+    sink.write(s);
+    std::string text(1 << 14, '\0');
+    rewind(out);
+    const size_t n = fread(text.data(), 1, text.size(), out);
+    text.resize(n);
+    fclose(out);
+    fclose(err);
+    TEST_ASSERT_EQUAL_STRING(
+        "first\n\n[media: Chart]\ngraphics not supported in this terminal\nsecond\n", text.c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_turn_builds_transcript_and_tokens);
@@ -358,5 +387,6 @@ int main(void) {
     RUN_TEST(test_media_frame_goes_to_pending_and_supersedes);
     RUN_TEST(test_media_frame_rejected_transport_acks_and_keeps_the_item);
     RUN_TEST(test_plain_sink_media_fallback_has_no_escapes);
+    RUN_TEST(test_plain_sink_prints_lines_added_after_a_media_item_closes);
     return UNITY_END();
 }
