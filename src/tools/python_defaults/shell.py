@@ -123,50 +123,82 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
     # Convert happens in C; guard so shell.py still works if unavailable.
     _progress = getattr(_scaffold_sys, "progress", None)
     _cancelled = getattr(_scaffold_sys, "cancelled", None)
-    stop_readers = threading.Event()
+    out_stop = threading.Event()
+    err_stop = threading.Event()
 
-    def _drain(stream, chunks):
-        """Read a text stream line by line, buffering and reporting each line.
+    def _drain(stream, chunks, stop):
+        r"""Read a text stream line by line, buffering and reporting each line.
 
         stdout and stderr each get their own thread so neither pipe can fill
         and deadlock the child while we read the other.
-        The readers are daemon threads that poll the pipe with a short timeout
-        and check stop_readers each iteration, so one still blocked on a pipe
-        held open by a process that left the command's process group exits and
-        drops later lines instead of reporting them to a later tool.
+
+        On POSIX the readers are daemon threads that wait on their pipe with
+        selectors.DefaultSelector (0.1s timeout) and check their own stop
+        event each iteration; output is decoded incrementally and split on
+        \r\n, \n or \r like Python's universal newlines. A reader still
+        blocked on a pipe held open by a process that left the command's
+        process group exits when its stop event is set, dropping later lines
+        instead of reporting them to a later tool. Non-POSIX keeps a blocking
+        readline reader that checks its stop event after each line.
         """
         def _emit(line):
             chunks.append(line)
             if _progress is not None:
                 _progress(line.rstrip('\n').replace('\0', ''))
 
+        def _split_lines(text, final):
+            lines = []
+            start = 0
+            i = 0
+            while i < len(text):
+                ch = text[i]
+                if ch == "\n":
+                    lines.append(text[start:i])
+                    start = i + 1
+                elif ch == "\r":
+                    if i + 1 >= len(text) and not final:
+                        break
+                    lines.append(text[start:i])
+                    if i + 1 < len(text) and text[i + 1] == "\n":
+                        i += 1
+                    start = i + 1
+                i += 1
+            return lines, text[start:]
+
         try:
             if os.name != "posix":
                 for line in iter(stream.readline, ''):
-                    if stop_readers.is_set():
+                    if stop.is_set():
                         break
                     _emit(line)
                 return
             import codecs
-            import select
+            import selectors
             decoder = codecs.getincrementaldecoder(stream.encoding or "utf-8")(
                 errors="replace")
             fd = stream.fileno()
-            pending = ""
-            while not stop_readers.is_set():
-                if not select.select([fd], [], [], 0.1)[0]:
-                    continue
-                data = os.read(fd, 65536)
-                if not data:
-                    pending += decoder.decode(b"", final=True)
-                    break
-                pending += decoder.decode(data)
-                while "\n" in pending:
-                    line, pending = pending.split("\n", 1)
-                    if stop_readers.is_set():
-                        return
-                    _emit(line + "\n")
-            if pending and not stop_readers.is_set():
+            selector = selectors.DefaultSelector()
+            try:
+                selector.register(fd, selectors.EVENT_READ)
+                pending = ""
+                while not stop.is_set():
+                    if not selector.select(0.1):
+                        continue
+                    data = os.read(fd, 65536)
+                    if not data:
+                        pending += decoder.decode(b"", final=True)
+                    else:
+                        pending += decoder.decode(data)
+                    lines, pending = _split_lines(pending, not data)
+                    for line in lines:
+                        if stop.is_set():
+                            return
+                        _emit(line + "\n")
+                    if not data:
+                        break
+            finally:
+                selector.close()
+            if pending and not stop.is_set():
                 _emit(pending)
         except (OSError, ValueError):
             pass
@@ -181,27 +213,35 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
 
         A background process that left the command's process group can hold
         its pipes open, so don't wait on its reader forever: after the join
-        timeout, set stop_readers so the reader exits and drops later output,
-        then give it a moment to finish. Used on the normal, cancel and error
-        paths so no reader survives into the next tool call.
+        timeout, set that reader's stop event so it exits and drops later
+        output, then give it a moment to finish. Used on the normal, cancel
+        and error paths so no reader survives into the next tool call.
+        Returns True if a KeyboardInterrupt arrived while joining.
         """
-        for t in (t_out, t_err):
-            if t is None or not t.is_alive():
-                continue
-            try:
-                t.join(timeout=2)
-            except KeyboardInterrupt:
-                pass
-            if t.is_alive():
-                stop_readers.set()
-        stop_readers.set()
-        for t in (t_out, t_err):
-            if t is None or not t.is_alive():
-                continue
-            try:
-                t.join(timeout=1)
-            except KeyboardInterrupt:
-                pass
+        interrupted = False
+        readers = ((t_out, out_stop), (t_err, err_stop))
+        try:
+            for t, stop in readers:
+                if t is None or not t.is_alive():
+                    continue
+                try:
+                    t.join(timeout=2)
+                except KeyboardInterrupt:
+                    interrupted = True
+                if t.is_alive():
+                    stop.set()
+            for t, stop in readers:
+                if t is None or not t.is_alive():
+                    continue
+                try:
+                    t.join(timeout=1)
+                except KeyboardInterrupt:
+                    interrupted = True
+        except KeyboardInterrupt:
+            interrupted = True
+            out_stop.set()
+            err_stop.set()
+        return interrupted
 
     proc = None
     t_out = None
@@ -221,9 +261,11 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
             start_new_session=(os.name == "posix"),
         )
 
-        t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks),
+        t_out = threading.Thread(target=_drain,
+                                 args=(proc.stdout, stdout_chunks, out_stop),
                                  daemon=True)
-        t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks),
+        t_err = threading.Thread(target=_drain,
+                                 args=(proc.stderr, stderr_chunks, err_stop),
                                  daemon=True)
         t_out.start()
         t_err.start()
@@ -246,7 +288,8 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
 
         # Join the readers so all buffered output is captured, including the
         # final chunk flushed when the pipes close.
-        _stop_and_join_readers()
+        if _stop_and_join_readers():
+            cancelled = True
 
         stdout = ''.join(stdout_chunks)
         stderr = ''.join(stderr_chunks) if capture_stderr else ""
