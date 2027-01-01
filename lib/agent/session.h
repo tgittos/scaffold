@@ -51,6 +51,8 @@ typedef struct AgentSession {
     PromptMode current_mode;            /**< Active behavioral prompt mode */
     PluginManager plugin_manager;       /**< Plugin subprocess management */
     int first_turn_context_injected;    /**< Flag: repo context already injected */
+    time_t harness_start_time;          /**< When session_init() ran (this process's start); 0 before init */
+    time_t previous_session_end;        /**< Last stored conversation message time before this session started; 0 when none */
     struct message_queue* steering_queue; /**< Lines the REPL steers into the running turn; NULL outside the interactive terminal */
     const char* mode_name;              /**< Session mode reported to plugins ("repl", "oneshot", ...); set before session_init, NULL when unknown */
     int mcp_trust_prompt_enabled;       /**< 1 when session_init() may ask whether to trust a project's MCP servers (interactive terminal only); set before session_init() */

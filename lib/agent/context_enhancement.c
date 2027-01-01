@@ -296,6 +296,88 @@ static int todo_list_is_empty(const char* json) {
     return json == NULL || strcmp(json, "{\"todos\":[]}") == 0;
 }
 
+/* "3 minutes", "1 hour 10 minutes", "2 days 3 hours", ... */
+static void format_duration(time_t seconds, char* buf, size_t buf_size) {
+    if (seconds < 0) seconds = 0;
+    if (seconds < 60) {
+        snprintf(buf, buf_size, "less than a minute");
+    } else if (seconds < 3600) {
+        snprintf(buf, buf_size, "%d minute%s", (int)(seconds / 60),
+                 seconds / 60 == 1 ? "" : "s");
+    } else if (seconds < 86400) {
+        int hours = (int)(seconds / 3600);
+        int minutes = (int)((seconds % 3600) / 60);
+        if (minutes > 0) {
+            snprintf(buf, buf_size, "%d hour%s %d minute%s", hours,
+                     hours == 1 ? "" : "s", minutes, minutes == 1 ? "" : "s");
+        } else {
+            snprintf(buf, buf_size, "%d hour%s", hours, hours == 1 ? "" : "s");
+        }
+    } else {
+        int days = (int)(seconds / 86400);
+        int hours = (int)((seconds % 86400) / 3600);
+        if (hours > 0) {
+            snprintf(buf, buf_size, "%d day%s %d hour%s", days,
+                     days == 1 ? "" : "s", hours, hours == 1 ? "" : "s");
+        } else {
+            snprintf(buf, buf_size, "%d day%s", days, days == 1 ? "" : "s");
+        }
+    }
+}
+
+/* Only user-facing runs talk about restarts; a subagent's or worker's
+ * "previous session" is its live parent, so the line would be wrong there. */
+static int session_times_enabled(const AgentSession* session) {
+    if (session == NULL || session->harness_start_time == 0) return 0;
+    if (session->mode_name == NULL) return 0;
+    return strcmp(session->mode_name, "repl") == 0 ||
+           strcmp(session->mode_name, "json") == 0 ||
+           strcmp(session->mode_name, "oneshot") == 0;
+}
+
+char* build_session_times_section(const AgentSession* session) {
+    if (!session_times_enabled(session)) return NULL;
+
+    char start_abs[32], start_age[64], prev_abs[32], gap[64];
+    struct tm tmv;
+    time_t now = time(NULL);
+
+    localtime_r(&session->harness_start_time, &tmv);
+    strftime(start_abs, sizeof(start_abs), "%Y-%m-%d %H:%M:%S", &tmv);
+    format_duration(now - session->harness_start_time, start_age, sizeof(start_age));
+
+    char prev_line[512];
+    if (session->previous_session_end > 0) {
+        localtime_r(&session->previous_session_end, &tmv);
+        strftime(prev_abs, sizeof(prev_abs), "%Y-%m-%d %H:%M:%S", &tmv);
+        time_t gap_seconds = session->harness_start_time - session->previous_session_end;
+        if (gap_seconds < 0) gap_seconds = 0;
+        format_duration(gap_seconds, gap, sizeof(gap));
+        snprintf(prev_line, sizeof(prev_line),
+                 "The previous session's last stored message was at %s, %s before "
+                 "this process started. A gap usually means the harness was shut "
+                 "down after that message and restarted, but two scaffold processes "
+                 "can run on one project, so treat the timestamps as ground truth "
+                 "and the shutdown as an inference.\n",
+                 prev_abs, gap);
+    } else {
+        snprintf(prev_line, sizeof(prev_line),
+                 "No earlier conversation is stored for this project.\n");
+    }
+
+    char header[2048];
+    snprintf(header, sizeof(header),
+             "\n\n# Session Times\n"
+             "This scaffold process started at %s (%s ago).\n"
+             "%s"
+             "When the user mentions restarting scaffold (or asks whether they did), "
+             "trust these timestamps instead of inferring. /clear starts a new "
+             "conversation in the same process and is not a restart.\n",
+             start_abs, start_age, prev_line);
+
+    return strdup(header);
+}
+
 static char* build_dynamic_context(const AgentSession* session) {
     if (session == NULL) return NULL;
 
@@ -324,12 +406,15 @@ static char* build_dynamic_context(const AgentSession* session) {
         repo_ctx = build_repo_snapshot();
     }
 
+    char* session_times = build_session_times_section(session);
+
     LOG_DEBUG("Dynamic context: todos=%s, mode=%s, repo_context=%s",
               todo_json ? "yes" : "no",
               mode_text ? prompt_mode_name(session->current_mode) : "none",
               repo_ctx ? "yes" : "no");
 
-    if (todo_json == NULL && mode_text == NULL && repo_ctx == NULL) {
+    if (todo_json == NULL && mode_text == NULL && repo_ctx == NULL &&
+        session_times == NULL) {
         return NULL;
     }
 
@@ -343,11 +428,15 @@ static char* build_dynamic_context(const AgentSession* session) {
     if (repo_ctx != NULL) {
         total_len += 2 + strlen(repo_ctx);  /* "\n\n" + repo context */
     }
+    if (session_times != NULL) {
+        total_len += strlen(session_times);
+    }
 
     char* dynamic = malloc(total_len);
     if (dynamic == NULL) {
         free(todo_json);
         free(repo_ctx);
+        free(session_times);
         return NULL;
     }
 
@@ -368,6 +457,11 @@ static char* build_dynamic_context(const AgentSession* session) {
     if (mode_text != NULL) {
         strcat(dynamic, MODE_SECTION_HEADER);
         strcat(dynamic, mode_text);
+    }
+
+    if (session_times != NULL) {
+        strcat(dynamic, session_times);
+        free(session_times);
     }
 
     free(todo_json);
