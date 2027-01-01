@@ -1021,8 +1021,8 @@ static void open_chart(Plugin *p) {
     TEST_ASSERT_NOT_NULL(open);
     cJSON *op = cJSON_GetObjectItem(open, "params");
     TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
-    TEST_ASSERT_EQUAL(60, int_at(op, "cols"));
-    TEST_ASSERT_EQUAL(12, int_at(op, "rows"));
+    TEST_ASSERT_EQUAL(100, int_at(op, "cols"));
+    TEST_ASSERT_EQUAL(30, int_at(op, "rows"));
     TEST_ASSERT_EQUAL_STRING("chart", str_at(op, "title"));
     TEST_ASSERT_EQUAL_STRING("chart", str_at(op, "kind"));
     cJSON_Delete(open);
@@ -1386,8 +1386,8 @@ static void test_tool_open_ids_and_titles(void) {
     TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
     TEST_ASSERT_EQUAL_STRING("chart", str_at(op, "kind"));
     TEST_ASSERT_EQUAL_STRING("chart", str_at(op, "title"));
-    TEST_ASSERT_EQUAL(60, int_at(op, "cols"));
-    TEST_ASSERT_EQUAL(12, int_at(op, "rows"));
+    TEST_ASSERT_EQUAL(100, int_at(op, "cols"));
+    TEST_ASSERT_EQUAL(30, int_at(op, "rows"));
     cJSON_Delete(open);
 
     /* Second call: same kind, next id from the shared counter. */
@@ -3448,11 +3448,10 @@ static void test_headless_image_snapshot_size_natural(void) {
     plugin_shutdown(&p);
 }
 
-/* A sized image snapshot in the REPL: the block opens at core's box while
- * the twin opens at the requested aspect's box (60x15 cells for 600x300 at a
- * 10x20 px cell), then resizes to the box that covers the image scaled to
- * fit that request (390x2800 into 600x300 is 42x300 -> 5x15 cells), and the
- * snapshot op asks for 42. */
+/* A sized image snapshot in the REPL: the block opens at the requested
+ * aspect's box (60x15 cells for 600x300 at a 10x20 px cell), then resizes to
+ * the box that covers the image scaled to fit that request (390x2800 into
+ * 600x300 is 42x300 -> 5x15 cells), and the snapshot op asks for 42. */
 static void test_repl_image_snapshot_size_natural(void) {
     Plugin p;
     plugin_start(&p, 1);
@@ -3487,27 +3486,86 @@ static void test_repl_image_snapshot_size_natural(void) {
     LogEntries l = {0};
     TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
                              "fake tg never received a snapshot op");
-    cJSON *twin = log_find_recv_op(&l, "open", 1);
-    TEST_ASSERT_NOT_NULL(twin);
-    TEST_ASSERT_EQUAL_STRING("image-1-snap", str_at(twin, "view"));
-    TEST_ASSERT_EQUAL(60, int_at(twin, "cols"));
-    TEST_ASSERT_EQUAL(15, int_at(twin, "rows"));
+    cJSON *block = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_NOT_NULL(block);
+    TEST_ASSERT_EQUAL_STRING("image-1", str_at(block, "view"));
+    TEST_ASSERT_EQUAL(60, int_at(block, "cols"));
+    TEST_ASSERT_EQUAL(15, int_at(block, "rows"));
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "open", 1), "a second (twin) view was opened");
     cJSON *resize = log_find_recv_op(&l, "resize", 0);
-    TEST_ASSERT_NOT_NULL_MESSAGE(resize, "the twin was never resized to the image's natural aspect");
-    TEST_ASSERT_EQUAL_STRING("image-1-snap", str_at(resize, "view"));
+    TEST_ASSERT_NOT_NULL_MESSAGE(resize, "the view was never resized to the image's natural aspect");
+    TEST_ASSERT_EQUAL_STRING("image-1", str_at(resize, "view"));
     TEST_ASSERT_EQUAL(5, int_at(resize, "cols"));
     TEST_ASSERT_EQUAL(15, int_at(resize, "rows"));
     cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
-    TEST_ASSERT_EQUAL_STRING("image-1-snap", str_at(snap, "view"));
+    TEST_ASSERT_EQUAL_STRING("image-1", str_at(snap, "view"));
     TEST_ASSERT_EQUAL(42, int_at(snap, "width"));
     log_free(&l);
 
     plugin_shutdown(&p);
 }
 
-/* A twin whose block core closed while the snapshot waited (/clear, a frame
- * too large, the turn ending): the reply fails instead of naming a view that
- * is gone, and the twin is closed in tg rather than left behind. */
+/* A REPL view with no size argument takes the default view box core granted
+ * it, cut down to the terminal: 30 rows here is capped to the terminal's 30
+ * less the transcript's chrome (6), so a block is drawn as large as the
+ * screen allows instead of a fixed small box. */
+static void test_repl_default_view_box(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args(0, NULL);
+    cJSON *reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    cJSON_Delete(reply);
+    char *raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open for a default view");
+    free(raw);
+
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 100, 30, 120, 30, 10, 20));
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "open", 0, 3000, &l),
+                             "fake tg never received open");
+    cJSON *open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(open, "view"));
+    TEST_ASSERT_EQUAL(100, int_at(open, "cols"));
+    TEST_ASSERT_EQUAL(24, int_at(open, "rows"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* The same box on a terminal narrower than the granted budget: the block is
+ * clamped to the terminal's columns (keeping its shape) and to the rows the
+ * transcript's chrome leaves. */
+static void test_repl_default_view_box_clamped(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args(0, NULL);
+    cJSON *reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    cJSON_Delete(reply);
+    char *raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open for a default view");
+    free(raw);
+
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 100, 30, 60, 20, 10, 20));
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "open", 0, 3000, &l),
+                             "fake tg never received open");
+    cJSON *open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(open, "view"));
+    TEST_ASSERT_EQUAL(60, int_at(open, "cols"));
+    TEST_ASSERT_EQUAL(14, int_at(open, "rows"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* The block core closed while the snapshot waited (/clear, a frame too large,
+ * the turn ending): the reply fails instead of naming a view that is gone. */
 static void test_repl_snapshot_size_block_closed(void) {
     Plugin p;
     plugin_start(&p, 1);
@@ -3532,7 +3590,7 @@ static void test_repl_snapshot_size_block_closed(void) {
     cJSON *reply = cJSON_Parse(raw);
     free(raw);
     int ok = 0;
-    TEST_ASSERT_EQUAL_STRING("the view chart-1 was closed before it could be snapshotted",
+    TEST_ASSERT_EQUAL_STRING("the view was closed before it could be snapshotted",
                              tool_reply_text(reply, &ok));
     TEST_ASSERT_FALSE(ok);
     cJSON_Delete(reply);
@@ -3540,12 +3598,12 @@ static void test_repl_snapshot_size_block_closed(void) {
     plugin_shutdown(&p);
 }
 
-/* A REPL snapshot asked for at a pixel size: the block opens at the cell box
- * core granted it while the image comes from a hidden twin tg view opened at
- * the box sized for those pixels (137x36 cells at a 10x20 px cell for
- * 1200x630). The reply still names and embeds the block view, and the twin is
- * closed in tg afterwards. */
-static void test_repl_snapshot_size_twin(void) {
+/* A REPL view asked for at a pixel size is sized itself: the block opens at
+ * the cell box those pixels need (137x36 cells at a 10x20 px cell for
+ * 1200x630), clamped to the terminal it is drawn in (100 cols here, so
+ * 100x26 cells), and the snapshot comes from that same view. The block stays
+ * open - the reply embeds it - and nothing else is opened in tg. */
+static void test_repl_snapshot_size_block(void) {
     Plugin p;
     plugin_start(&p, 1);
     session_init(&p);
@@ -3560,8 +3618,8 @@ static void test_repl_snapshot_size_twin(void) {
     free(raw);
     cJSON *op = cJSON_GetObjectItem(open, "params");
     TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
-    TEST_ASSERT_EQUAL(60, int_at(op, "cols"));
-    TEST_ASSERT_EQUAL(12, int_at(op, "rows"));
+    TEST_ASSERT_EQUAL(100, int_at(op, "cols"));
+    TEST_ASSERT_EQUAL(30, int_at(op, "rows"));
     cJSON_Delete(open);
 
     plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
@@ -3591,21 +3649,15 @@ static void test_repl_snapshot_size_twin(void) {
     cJSON *block = log_find_recv_op(&l, "open", 0);
     TEST_ASSERT_NOT_NULL(block);
     TEST_ASSERT_EQUAL_STRING("chart-1", str_at(block, "view"));
-    TEST_ASSERT_EQUAL(40, int_at(block, "cols"));
-    TEST_ASSERT_EQUAL(8, int_at(block, "rows"));
-    cJSON *twin = log_find_recv_op(&l, "open", 1);
-    TEST_ASSERT_NOT_NULL(twin);
-    TEST_ASSERT_EQUAL_STRING("chart-1-snap", str_at(twin, "view"));
-    TEST_ASSERT_EQUAL(137, int_at(twin, "cols"));
-    TEST_ASSERT_EQUAL(36, int_at(twin, "rows"));
+    TEST_ASSERT_EQUAL(100, int_at(block, "cols"));
+    TEST_ASSERT_EQUAL(26, int_at(block, "rows"));
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "open", 1), "a second (twin) view was opened");
     cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
-    TEST_ASSERT_EQUAL_STRING("chart-1-snap", str_at(snap, "view"));
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(snap, "view"));
     TEST_ASSERT_EQUAL(1200, int_at(snap, "width"));
 
-    /* The twin is closed in tg once its snapshot is taken; the block stays. */
-    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l), "no tg close");
-    TEST_ASSERT_EQUAL_STRING("chart-1-snap", str_at(log_find_recv_op(&l, "close", 0), "view"));
-    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "close", 1), "the block view was closed");
+    /* The block stays open in tg: the reply embeds it. */
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "close", 0), "the block view was closed");
     log_free(&l);
 
     plugin_shutdown(&p);
@@ -3624,7 +3676,9 @@ int main(void) {
     RUN_TEST(test_headless_snapshot_size_derived_clamped);
     RUN_TEST(test_headless_image_snapshot_size_natural);
     RUN_TEST(test_repl_image_snapshot_size_natural);
-    RUN_TEST(test_repl_snapshot_size_twin);
+    RUN_TEST(test_repl_snapshot_size_block);
+    RUN_TEST(test_repl_default_view_box);
+    RUN_TEST(test_repl_default_view_box_clamped);
     RUN_TEST(test_repl_snapshot_size_block_closed);
     RUN_TEST(test_tool_open_ids_and_titles);
     RUN_TEST(test_tool_embed_line_sanitised);

@@ -6,8 +6,10 @@
  * …), taken from one counter so every open gets a distinct id, and matches
  * what both core and tg accept: [A-Za-z0-9_-]{1,64}. A view is allocated when
  * a tool call arrives, before core's media/ready has granted its cell budget;
- * the budget from media/ready (and later media/resize) is what reaches tg as
- * `open {cols, rows}` and `resize {cols, rows}`.
+ * the budget from media/ready (and later media/resize) is the block's box in
+ * the REPL, cut down to the terminal (or to the pixel size a tool call asked
+ * for), and that is what reaches tg as `open {cols, rows}` and
+ * `resize {cols, rows}`.
  *
  * The registry has more slots than core's 4-view cap so a contested open can
  * still be sent: core answers the fifth `media/open` with
@@ -25,9 +27,11 @@
 /* Core's cap is 4 live views; the plugin keeps a few extra transient slots
  * for views core is about to refuse with media/close. */
 #define MEDIA_MAX_VIEWS 8
-/* The budget a command asks core for; core clamps it to the transcript. */
-#define MEDIA_ASK_COLS 60
-#define MEDIA_ASK_ROWS 12
+/* The budget a command asks core for: the default view box (the headless
+ * default's 100x30 cells). Core grants it in media/ready and the plugin cuts
+ * it down to the terminal (and to the pixel size a tool call asked for). */
+#define MEDIA_ASK_COLS 100
+#define MEDIA_ASK_ROWS 30
 /* A view title is at most 120 display cells (D16). */
 #define MEDIA_TITLE_MAX 120
 
@@ -74,11 +78,11 @@ typedef struct {
     int snap_height;
     char snap_error[256];
 
-    /* The snapshot's pixel size a tool call asked for (width/height
-     * arguments; 0 = not given) and the width the snapshot op asks tg for.
-     * A view that has one gets its cell box from it before its tg open (see
-     * `snapshot_box()` in main.c), so its layout renders the image at that
-     * size; `sized` records that the box was computed. */
+    /* The pixel size a tool call asked for (width/height arguments; 0 = not
+     * given) and the width the snapshot op asks tg for. A view that has one
+     * gets its cell box from it before its tg open (see `snapshot_box()` in
+     * main.c), so its layout renders the view at that size; `sized` records
+     * that the box was computed (the default box for a view without one). */
     int want_w;
     int want_h;
     int snap_w;
@@ -103,12 +107,6 @@ MediaView *media_views_at(int index);
  * the call). Returns NULL when every slot is in use. */
 MediaView *media_views_alloc(MediaKind kind, char *spec, char *title);
 MediaView *media_views_find(const char *id);
-
-/* Claim a slot for the hidden tg view that renders a sized snapshot of `base`:
- * the same spec and title under the id `<base-id>-snap`, which core never
- * sees (no block, no media/open). NULL when every slot is in use or the id is
- * taken. */
-MediaView *media_views_alloc_snap(const MediaView *base);
 
 /* Keep `png` (base64) as the view's newest held frame, replacing an older
  * one. The registry keeps its own copy. */
