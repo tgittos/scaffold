@@ -325,6 +325,40 @@ static void test_unmount_counts(void) {
     TEST_ASSERT_EQUAL_UINT(1, env.tree.mounted_count());
 }
 
+/* A component queued for render and then unmounted before the render runs is
+ * skipped, not touched. */
+static void test_queued_component_unmounted_before_render(void) {
+    Env env;
+    env.render(create(Counter, CounterProps{"Q"}));
+    g_setters["Q"](3);
+    env.sched.drain();  // the setter queues Q
+    env.tree.set_root(Text({}, "gone"));
+    env.tree.render();
+    TEST_ASSERT_EQUAL_UINT(1, env.tree.mounted_count());
+}
+
+/* A focusable that appears or goes inactive on a later render is picked up
+ * without any other component re-rendering with a focus hook. */
+struct FocusProps {
+    bool active = false;
+    bool operator==(const FocusProps&) const = default;
+};
+static Element Focusy(const FocusProps& p, Hooks& h) {
+    h.use_focus({.id = "focusy", .auto_focus = true, .is_active = p.active});
+    return Text({}, "f");
+}
+static Element FocusHolder(const FocusProps& p, Hooks&) { return create(Focusy, p); }
+
+static void test_focusable_mounting_later_gets_focus(void) {
+    Env env;
+    env.render(Text({}, "no focusable"));
+    TEST_ASSERT_FALSE(env.tree.focus().current().has_value());
+    env.render(create(FocusHolder, FocusProps{true}));
+    TEST_ASSERT_EQUAL_STRING("focusy", env.tree.focus().current().value_or("").c_str());
+    env.render(create(FocusHolder, FocusProps{false}));
+    TEST_ASSERT_FALSE(env.tree.focus().current().has_value());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_mount_and_state_update);
@@ -342,5 +376,7 @@ int main(void) {
     RUN_TEST(test_store_destroyed_before_tree);
     RUN_TEST(test_null_child_holds_its_position);
     RUN_TEST(test_unmount_counts);
+    RUN_TEST(test_queued_component_unmounted_before_render);
+    RUN_TEST(test_focusable_mounting_later_gets_focus);
     return UNITY_END();
 }

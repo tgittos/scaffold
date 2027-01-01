@@ -195,8 +195,7 @@ void Root::pump() {
 }
 
 CellBuffer Root::commit_statics(int width) {
-    std::vector<Instance*> statics;
-    collect_statics(tree_.root_instance(), statics);
+    const std::vector<Instance*>& statics = tree_.statics();
     std::vector<CellBuffer> parts;
     int height = 0;
     for (Instance* s : statics) {
@@ -223,7 +222,7 @@ void Root::frame() {
     tree_.layout(size_.w, full ? std::optional<int>(size_.h) : std::nullopt);
     CellBuffer live(size_.w, full ? size_.h : layout_root.rect.h);
     paint(tree_.root_instance(), options_.theme, live);
-    const std::optional<Point> cursor = find_cursor(tree_.root_instance());
+    const std::optional<Point> cursor = tree_.cursor_point();
     const CellBuffer committed = commit_statics(size_.w);
 
     if (full) {

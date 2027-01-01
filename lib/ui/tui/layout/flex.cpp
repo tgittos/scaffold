@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <climits>
-#include <map>
-#include <tuple>
 
 namespace tui {
 
@@ -35,13 +33,10 @@ int edges_x(const LayoutStyle& s) { return s.padding.left + s.padding.right + s.
 int edges_y(const LayoutStyle& s) { return s.padding.top + s.padding.bottom + s.border.top + s.border.bottom; }
 bool in_flow(const LayoutNode& n) { return !n.style.display_none && n.style.position == Position::Relative; }
 
-/* natural_size is called repeatedly with the same arguments while sizing
- * nested containers; one layout pass memoises it. */
-using SizeKey = std::tuple<const LayoutNode*, int, int, int, int>;
-thread_local std::map<SizeKey, Size>* g_cache = nullptr;
+thread_local bool g_caching = false;
 int key_of(Avail a) { return a ? *a : -1; }
 
-Size natural_size(const LayoutNode& n, Avail avail_w, Avail pw, Avail ph, Avail forced_w = std::nullopt);
+Size natural_size(LayoutNode& n, Avail avail_w, Avail pw, Avail ph, Avail forced_w = std::nullopt);
 
 struct Item {
     LayoutNode* node;
@@ -50,6 +45,8 @@ struct Item {
     int margin_main = 0, margin_cross = 0;
     int pos_main = 0, pos_cross = 0;
     bool frozen = false;
+    bool nat_valid = false;  // natural size computed in the base pass
+    Size nat;
 };
 
 struct FlexPlan {
@@ -150,8 +147,13 @@ FlexPlan plan_flex(const LayoutNode& n, Avail inner_w, Avail inner_h, Avail pct_
         Avail base = resolve(cs.basis, pct_main);
         if (!base) base = resolve(row ? cs.width : cs.height, pct_main);
         if (!base) {
-            base = row ? natural_size(*c, shrink_by(main_avail, it.margin_main), inner_w, pct_h).w
-                       : natural_size(*c, shrink_by(cross_avail, it.margin_cross), inner_w, pct_h).h;
+            if (row) {
+                base = natural_size(*c, shrink_by(main_avail, it.margin_main), inner_w, pct_h).w;
+            } else {
+                it.nat = natural_size(*c, shrink_by(cross_avail, it.margin_cross), inner_w, pct_h);
+                it.nat_valid = true;
+                base = it.nat.h;
+            }
         }
         it.base = std::max(0, *base);
         it.min_main = min_of(row ? cs.min_width : cs.min_height, pct_main);
@@ -186,6 +188,8 @@ FlexPlan plan_flex(const LayoutNode& n, Avail inner_w, Avail inner_h, Avail pct_
                 it->cross = *set;
             } else if (row) {
                 it->cross = natural_size(*it->node, std::nullopt, inner_w, pct_h, it->size).h;
+            } else if (it->nat_valid) {
+                it->cross = it->nat.w;
             } else {
                 it->cross = natural_size(*it->node, shrink_by(cross_avail, it->margin_cross), inner_w, pct_h).w;
             }
@@ -206,13 +210,15 @@ FlexPlan plan_flex(const LayoutNode& n, Avail inner_w, Avail inner_h, Avail pct_
 /* Border-box size n takes before its parent flexes it: at most avail_w wide
  * (fit-content), or exactly forced_w. pw/ph are what percentages resolve
  * against (nullopt when indefinite). */
-Size natural_size(const LayoutNode& n, Avail avail_w, Avail pw, Avail ph, Avail forced_w) {
+Size natural_size(LayoutNode& n, Avail avail_w, Avail pw, Avail ph, Avail forced_w) {
     const LayoutStyle& s = n.style;
     if (s.display_none) return {};
-    const SizeKey key{&n, key_of(avail_w), key_of(pw), key_of(ph), key_of(forced_w)};
-    if (g_cache) {
-        const auto hit = g_cache->find(key);
-        if (hit != g_cache->end()) return hit->second;
+    const bool cacheable = g_caching && n.gen != 0;
+    const int aw = key_of(avail_w), pwk = key_of(pw), phk = key_of(ph), fwk = key_of(forced_w);
+    if (cacheable) {
+        for (const LayoutNode::SizeMemo& m : n.memo) {
+            if (m.gen == n.gen && m.aw == aw && m.pw == pwk && m.ph == phk && m.fw == fwk) return m.size;
+        }
     }
 
     const int ex = edges_x(s), ey = edges_y(s);
@@ -234,7 +240,10 @@ Size natural_size(const LayoutNode& n, Avail avail_w, Avail pw, Avail ph, Avail 
     if (!forced_w) width = bound(width, min_of(s.min_width, pw), max_of(s.max_width, pw));
     height = bound(height, min_of(s.min_height, ph), max_of(s.max_height, ph));
     const Size out{std::max(0, width), std::max(0, height)};
-    if (g_cache) (*g_cache)[key] = out;
+    if (cacheable) {
+        n.memo[n.memo_next] = {n.gen, aw, pwk, phk, fwk, out};
+        n.memo_next = (n.memo_next + 1) % 2;
+    }
     return out;
 }
 
@@ -359,7 +368,12 @@ void layout_children(LayoutNode& n, Rect content, Rect padding_box, bool height_
 void layout(LayoutNode& n, Rect box, bool height_definite) {
     box.w = std::max(0, box.w);
     box.h = std::max(0, box.h);
+    /* An unchanged subtree laid out into the same box lands in the same
+     * place, so its children's rects from the last pass are still right. */
+    if (n.gen != 0 && n.laid_gen == n.gen && n.laid_definite == height_definite && n.rect == box) return;
     n.rect = box;
+    n.laid_gen = n.gen;
+    n.laid_definite = height_definite;
     n.dirty = false;
     const LayoutStyle& s = n.style;
     const Rect padding_box{box.x + s.border.left, box.y + s.border.top,
@@ -374,8 +388,7 @@ void layout(LayoutNode& n, Rect box, bool height_definite) {
 }  // namespace
 
 void compute_layout(LayoutNode& root, int available_width, std::optional<int> available_height) {
-    std::map<SizeKey, Size> cache;
-    g_cache = &cache;
+    g_caching = true;
     const LayoutStyle& s = root.style;
     int w = resolve(s.width, available_width).value_or(available_width);
     w = std::max(0, bound(w, min_of(s.min_width, available_width), max_of(s.max_width, available_width)));
@@ -384,7 +397,45 @@ void compute_layout(LayoutNode& root, int available_width, std::optional<int> av
     if (!h) h = available_height ? available_height : Avail(natural_size(root, w, available_width, std::nullopt, w).h);
     const int height = bound(*h, min_of(s.min_height, available_height), max_of(s.max_height, available_height));
     layout(root, {0, 0, w, height}, definite);
-    g_cache = nullptr;
+    g_caching = false;
+}
+
+uint64_t next_layout_gen() {
+    static uint64_t counter = 1;
+    return ++counter;
+}
+
+void layout_paint_bounds(LayoutNode& n) {
+    if (n.gen != 0 && n.paint_gen == n.gen) return;
+    int left = 0, top = 0, right = n.rect.w, bottom = n.rect.h;
+    if (n.measure) {
+        /* Text overflows a squeezed rect downward. */
+        const Size s = n.measure(n.rect.w);
+        right = std::max(right, s.w);
+        bottom = std::max(bottom, s.h);
+    }
+    bool escapes = false;
+    for (LayoutNode* c : n.children) {
+        if (c->style.display_none) continue;
+        if (c->style.position == Position::Absolute) {
+            escapes = true;
+            continue;
+        }
+        layout_paint_bounds(*c);
+        escapes = escapes || c->escapes;
+        const int dx = c->rect.x - n.rect.x + c->paint_dx;
+        const int dy = c->rect.y - n.rect.y + c->paint_dy;
+        left = std::min(left, dx);
+        top = std::min(top, dy);
+        right = std::max(right, dx + c->paint_w);
+        bottom = std::max(bottom, dy + c->paint_h);
+    }
+    n.paint_dx = left;
+    n.paint_dy = top;
+    n.paint_w = std::max(0, right - left);
+    n.paint_h = std::max(0, bottom - top);
+    n.escapes = escapes;
+    n.paint_gen = n.gen;
 }
 
 void mark_dirty(LayoutNode& n) { n.dirty = true; }

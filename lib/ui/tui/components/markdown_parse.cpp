@@ -375,8 +375,14 @@ std::optional<MdBlock> MarkdownStream::tail() const {
         if (partial_.empty()) return std::nullopt;
         return MdCodeLine{fence_lang_, partial_, MdCodeLine::Body};
     }
-    MarkdownStream rest = *this;
-    rest.stable_.clear();
+    if (finished_) return std::nullopt;
+    /* Copy only what finish() reads: source_ holds the whole message and
+     * stable_ every committed block, and both grow with the response. */
+    MarkdownStream rest;
+    rest.partial_ = partial_;
+    rest.paragraph_ = paragraph_;
+    rest.table_header_ = table_header_;
+    rest.table_ = table_;
     rest.optimistic_ = true;
     rest.finish();
     if (rest.stable_.empty()) return std::nullopt;
