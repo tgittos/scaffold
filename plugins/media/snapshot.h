@@ -37,8 +37,11 @@ int snapshot_write_b64(const char *dir, const char *view, int request, const cha
                        size_t out_path_len, char *err, size_t errlen);
 
 /* The result text the model receives, a malloc'd JSON string:
- * {"view":…,"image":{"path":…},"width":W,"height":H}. */
-char *snapshot_result_json(const char *view, const char *path, int width, int height);
+ * {"view":…,"image":{"path":…},"width":W,"height":H}, plus "embed" and
+ * "note" when `embed` is non-NULL (the `![title](media:<view>)` line the
+ * reply must carry, and what happens to a view it never embeds). */
+char *snapshot_result_json(const char *view, const char *path, int width, int height, const char *embed,
+                           const char *note);
 
 /* Remove snapshot files in `dir` whose mtime is older than max_age_days. A
  * missing directory is not an error. */

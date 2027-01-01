@@ -57,13 +57,17 @@ void append_text(AppState& s, ItemKind kind, std::string text, Level level = Lev
 }
 
 /* The end of a turn: a view opened during it that no reply block embedded
- * is closed (the plugin is told, so tg closes it too) and forgotten. */
+ * is closed (the plugin is told, so tg closes it too) and forgotten. The
+ * transcript says so: the reply never embedded it. */
 void drop_unreferenced_views(AppState& s) {
     for (auto it = s.media_views.begin(); it != s.media_views.end();) {
         MediaItem& m = it->second;
         if (m.opened_turn == s.turn_seq && !m.referenced) {
-            if (s.media_host) s.media_host->drop_view(m.view_id, "");  // silent: no notice
+            const std::string id = m.view_id;
+            if (s.media_host) s.media_host->drop_view(id, "");
             it = s.media_views.erase(it);
+            append_text(s, ItemKind::Notice, "Media view " + id + " was closed: the reply did not embed it.",
+                        Level::Warn);
         } else {
             ++it;
         }

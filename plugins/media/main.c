@@ -1126,22 +1126,22 @@ static cJSON *manifest(void) {
             int open;
         } kTools[] = {
             {"media_chart",
-             "Open an ECharts chart as a view for the user (needs tgk's tg). The view is shown only where your reply "
-             "embeds it: write ![title](media:<view-id>) in your final answer, with the view id from this call's "
-             "reply (e.g. chart-1). A view your reply never embeds is closed when the turn ends. Pass snapshot: true "
-             "to get the rendered chart back as an image so you can check it.",
+             "Shows an ECharts chart to the user as a view (needs tgk's tg). REQUIRED: your final answer must "
+             "contain the embed line from this call's reply (`{\"embed\":\"![title](media:chart-1)\"}`), on a line "
+             "of its own. The view is drawn only where the reply embeds it; a view the reply never embeds is "
+             "closed when the turn ends. Pass snapshot: true to also get the rendered chart back as an image.",
              "spec", "object", "ECharts option: a JSON object, or a JSON string holding one", 1},
             {"media_web",
-             "Open a web page as a view for the user (needs tgk's tg). The view is shown only where your reply embeds "
-             "it: write ![title](media:<view-id>) in your final answer, with the view id from this call's reply "
-             "(e.g. web-1). A view your reply never embeds is closed when the turn ends. Pass snapshot: true to get "
-             "the rendered page back as an image so you can check it.",
+             "Shows a web page to the user as a view (needs tgk's tg). REQUIRED: your final answer must contain the "
+             "embed line from this call's reply (`{\"embed\":\"![title](media:web-1)\"}`), on a line of its own. The "
+             "view is drawn only where the reply embeds it; a view the reply never embeds is closed when the turn "
+             "ends. Pass snapshot: true to also get the rendered page back as an image.",
              "url", "string", "Page URL (http:// or https://)", 1},
             {"media_image",
-             "Open an image file as a view for the user (needs tgk's tg). The view is shown only where your reply "
-             "embeds it: write ![title](media:<view-id>) in your final answer, with the view id from this call's "
-             "reply (e.g. image-1). A view your reply never embeds is closed when the turn ends. Pass snapshot: true "
-             "to get the rendered view back as an image so you can check it.",
+             "Shows an image file to the user as a view (needs tgk's tg). REQUIRED: your final answer must contain "
+             "the embed line from this call's reply (`{\"embed\":\"![title](media:image-1)\"}`), on a line of its "
+             "own. The view is drawn only where the reply embeds it; a view the reply never embeds is closed when "
+             "the turn ends. Pass snapshot: true to also get the rendered view back as an image.",
              "path", "string", "Path to an image file, relative to the working directory or absolute", 1},
             {"media_close",
              "Close a media view opened with media_chart, media_web or media_image; the blocks showing it leave the "
@@ -1273,6 +1273,26 @@ static int snapshot_wait(const char *view_id, int deadline_ms) {
     }
 }
 
+/* What a view's tool reply says about embedding: the reply must carry this
+ * line, or the view is closed when the turn ends. */
+static const char kEmbedNote[] =
+    "Put this line in your final answer, on a line of its own: a view the reply never embeds is closed when the "
+    "turn ends.";
+
+/* `![<title>](media:<view>)` for `view_id`. Markdown ends the alt text at the
+ * first `](`, so a title carrying that (or a newline) is written with those
+ * as spaces instead; an empty title falls back to the view id. */
+static void embed_line(char *out, size_t cap, const char *title, const char *view_id) {
+    char safe[MEDIA_TITLE_MAX + 1];
+    size_t n = 0;
+    for (const char *p = title != NULL ? title : ""; *p != '\0' && n < MEDIA_TITLE_MAX; p++) {
+        const char c = *p;
+        safe[n++] = (c == '[' || c == ']' || c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    }
+    safe[n] = '\0';
+    snprintf(out, cap, "![%s](media:%s)", safe[0] != '\0' ? safe : view_id, view_id);
+}
+
 /* Writes the snapshot (or the held-frame deadline fallback) and sends the
  * tool reply. A headless view is closed in tg and forgotten afterwards; a
  * repl view stays open. */
@@ -1316,7 +1336,15 @@ static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long 
         media_views_free(view);
     }
     if (have_image) {
-        char *json = snapshot_result_json(view_id, out_path, width, height);
+        char embed[320];
+        const char *embed_arg = NULL;
+        const char *note_arg = NULL;
+        if (!headless) {
+            embed_line(embed, sizeof(embed), view != NULL ? view->title : "", view_id);
+            embed_arg = embed;
+            note_arg = kEmbedNote;
+        }
+        char *json = snapshot_result_json(view_id, out_path, width, height, embed_arg, note_arg);
         if (json == NULL) {
             tool_reply(id, 0, "out of memory");
             return;
@@ -1429,9 +1457,21 @@ static void handle_open_tool(const cJSON *id, const char *name, const cJSON *arg
     } else {
         emit_open(view);
         if (!snapshot) {
-            char res[128];
-            snprintf(res, sizeof(res), "{\"view\":\"%s\",\"status\":\"open\"}", view->id);
-            tool_reply(id, 1, res);
+            char embed[320];
+            embed_line(embed, sizeof(embed), view->title, view->id);
+            cJSON *res = cJSON_CreateObject();
+            if (res == NULL) {
+                tool_reply(id, 0, "out of memory");
+                return;
+            }
+            cJSON_AddStringToObject(res, "view", view->id);
+            cJSON_AddStringToObject(res, "status", "open");
+            cJSON_AddStringToObject(res, "embed", embed);
+            cJSON_AddStringToObject(res, "note", kEmbedNote);
+            char *text = cJSON_PrintUnformatted(res);
+            cJSON_Delete(res);
+            tool_reply(id, text != NULL ? 1 : 0, text != NULL ? text : "out of memory");
+            free(text);
             return;
         }
     }

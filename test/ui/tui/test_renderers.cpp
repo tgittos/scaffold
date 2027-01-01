@@ -355,6 +355,16 @@ static void test_no_apc_bytes_without_a_media_block(void) {
     TEST_ASSERT_TRUE(m.bytes.find("\x1b_G") == std::string::npos);
     TEST_ASSERT_TRUE(m.bytes.find("\x1b[c") == std::string::npos);
     TEST_ASSERT_EQUAL_STRING("hello", s.row(0).c_str());
+
+    /* enter(), clear() and leave() on an empty host emit no APC bytes either. */
+    f.set_overlay(&overlay);
+    const size_t mark = m.bytes.size();
+    f.enter();
+    f.clear();
+    f.leave();
+    pump(m, s, seen);
+    TEST_ASSERT_TRUE(m.bytes.find("\x1b_G", mark) == std::string::npos);
+    TEST_ASSERT_TRUE(m.bytes.find("\x1b[c", mark) == std::string::npos);
 }
 
 static void test_overlay_delete_all_on_clear_leave_enter(void) {
@@ -362,33 +372,58 @@ static void test_overlay_delete_all_on_clear_leave_enter(void) {
     TEST_ASSERT_TRUE(host.open_view("plug", "v1", "Chart", 10, 4));
     MediaGeometrySet geo;
     geo.add(host.view_tag("v1"), {0, 0, 10, 4}, {0, 0, 20, 8});
+    const CellMetrics metrics{20, 8, 200, 160};
+    host.pump(0, geo, tui::theme_default(), metrics);
+    host.on_apc(tui::ApcEvent{"Gi=31;OK"});
+    host.pump(0, geo, tui::theme_default(), metrics);
+    TEST_ASSERT_EQUAL_INT((int)FrameIngestResult::Accepted,
+                          (int)host.ingest_png_frame("v1", 1, "AAAA", 100, 80, 10, 4));
     FrameHostOverlay overlay(host, geo, tui::theme_default());
     MemoryBackend m({20, 8}, kCaps);
     VtScreen s(20, 8);
     size_t seen = 0;
     tui::FullscreenRenderer f(m, &overlay);
 
+    /* No image written yet, so enter() deletes nothing. */
     f.enter();
     pump(m, s, seen);
-    const size_t enter_delete = m.bytes.find("a=d,q=2,d=A");
-    TEST_ASSERT_TRUE(enter_delete != std::string::npos);
-    TEST_ASSERT_TRUE(m.bytes.find("\x1b[?1049h") < enter_delete);
+    TEST_ASSERT_TRUE(m.bytes.find("a=d,q=2,d=A") == std::string::npos);
 
-    const size_t after_enter = m.bytes.size();
+    f.frame(rows(20, {"top", "", ""}), std::nullopt, &overlay);
+    pump(m, s, seen);
+    TEST_ASSERT_TRUE(m.bytes.find("a=p") != std::string::npos);
+
+    /* clear() deletes the placed image and the host forgets it, so the next
+     * frame retransmits and re-places it. */
+    const size_t after_place = m.bytes.size();
     f.clear();
     pump(m, s, seen);
-    const std::string cleared = m.bytes.substr(after_enter);
+    const std::string cleared = m.bytes.substr(after_place);
     TEST_ASSERT_TRUE(cleared.find("a=d,q=2,d=A") != std::string::npos);
 
     const size_t after_clear = m.bytes.size();
+    f.frame(rows(20, {"top", "", ""}), std::nullopt, &overlay);
+    const std::string redrawn = m.bytes.substr(after_clear);
+    const size_t del = redrawn.find("a=d,q=2,d=I,i=1000");
+    const size_t tx = redrawn.find("a=t");
+    const size_t place = redrawn.find("a=p");
+    TEST_ASSERT_TRUE(del != std::string::npos);
+    TEST_ASSERT_TRUE(tx != std::string::npos);
+    TEST_ASSERT_TRUE(place != std::string::npos);
+    TEST_ASSERT_TRUE(del < tx);
+    TEST_ASSERT_TRUE(tx < place);
+    pump(m, s, seen);
+
+    /* leave() deletes what the last frame placed. */
+    const size_t after_redraw = m.bytes.size();
     f.leave();
     pump(m, s, seen);
-    const std::string left = m.bytes.substr(after_clear);
-    const size_t del = left.find("a=d,q=2,d=A");
+    const std::string left = m.bytes.substr(after_redraw);
+    const size_t leave_del = left.find("a=d,q=2,d=A");
     const size_t off = left.find("\x1b[<u");
-    TEST_ASSERT_TRUE(del != std::string::npos);
+    TEST_ASSERT_TRUE(leave_del != std::string::npos);
     TEST_ASSERT_TRUE(off != std::string::npos);
-    TEST_ASSERT_TRUE(del < off);
+    TEST_ASSERT_TRUE(leave_del < off);
 }
 
 /* --- Scroll ghosting on the terminal model --- */

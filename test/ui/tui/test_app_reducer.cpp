@@ -371,6 +371,11 @@ static void test_unreferenced_view_is_dropped_at_turn_end(void) {
             told = true;
     }
     TEST_ASSERT_TRUE(told);
+    /* The transcript says why the view is gone. */
+    TEST_ASSERT_EQUAL(ItemKind::Notice, s.transcript.back().kind);
+    TEST_ASSERT_EQUAL(Level::Warn, s.transcript.back().level);
+    TEST_ASSERT_EQUAL_STRING("Media view chart-1 was closed: the reply did not embed it.",
+                             s.transcript.back().text.c_str());
 }
 
 /* A view embedded only in the thinking trace is not displayed by it: the

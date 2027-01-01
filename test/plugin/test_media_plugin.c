@@ -1009,6 +1009,8 @@ static void open_chart(Plugin *p) {
     TEST_ASSERT_NOT_NULL(res);
     TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
     TEST_ASSERT_EQUAL_STRING("open", str_at(res, "status"));
+    TEST_ASSERT_EQUAL_STRING("![chart](media:chart-1)", str_at(res, "embed"));
+    TEST_ASSERT_TRUE_MESSAGE(str_at(res, "note") != NULL && str_at(res, "note")[0] != '\0', "no embed note");
     cJSON_Delete(res);
     cJSON_Delete(reply);
 
@@ -1565,6 +1567,9 @@ static void test_tool_snapshot(void) {
     /* Source dimensions from the snapshot event, not the 8x6 PNG's. */
     TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
     TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    /* A REPL snapshot reply carries the embed line too, like an open reply. */
+    TEST_ASSERT_EQUAL_STRING("![chart](media:chart-1)", str_at(res, "embed"));
+    TEST_ASSERT_TRUE_MESSAGE(str_at(res, "note") != NULL && str_at(res, "note")[0] != '\0', "no embed note");
     TEST_ASSERT_TRUE_MESSAGE(core_image_attachment_size(text) > 0, "core would not attach the result as an image");
     cJSON_Delete(res);
     cJSON_Delete(reply);
@@ -1824,6 +1829,9 @@ static void test_headless_oneshot_snapshot(void) {
     TEST_ASSERT_EQUAL_STRING(want_path, path);
     TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
     TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    /* No transcript block headless, so no embed line to put in a reply. */
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(res, "embed"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(res, "note"));
     TEST_ASSERT_TRUE(core_image_attachment_size(text) > 0);
     cJSON_Delete(res);
     cJSON_Delete(reply);
@@ -3254,6 +3262,28 @@ static void test_fake_tg_drops_over_cap_op_line(void) {
     TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fake_tg did not exit 0 on EOF");
 }
 
+/* The embed line an open reply carries is the exact markdown a reply may
+ * write: a title carrying a bracket or a newline has those written as
+ * spaces, since `](` would end the alt text early. */
+static void test_tool_embed_line_sanitised(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *reply = tool_call(&p, "media_chart", chart_args(0, "Costs [USD](June)"), 5000, NULL);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    TEST_ASSERT_EQUAL_STRING("![Costs  USD (June)](media:chart-1)", str_at(res, "embed"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+
+    plugin_shutdown(&p);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_platform_hint_table);
@@ -3263,6 +3293,7 @@ int main(void) {
     RUN_TEST(test_manifest_ready_tg);
     RUN_TEST(test_tool_validation_errors);
     RUN_TEST(test_tool_open_ids_and_titles);
+    RUN_TEST(test_tool_embed_line_sanitised);
     RUN_TEST(test_tool_fifth_view_refused_by_core);
     RUN_TEST(test_tool_snapshot);
     RUN_TEST(test_snapshot_non_png_refused);

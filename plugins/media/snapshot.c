@@ -134,7 +134,8 @@ int snapshot_write_b64(const char *dir, const char *view, int request, const cha
     return 0;
 }
 
-char *snapshot_result_json(const char *view, const char *path, int width, int height) {
+char *snapshot_result_json(const char *view, const char *path, int width, int height, const char *embed,
+                           const char *note) {
     cJSON *root = cJSON_CreateObject();
     if (root == NULL) return NULL;
     cJSON_AddStringToObject(root, "view", view != NULL ? view : "");
@@ -146,6 +147,10 @@ char *snapshot_result_json(const char *view, const char *path, int width, int he
     cJSON_AddStringToObject(image, "path", path != NULL ? path : "");
     cJSON_AddNumberToObject(root, "width", width);
     cJSON_AddNumberToObject(root, "height", height);
+    if (embed != NULL) {
+        cJSON_AddStringToObject(root, "embed", embed);
+        if (note != NULL) cJSON_AddStringToObject(root, "note", note);
+    }
     char *text = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return text;

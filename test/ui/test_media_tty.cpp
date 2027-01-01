@@ -619,7 +619,8 @@ static void test_media_pty_scroll_replaces_placement(void) {
     }
     TEST_ASSERT_TRUE_MESSAGE(y > bottom_y, "scrolling never moved the block");
     TEST_ASSERT_TRUE_MESSAGE(clipped, "scrolling to the top never clipped the block");
-    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(), "the terminal model recorded an escape error");
+    TEST_ASSERT_TRUE_MESSAGE(t.vt.errors().empty(),
+                             t.vt.errors().empty() ? "" : t.vt.errors()[0].c_str());
 }
 
 /* The frame host's fps line reaches the terminal only through debug logging:
