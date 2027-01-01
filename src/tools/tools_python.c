@@ -55,7 +55,7 @@ static PyObject *py_call(PyObject *self, PyObject *args) {
         return NULL;
     }
 
-    if (interrupt_pending() || python_execution_timed_out()) {
+    if (interrupt_requested() || python_execution_timed_out()) {
         PyErr_SetString(PyExc_KeyboardInterrupt, "Cancelled by user");
         return NULL;
     }

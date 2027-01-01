@@ -443,7 +443,7 @@ static int await_response(PluginProcess *plugin, int expected_id, int timeout_ms
                           + (deadline.tv_nsec - now.tv_nsec) / 1000000;
         if (remaining_ms <= 0) break;
 
-        if (interruptible && interrupt_pending()) {
+        if (interruptible && interrupt_requested()) {
             LOG_DEBUG("Plugin %s: request aborted by interrupt", plugin->path);
             *reason = "cancelled";
             return -1;
@@ -864,7 +864,7 @@ int plugin_manager_execute_tool(PluginManager *mgr, const ToolCall *tool_call, T
 
     if (rc != 0 || !response) {
         result->tool_call_id = tool_call->id ? strdup(tool_call->id) : NULL;
-        result->result = strdup(interrupt_pending()
+        result->result = strdup(interrupt_requested()
                                     ? "{\"error\": \"interrupted\", \"message\": \"Cancelled by user\"}"
                                     : "Plugin communication failed");
         result->success = 0;

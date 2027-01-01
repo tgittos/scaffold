@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,31 @@ DARRAY_DEFINE(SubagentArray, Subagent)
  * For the current single-threaded CLI design, this is acceptable.
  */
 static SubagentManager *g_subagent_manager = NULL;
+
+/* Guards manager->subagents and every Subagent's mutable fields: the REPL
+ * thread walks and cancels subagents while the executor thread spawns them
+ * and waits on one. One mutex suffices - one manager per process. */
+static pthread_mutex_t g_subagent_mutex;
+static pthread_once_t g_subagent_mutex_once = PTHREAD_ONCE_INIT;
+
+static void init_subagent_mutex(void) { pthread_mutex_init(&g_subagent_mutex, NULL); }
+
+static void subagent_lock(void) {
+    pthread_once(&g_subagent_mutex_once, init_subagent_mutex);
+    pthread_mutex_lock(&g_subagent_mutex);
+}
+
+static void subagent_unlock(void) { pthread_mutex_unlock(&g_subagent_mutex); }
+
+void subagent_manager_lock(SubagentManager *manager) {
+    (void)manager;
+    subagent_lock();
+}
+
+void subagent_manager_unlock(SubagentManager *manager) {
+    (void)manager;
+    subagent_unlock();
+}
 
 const char *subagent_tool_model_for_spawn(const char *model_raw) {
     if (model_raw && strlen(model_raw) > 0)
@@ -89,6 +115,7 @@ void subagent_manager_cleanup(SubagentManager *manager) {
         return;
     }
 
+    subagent_lock();
     for (size_t i = 0; i < manager->subagents.count; i++) {
         Subagent *sub = &manager->subagents.data[i];
 
@@ -109,20 +136,60 @@ void subagent_manager_cleanup(SubagentManager *manager) {
     }
 
     SubagentArray_destroy(&manager->subagents);
+    subagent_unlock();
+}
+
+/* Ctrl+C while subagents run: stop every one and mark it failed so a
+ * subagent_get_status(wait=true) loop returns at once. No completion message
+ * is sent - the turn that would receive it has been cancelled. Returns how
+ * many were stopped. */
+int subagent_cancel_all(SubagentManager *manager) {
+    if (manager == NULL) {
+        return 0;
+    }
+    int cancelled = 0;
+    subagent_lock();
+    for (size_t i = 0; i < manager->subagents.count; i++) {
+        Subagent *sub = &manager->subagents.data[i];
+        if (sub->status != SUBAGENT_STATUS_RUNNING && sub->status != SUBAGENT_STATUS_PENDING) {
+            continue;
+        }
+        kill(sub->pid, SIGTERM);
+        int proc_status = 0;
+        if (waitpid(sub->pid, &proc_status, WNOHANG) == 0) {
+            usleep(SUBAGENT_GRACE_PERIOD_USEC);
+            kill(sub->pid, SIGKILL);
+            waitpid(sub->pid, &proc_status, 0);
+        }
+        /* Non-blocking: a child the subagent left behind can still hold the
+         * pipe open, and this runs on the REPL thread. */
+        read_subagent_output_nonblocking(sub);
+        free(sub->error);
+        sub->error = strdup("Interrupted by user");
+        sub->status = SUBAGENT_STATUS_FAILED;
+        cancelled++;
+    }
+    subagent_unlock();
+    return cancelled;
+}
+
+static Subagent* find_by_id_locked(SubagentManager *manager, const char *subagent_id) {
+    for (size_t i = 0; i < manager->subagents.count; i++) {
+        if (strcmp(manager->subagents.data[i].id, subagent_id) == 0) {
+            return &manager->subagents.data[i];
+        }
+    }
+    return NULL;
 }
 
 Subagent* subagent_find_by_id(SubagentManager *manager, const char *subagent_id) {
     if (manager == NULL || subagent_id == NULL) {
         return NULL;
     }
-
-    for (size_t i = 0; i < manager->subagents.count; i++) {
-        if (strcmp(manager->subagents.data[i].id, subagent_id) == 0) {
-            return &manager->subagents.data[i];
-        }
-    }
-
-    return NULL;
+    subagent_lock();
+    Subagent *sub = find_by_id_locked(manager, subagent_id);
+    subagent_unlock();
+    return sub;
 }
 
 /* True when this subagent has a timeout and has run past it. A timeout of
@@ -143,6 +210,7 @@ int subagent_poll_all(SubagentManager *manager) {
     int changed = 0;
     time_t now = time(NULL);
 
+    subagent_lock();
     for (size_t i = 0; i < manager->subagents.count; i++) {
         Subagent *sub = &manager->subagents.data[i];
 
@@ -179,6 +247,7 @@ int subagent_poll_all(SubagentManager *manager) {
         // result == 0 means still running, no change
     }
 
+    subagent_unlock();
     return changed;
 }
 
@@ -236,7 +305,11 @@ static int register_subagent(SubagentManager *manager, const char id[SUBAGENT_ID
         return -1;
     }
 
-    if (SubagentArray_push(&manager->subagents, new_sub) != 0) {
+    /* Re-check under the lock: the turn may have been cancelled (Ctrl+C)
+     * while the child was being forked. */
+    subagent_lock();
+    if (interrupt_requested() || SubagentArray_push(&manager->subagents, new_sub) != 0) {
+        subagent_unlock();
         free(new_sub.task);
         free(new_sub.context);
         kill(pid, SIGKILL);
@@ -244,6 +317,7 @@ static int register_subagent(SubagentManager *manager, const char id[SUBAGENT_ID
         close(stdout_read_fd);
         return -1;
     }
+    subagent_unlock();
 
     strcpy(subagent_id_out, id);
 
@@ -267,8 +341,14 @@ static size_t subagent_active_count(SubagentManager *manager) {
 static int prefork_setup(SubagentManager *manager, char id_out[SUBAGENT_ID_LENGTH + 1],
                           int stdout_pipefd[2]) {
     if (manager->is_subagent_process) return -1;
-    if (manager->max_subagents <= 0 ||
-        subagent_active_count(manager) >= (size_t)manager->max_subagents) return -1;
+    subagent_lock();
+    /* A Ctrl+C that already cancelled the turn must not spawn a new child. */
+    if (interrupt_requested() || manager->max_subagents <= 0 ||
+        subagent_active_count(manager) >= (size_t)manager->max_subagents) {
+        subagent_unlock();
+        return -1;
+    }
+    subagent_unlock();
 
     generate_subagent_id(id_out);
 
@@ -404,8 +484,10 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
         *error = NULL;
     }
 
-    Subagent *sub = subagent_find_by_id(manager, subagent_id);
+    subagent_lock();
+    Subagent *sub = find_by_id_locked(manager, subagent_id);
     if (sub == NULL) {
+        subagent_unlock();
         *status = SUBAGENT_STATUS_FAILED;
         if (error != NULL) {
             *error = strdup("Subagent not found");
@@ -421,7 +503,13 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
         if (error != NULL && sub->error != NULL) { \
             *error = strdup(sub->error); \
         } \
+        subagent_unlock(); \
         return 0; \
+    } while (0)
+
+    #define SET_ERROR(text) do { \
+        free(sub->error); \
+        sub->error = strdup(text); \
     } while (0)
 
     if (sub->status == SUBAGENT_STATUS_COMPLETED ||
@@ -436,9 +524,9 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
         if (subagent_timed_out(sub, now)) {
             kill(sub->pid, SIGKILL);
             waitpid(sub->pid, NULL, 0);
-            read_subagent_output(sub);
+            read_subagent_output_nonblocking(sub);
             sub->status = SUBAGENT_STATUS_TIMEOUT;
-            sub->error = strdup("Subagent execution timed out");
+            SET_ERROR("Subagent execution timed out");
             subagent_notify_parent(sub, manager->services);
             RETURN_CURRENT_STATE();
         }
@@ -453,31 +541,46 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
             subagent_notify_parent(sub, manager->services);
         } else if (waitpid_result == -1 && errno != ECHILD) {
             sub->status = SUBAGENT_STATUS_FAILED;
-            sub->error = strdup("Failed to check subagent status");
+            SET_ERROR("Failed to check subagent status");
             subagent_notify_parent(sub, manager->services);
         }
         RETURN_CURRENT_STATE();
     }
 
-    while (sub->status == SUBAGENT_STATUS_RUNNING) {
-        if (interrupt_pending()) {
+    /* One lock per step, released across the poll sleep, so the REPL thread's
+     * poll or cancel never waits behind a long subagent_status(wait: true). */
+    for (;;) {
+        sub = find_by_id_locked(manager, subagent_id);
+        if (sub == NULL) {
+            subagent_unlock();
+            *status = SUBAGENT_STATUS_FAILED;
+            if (error != NULL) {
+                *error = strdup("Subagent not found");
+            }
+            return -1;
+        }
+        if (sub->status != SUBAGENT_STATUS_RUNNING) {
+            RETURN_CURRENT_STATE();
+        }
+
+        if (interrupt_requested()) {
             interrupt_acknowledge();
             sub->status = SUBAGENT_STATUS_FAILED;
-            sub->error = strdup("Interrupted by user");
+            SET_ERROR("Interrupted by user");
             kill(sub->pid, SIGTERM);
 
             // Wait with timeout, escalate to SIGKILL if needed
             int proc_status;
-            pid_t result = waitpid(sub->pid, &proc_status, WNOHANG);
-            if (result == 0) {
+            pid_t reaped = waitpid(sub->pid, &proc_status, WNOHANG);
+            if (reaped == 0) {
                 usleep(SUBAGENT_GRACE_PERIOD_USEC);
                 kill(sub->pid, SIGKILL);
                 waitpid(sub->pid, &proc_status, 0);
             }
 
-            read_subagent_output(sub);
-            subagent_notify_parent(sub, manager->services);
-            break;
+            read_subagent_output_nonblocking(sub);
+            /* No completion notice: the user cancelled this turn. */
+            RETURN_CURRENT_STATE();
         }
 
         now = time(NULL);
@@ -485,11 +588,11 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
         if (subagent_timed_out(sub, now)) {
             kill(sub->pid, SIGKILL);
             waitpid(sub->pid, NULL, 0);
-            read_subagent_output(sub);
+            read_subagent_output_nonblocking(sub);
             sub->status = SUBAGENT_STATUS_TIMEOUT;
-            sub->error = strdup("Subagent execution timed out");
+            SET_ERROR("Subagent execution timed out");
             subagent_notify_parent(sub, manager->services);
-            break;
+            RETURN_CURRENT_STATE();
         }
 
         read_subagent_output_nonblocking(sub);
@@ -500,28 +603,21 @@ int subagent_get_status(SubagentManager *manager, const char *subagent_id, int w
         if (waitpid_result == sub->pid) {
             subagent_handle_process_exit(sub, proc_status);
             subagent_notify_parent(sub, manager->services);
-            break;
+            RETURN_CURRENT_STATE();
         } else if (waitpid_result == -1 && errno != ECHILD) {
             sub->status = SUBAGENT_STATUS_FAILED;
-            sub->error = strdup("Failed to check subagent status");
+            SET_ERROR("Failed to check subagent status");
             subagent_notify_parent(sub, manager->services);
-            break;
+            RETURN_CURRENT_STATE();
         }
 
+        subagent_unlock();
         usleep(SUBAGENT_POLL_INTERVAL_USEC);
+        subagent_lock();
     }
 
     #undef RETURN_CURRENT_STATE
-
-    *status = sub->status;
-    if (result != NULL && sub->result != NULL) {
-        *result = strdup(sub->result);
-    }
-    if (error != NULL && sub->error != NULL) {
-        *error = strdup(sub->error);
-    }
-
-    return 0;
+    #undef SET_ERROR
 }
 
 /**

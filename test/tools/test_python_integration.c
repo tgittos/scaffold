@@ -18,6 +18,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static ToolRegistry registry;
@@ -422,6 +423,77 @@ void test_shell_background_returns_task_id(void) {
     services_destroy(services);
 }
 
+/* A foreground command that invokes sleep is refused before it runs when
+ * background tasks are available (the interactive REPL, registered here), and
+ * the error tells the model to use the background task instead. */
+void test_shell_rejects_foreground_sleep(void) {
+    Services* services = services_create_empty();
+    TEST_ASSERT_EQUAL_INT(0, register_background_task_tools(&registry, services));
+    const char* commands[] = {
+        "sleep 30",
+        "sleep 2; echo hi",
+        "cd /tmp && sleep 2",
+        "/bin/sleep 2",
+        "for i in 1 2; do sleep 1; echo $i; done",
+        "sh -c 'sleep 2'",
+        "python3 -c 'import time; time.sleep(2)'",
+        "2>/dev/null sleep 2",
+        "sudo sleep 2",
+        "timeout 5 sleep 2",
+        "nice -n 5 sleep 2",
+    };
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        char args[512];
+        snprintf(args, sizeof(args), "{\"command\": \"%s\"}", commands[i]);
+        ToolResult result = run_shell(args);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, result.success, result.result);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "run_in_background=true"), result.result);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "background task"), result.result);
+        TEST_ASSERT_NULL_MESSAGE(strstr(result.result, "\"timed_out\": true"), result.result);
+        free(result.tool_call_id);
+        free(result.result);
+        python_cleanup_tool_files();
+    }
+    background_tasks_cleanup();
+    services_destroy(services);
+}
+
+/* sleep as an ordinary argument or inside a heredoc body is not an
+ * invocation and still runs. */
+void test_shell_allows_sleep_as_argument(void) {
+    ToolResult result = run_shell("{\"command\": \"echo sleep 2\"}");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result.success, result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "sleep 2"), result.result);
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+
+    char tmp[64];
+    snprintf(tmp, sizeof(tmp), "/tmp/scaffold_heredoc_%d.sh", (int)getpid());
+    unlink(tmp);
+    char args[512];
+    snprintf(args, sizeof(args),
+             "{\"command\": \"cat > %s <<'EOF'\\nsleep 2\\necho hi\\nEOF\"}", tmp);
+    result = run_shell(args);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result.success, result.result);
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+    unlink(tmp);
+}
+
+/* Without background tasks (one-shot, subagents) the advice would not work,
+ * so a foreground sleep is allowed. */
+void test_shell_allows_sleep_without_background_tasks(void) {
+    background_tasks_cleanup();
+    ToolResult result = run_shell("{\"command\": \"sleep 1\"}");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, result.success, result.result);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(result.result, "\"exit_code\": 0"), result.result);
+    free(result.tool_call_id);
+    free(result.result);
+    python_cleanup_tool_files();
+}
+
 // Test that shell tool exit_code propagates to result->success
 void test_shell_tool_exit_code_propagates(void) {
     // Initialize tool files
@@ -562,6 +634,25 @@ static void signal_progress_ready(const char *line) {
 }
 
 /* Creates a unique path that does not exist yet, for a command to create. */
+/* A shell script that sleeps N seconds: shell tool commands that need a slow
+ * process run `sh <path>` so the command line itself does not invoke sleep
+ * (which the shell tool refuses in the foreground). */
+static int make_delay_script(int seconds, char *path, size_t size) {
+    snprintf(path, size, "/tmp/scaffold_delay_XXXXXX");
+    int fd = mkstemp(path);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    fprintf(f, "#!/bin/sh\nexec sleep %d\n", seconds);
+    fclose(f);
+    chmod(path, 0755);
+    return 0;
+}
+
 static int make_sentinel_path(const char *prefix, char *path, size_t size) {
     snprintf(path, size, "/tmp/%s_XXXXXX", prefix);
     int fd = mkstemp(path);
@@ -581,10 +672,14 @@ void test_shell_orphaned_reader_stops_after_join_timeout(void) {
     g_progress_count = 0;
     sys_python_set_progress_sink_for_test(capture_progress);
 
+    char delay[64];
+    TEST_ASSERT_EQUAL_INT(0, make_delay_script(6, delay, sizeof(delay)));
+    char args[256];
+    snprintf(args, sizeof(args), "{\"command\": \"(sh %s; echo orphan_line) & echo start\"}", delay);
     ToolCall call = {
         .id = "sf-orphan",
         .name = "shell",
-        .arguments = "{\"command\": \"(sleep 6; echo orphan_line) & echo start\"}"
+        .arguments = args
     };
     ToolResult result = {0};
     TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
@@ -604,6 +699,7 @@ void test_shell_orphaned_reader_stops_after_join_timeout(void) {
     free(result.tool_call_id);
     free(result.result);
     python_cleanup_tool_files();
+    unlink(delay);
 }
 
 /* The pipeline's subshell outlives a direct kill of sh and touches the
@@ -613,9 +709,11 @@ void test_shell_tool_cancel_kills_process_group(void) {
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
     char sentinel[64];
     TEST_ASSERT_EQUAL_INT(0, make_sentinel_path("sf_cancel", sentinel, sizeof(sentinel)));
+    char delay[64];
+    TEST_ASSERT_EQUAL_INT(0, make_delay_script(4, delay, sizeof(delay)));
     char args[512];
     snprintf(args, sizeof(args),
-             "{\"command\": \"(echo start; sleep 4; touch %s; echo end) | cat\"}", sentinel);
+             "{\"command\": \"(echo start; sh %s; touch %s; echo end) | cat\"}", delay, sentinel);
 
     int ready[2];
     TEST_ASSERT_EQUAL_INT(0, pipe(ready));
@@ -701,9 +799,11 @@ void test_shell_cancel_kills_group_when_kill_is_interrupted(void) {
         "    _shell_kill_tree_real(proc)\n");
     char sentinel[64];
     TEST_ASSERT_EQUAL_INT(0, make_sentinel_path("sf_cancel_retry", sentinel, sizeof(sentinel)));
+    char delay[64];
+    TEST_ASSERT_EQUAL_INT(0, make_delay_script(4, delay, sizeof(delay)));
     char args[512];
     snprintf(args, sizeof(args),
-             "{\"command\": \"(echo start; sleep 4; touch %s) | cat\"}", sentinel);
+             "{\"command\": \"(echo start; sh %s; touch %s) | cat\"}", delay, sentinel);
 
     int ready[2];
     TEST_ASSERT_EQUAL_INT(0, pipe(ready));
@@ -890,9 +990,11 @@ void test_shell_tool_timeout_kills_process_group(void) {
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
     char sentinel[64];
     TEST_ASSERT_EQUAL_INT(0, make_sentinel_path("sf_timeout", sentinel, sizeof(sentinel)));
+    char delay[64];
+    TEST_ASSERT_EQUAL_INT(0, make_delay_script(4, delay, sizeof(delay)));
     char args[512];
     snprintf(args, sizeof(args),
-             "{\"command\": \"(sleep 4; touch %s) | cat\", \"timeout\": 1}", sentinel);
+             "{\"command\": \"(sh %s; touch %s) | cat\", \"timeout\": 1}", delay, sentinel);
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -922,12 +1024,16 @@ void test_shell_tool_ignores_cleared_flag(void) {
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
 
+    char delay[64];
+    TEST_ASSERT_EQUAL_INT(0, make_delay_script(1, delay, sizeof(delay)));
+    char args[128];
+    snprintf(args, sizeof(args), "{\"command\": \"sh %s\"}", delay);
     interrupt_handler_trigger();
     interrupt_clear();
     ToolCall call = {
         .id = "sf-cleared",
         .name = "shell",
-        .arguments = "{\"command\": \"sleep 1\"}"
+        .arguments = args
     };
     ToolResult result = {0};
     TEST_ASSERT_EQUAL_INT(0, execute_python_file_tool_call(&call, &result));
@@ -2321,9 +2427,11 @@ void test_custom_tool_without_module_docstring_is_serial(void) {
     rmdir_recursive(home);
 }
 
+static char g_parallel_shell_args[128];
+
 static void *run_shell_sleep(void *arg) {
     ToolCall call = { .id = "par-shell", .name = "shell",
-                      .arguments = "{\"command\": \"sleep 1\"}" };
+                      .arguments = g_parallel_shell_args };
     ToolResult *result = (ToolResult *)arg;
     execute_python_file_tool_call(&call, result);
     return NULL;
@@ -2332,6 +2440,9 @@ static void *run_shell_sleep(void *arg) {
 void test_parallel_shell_batch_overlaps(void) {
     TEST_ASSERT_EQUAL_INT(0, python_init_tool_files());
     TEST_ASSERT_EQUAL_INT(0, python_load_tool_files());
+    char delay[64];
+    TEST_ASSERT_EQUAL_INT(0, make_delay_script(1, delay, sizeof(delay)));
+    snprintf(g_parallel_shell_args, sizeof(g_parallel_shell_args), "{\"command\": \"sh %s\"}", delay);
 
     enum { N = 3 };
     pthread_t threads[N];
@@ -2355,6 +2466,7 @@ void test_parallel_shell_batch_overlaps(void) {
     TEST_ASSERT_TRUE_MESSAGE(elapsed < 2.2, "three 1s shell calls did not overlap");
 
     python_cleanup_tool_files();
+    unlink(delay);
 }
 
 static int echo_tool_execute(const ToolCall *call, ToolResult *result) {
@@ -2592,6 +2704,9 @@ int main(void) {
     RUN_TEST(test_shell_tool_exit_code_propagates);
     RUN_TEST(test_shell_background_refused_without_repl);
     RUN_TEST(test_shell_background_returns_task_id);
+    RUN_TEST(test_shell_rejects_foreground_sleep);
+    RUN_TEST(test_shell_allows_sleep_as_argument);
+    RUN_TEST(test_shell_allows_sleep_without_background_tasks);
     RUN_TEST(test_shell_reports_progress_lines);
     RUN_TEST(test_shell_progress_survives_nul_byte);
     RUN_TEST(test_shell_normalises_crlf_line_endings);

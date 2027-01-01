@@ -4,9 +4,11 @@
 #include "lib/ui/output_formatter.h"
 #include "lib/tools/messaging_tool.h"
 #include "lib/ipc/message_store.h"
+#include "lib/util/interrupt.h"
 #include "services/services.h"
 #include "util/config.h"
 #include "util/app_home.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -711,6 +713,84 @@ void test_subagent_get_status_nowait_uses_per_subagent_timeout(void) {
     free(error_str);
 
     subagent_manager_cleanup(&manager);
+}
+
+/* Ctrl+C: running subagents are killed, marked failed and not notified. */
+void test_subagent_cancel_all_kills_running_without_notifying(void) {
+    messaging_tool_set_agent_id("parent-cancel");
+    Services* svc = services_create_empty();
+    TEST_ASSERT_NOT_NULL(svc);
+    svc->message_store = g_store;
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 5, 60);
+    manager.services = svc;
+    char id1[SUBAGENT_ID_LENGTH + 1];
+    char id2[SUBAGENT_ID_LENGTH + 1];
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "late", 0, 30000, id1));
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "late", 0, 30000, id2));
+    const pid_t pid1 = manager.subagents.data[0].pid;
+    const pid_t pid2 = manager.subagents.data[1].pid;
+
+    TEST_ASSERT_EQUAL_INT(2, subagent_cancel_all(&manager));
+
+    for (size_t i = 0; i < manager.subagents.count; i++) {
+        TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_FAILED, manager.subagents.data[i].status);
+        TEST_ASSERT_NOT_NULL(manager.subagents.data[i].error);
+        TEST_ASSERT_NOT_NULL(strstr(manager.subagents.data[i].error, "Interrupted by user"));
+    }
+    int st = 0;
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT(-1, waitpid(pid1, &st, WNOHANG));
+    TEST_ASSERT_EQUAL_INT(ECHILD, errno);
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT(-1, waitpid(pid2, &st, WNOHANG));
+    TEST_ASSERT_EQUAL_INT(ECHILD, errno);
+    TEST_ASSERT_EQUAL_INT(0, subagent_poll_all(&manager));
+    size_t msg_count = 0;
+    DirectMessage** msgs = message_receive_direct(g_store, "parent-cancel", 10, &msg_count);
+    TEST_ASSERT_EQUAL_size_t(0, msg_count);
+    direct_message_free_list(msgs, msg_count);
+
+    subagent_manager_cleanup(&manager);
+    svc->message_store = NULL;
+    services_destroy(svc);
+}
+
+/* A waiting subagent_status(wait=true) returns as soon as the interrupt is
+ * raised, killing the subagent instead of waiting for it to finish. */
+void test_subagent_get_status_wait_returns_on_interrupt(void) {
+    messaging_tool_set_agent_id("parent-wait-interrupt");
+    Services* svc = services_create_empty();
+    TEST_ASSERT_NOT_NULL(svc);
+    svc->message_store = g_store;
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 5, 60);
+    manager.services = svc;
+    char id[SUBAGENT_ID_LENGTH + 1];
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "late", 0, 30000, id));
+    interrupt_clear();
+    interrupt_handler_trigger();
+
+    SubagentStatus status = SUBAGENT_STATUS_RUNNING;
+    char* result_str = NULL;
+    char* error_str = NULL;
+    TEST_ASSERT_EQUAL_INT(0, subagent_get_status(&manager, id, 1, &status,
+                                                 &result_str, &error_str));
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_FAILED, status);
+    TEST_ASSERT_NOT_NULL(error_str);
+    TEST_ASSERT_NOT_NULL(strstr(error_str, "Interrupted by user"));
+    free(result_str);
+    free(error_str);
+    interrupt_clear();
+    /* A cancelled wait must not send the parent a completion notice. */
+    size_t msg_count = 0;
+    DirectMessage** msgs = message_receive_direct(g_store, "parent-wait-interrupt", 10, &msg_count);
+    TEST_ASSERT_EQUAL_size_t(0, msg_count);
+    direct_message_free_list(msgs, msg_count);
+
+    subagent_manager_cleanup(&manager);
+    svc->message_store = NULL;
+    services_destroy(svc);
 }
 
 void test_subagent_get_status_wait_uses_per_subagent_timeout(void) {

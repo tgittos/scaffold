@@ -5,6 +5,7 @@
 #include "services/services.h"
 #include "util/app_home.h"
 #include "util/config.h"
+#include "util/interrupt.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,39 @@ void test_cleanup_kills_running_tasks(void) {
     TEST_ASSERT_NULL(take_message());
 }
 
+/* Ctrl+C: every running task is killed and forgotten without a completion
+ * message, and background tasks stay available for the next turn. */
+void test_cancel_all_kills_without_notifying(void) {
+    char id1[BACKGROUND_TASK_ID_MAX];
+    char id2[BACKGROUND_TASK_ID_MAX];
+    start("sleep 30", NULL, id1);
+    start("sleep 30", NULL, id2);
+    TEST_ASSERT_EQUAL_INT(2, background_tasks_cancel_all());
+    TEST_ASSERT_EQUAL_INT(0, background_tasks_poll());
+    char labels[2][64];
+    time_t started[2];
+    TEST_ASSERT_EQUAL_INT(0, background_tasks_snapshot(labels[0], sizeof(labels[0]), started, 2));
+    TEST_ASSERT_NULL(take_message());
+    char id3[BACKGROUND_TASK_ID_MAX];
+    start("true", NULL, id3);
+    TEST_ASSERT_EQUAL_INT(1, poll_until_finished());
+    char* msg = take_message();
+    TEST_ASSERT_NOT_NULL(msg);
+    free(msg);
+}
+
+/* A Ctrl+C that cancelled the turn stops a late start from creating work. */
+void test_start_refused_after_interrupt(void) {
+    interrupt_clear();
+    interrupt_handler_trigger();
+    char id[BACKGROUND_TASK_ID_MAX];
+    char path[PATH_MAX];
+    const char* error = NULL;
+    TEST_ASSERT_EQUAL_INT(-1, background_task_start("true", NULL, id, path, &error));
+    TEST_ASSERT_NOT_NULL(error);
+    interrupt_clear();
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_completion_message_reports_exit_code_and_tail);
@@ -177,5 +211,7 @@ int main(void) {
     RUN_TEST(test_missing_command_fails);
     RUN_TEST(test_registers_task_stop_only);
     RUN_TEST(test_cleanup_kills_running_tasks);
+    RUN_TEST(test_cancel_all_kills_without_notifying);
+    RUN_TEST(test_start_refused_after_interrupt);
     return UNITY_END();
 }
