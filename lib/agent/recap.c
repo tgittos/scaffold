@@ -2,6 +2,7 @@
 #define LOG_MODULE_STR "agent"
 #include "../util/log.h"
 #include "recap.h"
+#include "context_enhancement.h"
 #include "../network/api_common.h"
 #include "../network/api_error.h"
 #include "../network/streaming.h"
@@ -245,10 +246,14 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     int max_tokens = session_response_token_budget(session, prompt);
 
     /* No tools are sent, so the session prompt, which describes them, would
-     * invite tool calls nothing can run. */
+     * invite tool calls nothing can run. The session-times block keeps the
+     * recap aware of restarts; the rest of the dynamic context (repo
+     * snapshot, todos, mode text) is not needed for a plain-text reply. */
+    char* session_times = build_session_times_section(session);
+
     SystemPromptParts sys_parts = {
         .base_prompt = "You are a helpful assistant. Reply in plain text.",
-        .dynamic_context = NULL
+        .dynamic_context = session_times
     };
 
     char* post_data = provider->build_streaming_request_json(
@@ -260,6 +265,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         max_tokens,
         NULL
     );
+    free(session_times);
 
     if (post_data == NULL) {
         ui_notice(UI_ERROR, "Error: Failed to build streaming JSON payload");

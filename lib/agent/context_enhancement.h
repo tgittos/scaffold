@@ -33,6 +33,13 @@ int build_enhanced_prompt_parts(AgentSession* session,
 char* build_repo_snapshot(void);
 
 /**
+ * Build the `# Session Times` block (process start, previous session's last
+ * stored message, and the gap between them). Returns a malloc'd string or
+ * NULL when the session has no start time or is not a user-facing session.
+ */
+char* build_session_times_section(const AgentSession* session);
+
+/**
  * Build a directory tree listing (directories only) up to max_depth.
  * Returns malloc'd string or NULL on failure.
  *

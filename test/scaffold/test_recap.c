@@ -344,6 +344,66 @@ void test_recap_omits_session_system_prompt(void) {
     free(body);
 }
 
+/* The recap's deliberately minimal system prompt still carries the Session
+ * Times block, so a recap knows about restarts, and nothing else of the
+ * dynamic context rides along. */
+void test_recap_includes_session_times(void) {
+    app_home_init(NULL);
+    llm_client_init();
+    char* body = NULL;
+    MockAPIResponse responses[1];
+    memset(responses, 0, sizeof(responses));
+    responses[0].endpoint = "/v1/chat/completions";
+    responses[0].method = "POST";
+    responses[0].response_body = "{}";
+    responses[0].response_code = 200;
+    responses[0].callback = capture_request;
+    responses[0].callback_data = &body;
+
+    MockAPIServer server;
+    memset(&server, 0, sizeof(server));
+    server.port = MOCK_SERVER_DEFAULT_PORT;
+    server.responses = responses;
+    server.response_count = 1;
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_start(&server));
+    TEST_ASSERT_EQUAL_INT(0, mock_api_server_wait_ready(&server, 1000));
+
+    AgentSession session;
+    init_bare_session(&session);
+    append_conversation_message(&session.session_data.conversation, "user", "Hello");
+    session.session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
+    session.session_data.config.api_key = strdup("test-key");
+    session.session_data.config.model = strdup("gpt-4o");
+    session.session_data.config.system_prompt = strdup("TOOLS-PROMPT-MARKER");
+    session.session_data.config.max_tokens_param = "max_tokens";
+    session.mode_name = "repl";
+    session.harness_start_time = time(NULL) - 300;
+    session.previous_session_end = time(NULL) - 900;
+
+    int devnull = open("/dev/null", O_WRONLY);
+    int saved_out = dup(STDOUT_FILENO);
+    dup2(devnull, STDOUT_FILENO);
+    close(devnull);
+    session_generate_recap(&session, 5);
+    fflush(stdout);
+    dup2(saved_out, STDOUT_FILENO);
+    close(saved_out);
+
+    mock_api_server_stop(&server);
+    cleanup_bare_session(&session);
+    llm_client_cleanup();
+    app_home_cleanup();
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(body, "# Session Times"), body);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(body, "scaffold process started at"), body);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(body, "previous session's last stored message"), body);
+    /* The rest of the dynamic context and the tool prompt stay out. */
+    TEST_ASSERT_NULL_MESSAGE(strstr(body, "TOOLS-PROMPT-MARKER"), body);
+    TEST_ASSERT_NULL_MESSAGE(strstr(body, "Your Internal Todo List State"), body);
+    free(body);
+}
+
 /* The request body of a recap run with the given response budget settings. */
 static char* recap_request_body(int max_tokens, int context_window) {
     app_home_init(NULL);
@@ -601,6 +661,7 @@ void test_recap_stream_error_fires_no_hook(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_recap_omits_session_system_prompt);
+    RUN_TEST(test_recap_includes_session_times);
     RUN_TEST(test_recap_uses_the_turn_response_budget);
     RUN_TEST(test_recap_streams_reply_to_post_llm_response_hook);
     RUN_TEST(test_recap_stream_error_fires_no_hook);

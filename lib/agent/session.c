@@ -150,6 +150,15 @@ int session_init(AgentSession* session) {
         snprintf(session->session_id, sizeof(session->session_id), "fallback-%ld", (long)time(NULL));
     }
     conversation_tracker_set_session_id(session->session_id);
+
+    /* Capture when this process started, and when the session before it last
+     * stored a message, before anything of this session is written: the newest
+     * stored message belongs to the previous session when the harness was
+     * restarted. Reported to the model through the "# Session Times" section
+     * of the dynamic context. */
+    session->harness_start_time = time(NULL);
+    session->previous_session_end = conversation_tracker_last_message_time();
+
     tool_result_spill_sweep_stale();
 
     session->polling_config.auto_poll_enabled = 1;
