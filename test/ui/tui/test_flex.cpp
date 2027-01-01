@@ -351,6 +351,68 @@ static void test_random_tree_invariants(void) {
     }
 }
 
+static int g_measures = 0;
+static Size counting_measure(int w) {
+    g_measures++;
+    return {std::min(7, w), 1};
+}
+
+/* Natural sizes are memoised per generation: a second layout of an unchanged
+ * tree measures nothing again, and a changed generation recomputes. */
+static void test_natural_size_memoised_across_layouts(void) {
+    Tree t;
+    LayoutNode& root = t.add(root10());
+    LayoutNode& leaf = t.add({.height = Dim::cells(1)}, &root);
+    leaf.measure = counting_measure;
+    for (LayoutNode& n : t.nodes) n.gen = next_layout_gen();
+    g_measures = 0;
+    compute_layout(root, 10, std::nullopt);
+    const int first = g_measures;
+    TEST_ASSERT_EQUAL_INT(1, first);
+    compute_layout(root, 10, std::nullopt);
+    TEST_ASSERT_EQUAL_INT(first, g_measures);
+    leaf.gen = next_layout_gen();
+    root.gen = next_layout_gen();
+    compute_layout(root, 10, std::nullopt);
+    TEST_ASSERT_EQUAL_INT(first + 1, g_measures);
+}
+
+/* An unchanged subtree laid out into the same box keeps its children's rects
+ * without walking them again. */
+static void test_layout_skips_unchanged_subtree(void) {
+    Tree t;
+    LayoutNode& root = t.add(root10({.direction = FlexDirection::Column}));
+    LayoutNode& a = t.add({.height = Dim::cells(1)}, &root);
+    a.measure = counting_measure;
+    LayoutNode& b = t.add({.height = Dim::cells(1)}, &root);
+    for (LayoutNode& n : t.nodes) n.gen = next_layout_gen();
+    g_measures = 0;
+    compute_layout(root, 10, std::nullopt);
+    TEST_ASSERT_EQUAL_INT(1, g_measures);
+    b.style.height = Dim::cells(3);
+    b.gen = next_layout_gen();
+    root.gen = next_layout_gen();
+    compute_layout(root, 10, std::nullopt);
+    TEST_ASSERT_EQUAL_INT(1, g_measures);
+    assert_rect({0, 0, 10, 1}, a.rect);
+    assert_rect({0, 1, 10, 3}, b.rect);
+    assert_rect({0, 0, 10, 4}, root.rect);
+}
+
+/* Text that overflows a squeezed rect is inside the node's paint bounds, so
+ * a clipped ancestor never skips it. */
+static void test_paint_bounds_cover_text_overflow(void) {
+    Tree t;
+    LayoutNode& root = t.add(root10({.direction = FlexDirection::Column, .height = Dim::cells(1)}));
+    LayoutNode& leaf = t.add({}, &root);
+    leaf.measure = [](int) { return Size{5, 3}; };
+    for (LayoutNode& n : t.nodes) n.gen = next_layout_gen();
+    compute_layout(root, 10, std::nullopt);
+    layout_paint_bounds(root);
+    TEST_ASSERT_EQUAL_INT(3, root.paint_h);
+    TEST_ASSERT_FALSE(root.escapes);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_grow_equal);
@@ -379,5 +441,8 @@ int main(void) {
     RUN_TEST(test_min_beats_max);
     RUN_TEST(test_display_none_zeroes_whole_subtree);
     RUN_TEST(test_random_tree_invariants);
+    RUN_TEST(test_natural_size_memoised_across_layouts);
+    RUN_TEST(test_layout_skips_unchanged_subtree);
+    RUN_TEST(test_paint_bounds_cover_text_overflow);
     return UNITY_END();
 }

@@ -56,16 +56,47 @@ struct LayoutStyle {
 using MeasureFn = std::function<Size(int available_width)>;
 
 struct LayoutNode {
+    /* Memoised natural_size() results: a node is asked with one or two
+     * argument sets per pass and the answers hold until its generation
+     * changes. */
+    struct SizeMemo {
+        uint64_t gen = 0;
+        int aw = 0, pw = 0, ph = 0, fw = 0;
+        Size size;
+    };
     LayoutStyle style;
     std::vector<LayoutNode*> children;
     MeasureFn measure;
     Rect rect;  // border box, root coordinates
     bool dirty = true;
+    /* Generation of this subtree: bumped (on ancestors too) whenever a
+     * node's style, measure or children change. Cached natural sizes, laid
+     * out rects and paint bounds stay valid while it is unchanged. */
+    uint64_t gen = 0;
+    SizeMemo memo[2];
+    int memo_next = 0;
+    /* The last layout: a node whose generation and box match reuses its
+     * children's rects instead of laying them out again. */
+    uint64_t laid_gen = 0;
+    bool laid_definite = false;
+    /* Painted extent relative to the node's rect origin (text can overflow
+     * a squeezed rect downward), cached per generation. An absolutely
+     * positioned child makes the extent unbounded: `escapes`. */
+    int paint_dx = 0, paint_dy = 0, paint_w = 0, paint_h = 0;
+    uint64_t paint_gen = 0;
+    bool escapes = false;
 };
 
 /* Lays out the tree. The root is available_width wide unless its width is
  * set; its height is its content height unless available_height is given. */
 void compute_layout(LayoutNode& root, int available_width, std::optional<int> available_height);
+
+/* A fresh generation for a node whose subtree changed. */
+uint64_t next_layout_gen();
+
+/* Where the node and its descendants may paint, relative to its rect
+ * origin; computed on demand and cached until the generation changes. */
+void layout_paint_bounds(LayoutNode& n);
 
 void mark_dirty(LayoutNode& n);
 

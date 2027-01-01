@@ -10,8 +10,10 @@
 #include "../ui/output_formatter.h"
 #include "../ui/status_line.h"
 #include "../session/token_manager.h"
+#include "../plugin/hook_dispatcher.h"
 #include "../ui/tui/app/ui.h"
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -78,7 +80,42 @@ static char* format_recent_messages_for_recap(const ConversationHistory* history
 typedef struct {
     StreamingContext* ctx;
     LLMProvider* provider;
+    /* The reply as streamed, for the post_llm_response hook. */
+    char* text;
+    size_t text_len;
+    size_t text_cap;
 } RecapSSEUserData;
+
+/* Appends streamed reply text; on allocation failure the reply keeps what it
+ * has so far. */
+static void recap_accumulate_text(RecapSSEUserData* sse_data, const char* text, size_t len) {
+    if (sse_data == NULL || text == NULL || len == 0) {
+        return;
+    }
+    if (len > SIZE_MAX - sse_data->text_len - 1) {
+        return;
+    }
+    size_t needed = sse_data->text_len + len + 1;
+    if (needed > sse_data->text_cap) {
+        size_t cap = sse_data->text_cap ? sse_data->text_cap : 256;
+        while (cap < needed) {
+            if (cap > SIZE_MAX / 2) {
+                cap = needed;
+                break;
+            }
+            cap *= 2;
+        }
+        char* grown = realloc(sse_data->text, cap);
+        if (grown == NULL) {
+            return;
+        }
+        sse_data->text = grown;
+        sse_data->text_cap = cap;
+    }
+    memcpy(sse_data->text + sse_data->text_len, text, len);
+    sse_data->text_len += len;
+    sse_data->text[sse_data->text_len] = '\0';
+}
 
 static void recap_sse_data_callback(const char* data, size_t len, void* user_data) {
     if (data == NULL || len == 0 || user_data == NULL) {
@@ -96,9 +133,9 @@ static void recap_sse_data_callback(const char* data, size_t len, void* user_dat
 }
 
 static void recap_text_callback(const char* text, size_t len, void* user_data) {
-    (void)user_data;
     status_line_set_idle();
     display_streaming_text(text, len);
+    recap_accumulate_text((RecapSSEUserData*)user_data, text, len);
 }
 
 static void recap_thinking_callback(const char* text, size_t len, void* user_data) {
@@ -261,13 +298,6 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         .stall_timeout_seconds = DEFAULT_STREAMING_HTTP_CONFIG.stall_timeout_seconds
     };
 
-    /* Refresh credential before building headers, matching the streaming handler. */
-    char refreshed_key[4096];
-    if (llm_client_refresh_credential(refreshed_key, sizeof(refreshed_key)) == 0) {
-        free(session->session_data.config.api_key);
-        session->session_data.config.api_key = strdup(refreshed_key);
-    }
-
     const char* hdrs[8] = {0};
     if (provider->build_headers) {
         provider->build_headers(provider, session->session_data.config.api_key, hdrs, 8);
@@ -283,6 +313,7 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
     free(post_data);
 
     if (result != 0) {
+        free(sse_user_data.text);
         status_line_set_idle();
         if (provider->cleanup_stream_state != NULL) {
             provider->cleanup_stream_state(provider);
@@ -298,6 +329,15 @@ static int stream_unsaved_reply(AgentSession* session, const char* prompt) {
         return -1;
     }
 
+    /* A finished recap reply reaches plugins as a post_llm_response round with
+     * no tool calls, the way an assistant reply does; a stream that errored
+     * delivers nothing. turn_end belongs to the turn the command runs in (the
+     * executor fires it), so it is not dispatched here. */
+    if (ctx->state != STREAM_STATE_ERROR) {
+        hook_rewrite_post_llm_text(&session->plugin_manager, session,
+                                   &sse_user_data.text, NULL, 0);
+    }
+    free(sse_user_data.text);
     /* A recap is not part of the conversation: its usage reaches only the
      * unsaved turn, never the context-window figures. */
     ui_round_end(ctx->input_tokens, ctx->output_tokens);

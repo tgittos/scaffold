@@ -202,6 +202,25 @@ std::optional<MdListItem> list_item(std::string_view l, bool optimistic) {
 
 bool table_line(std::string_view l) { return !trim(l).empty() && trim(l)[0] == '|'; }
 
+/* `![title](media:<view-id>)` as the whole line: a media view embedded in a
+ * reply. The view id is `<kind>-<n>` (letters, digits, `-`, `_`, `.`), and
+ * anything else — an http image, an empty id, trailing text — is not one. */
+std::optional<MdMedia> media_ref(std::string_view l) {
+    l = trim(l);
+    if (l.size() < 10 || l.substr(0, 2) != "![") return std::nullopt;
+    const size_t open = l.find("](", 2);
+    if (open == std::string_view::npos) return std::nullopt;
+    if (l.back() != ')' || l.size() - 1 <= open + 3) return std::nullopt;
+    const std::string_view target = l.substr(open + 2, l.size() - open - 3);
+    if (target.substr(0, 6) != "media:") return std::nullopt;
+    const std::string_view view = target.substr(6);
+    if (view.empty()) return std::nullopt;
+    for (char c : view) {
+        if (!is_alnum(c) && c != '-' && c != '_' && c != '.') return std::nullopt;
+    }
+    return MdMedia{std::string(view), std::string(l.substr(2, open - 2))};
+}
+
 std::vector<std::string> cells(std::string_view l) {
     l = trim(l);
     if (!l.empty() && l.front() == '|') l.remove_prefix(1);
@@ -356,6 +375,11 @@ void MarkdownStream::line(std::string_view l) {
         emit(MdQuote{parse_inlines(q, optimistic_)});
         return;
     }
+    if (auto m = media_ref(l)) {
+        flush_paragraph();
+        emit(std::move(*m));
+        return;
+    }
     if (table_line(l)) {
         flush_paragraph();
         table_header_ = std::string(l);
@@ -375,8 +399,14 @@ std::optional<MdBlock> MarkdownStream::tail() const {
         if (partial_.empty()) return std::nullopt;
         return MdCodeLine{fence_lang_, partial_, MdCodeLine::Body};
     }
-    MarkdownStream rest = *this;
-    rest.stable_.clear();
+    if (finished_) return std::nullopt;
+    /* Copy only what finish() reads: source_ holds the whole message and
+     * stable_ every committed block, and both grow with the response. */
+    MarkdownStream rest;
+    rest.partial_ = partial_;
+    rest.paragraph_ = paragraph_;
+    rest.table_header_ = table_header_;
+    rest.table_ = table_;
     rest.optimistic_ = true;
     rest.finish();
     if (rest.stable_.empty()) return std::nullopt;

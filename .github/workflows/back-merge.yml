@@ -1,6 +1,8 @@
 # Back-merge workflow for scaffold
-# Keeps master's history (release merges, hotfixes, tags) reachable from
-# develop by opening an auto-merging master -> develop merge-commit PR.
+# Keeps master's hotfix commits reachable from develop by opening an
+# auto-merging master -> develop merge-commit PR. A release merge is skipped:
+# its second parent is the develop commit it merged, its tree is unchanged,
+# and the release tag is on that develop commit, so develop already has it.
 # Rulesets block direct pushes to develop, so the merge must go through a PR.
 
 name: Back-merge
@@ -34,6 +36,12 @@ jobs:
         run: |
           if git merge-base --is-ancestor origin/master origin/develop; then
             echo "develop already contains master"
+            exit 0
+          fi
+          if git rev-parse --verify -q HEAD^2 >/dev/null &&
+             git merge-base --is-ancestor HEAD^2 origin/develop &&
+             git diff --quiet HEAD^2 HEAD; then
+            echo "release merge; nothing to back-merge"
             exit 0
           fi
           PR=$(gh pr list --base develop --head master --state open --json number --jq '.[0].number')

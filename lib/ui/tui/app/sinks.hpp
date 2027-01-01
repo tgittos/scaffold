@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdio>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -27,8 +28,11 @@ private:
     FILE* out_;
     FILE* err_;
     int width_;
-    size_t item_ = 0;     // transcript item being written
-    size_t written_ = 0;  // blocks, or text bytes, of that item already written
+    /* Per transcript item, by seq: the blocks, or the text bytes plus one, that
+     * have been written. An item can be removed after it was written (a closed
+     * media view), leaving an earlier item to grow again, so progress belongs
+     * to the item and not to the call. */
+    std::map<uint64_t, size_t> written_;
     bool wrote_out_ = false, wrote_err_ = false;  // a stream needs a separator before its next item
     std::optional<MdBlock> last_block_;
     HighlightState fence_;

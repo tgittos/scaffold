@@ -48,9 +48,10 @@ endef
 TUI_TEXT_OBJECTS := $(LIBDIR)/ui/tui/text/utf8.o $(LIBDIR)/ui/tui/text/width.o $(LIBDIR)/ui/tui/text/cluster.o $(LIBDIR)/ui/tui/text/text.o $(LIBDIR)/ui/tui/text/text_c.o $(LIBDIR)/ui/tui/text/ansi.o
 TUI_STYLE_OBJECTS := $(LIBDIR)/ui/tui/style/style.o $(LIBDIR)/ui/tui/style/theme.o
 TUI_RENDER_OBJECTS := $(LIBDIR)/ui/tui/term/tty_backend.o $(LIBDIR)/ui/tui/render/cell_buffer.o $(LIBDIR)/ui/tui/render/writer.o $(LIBDIR)/ui/tui/render/differ.o $(LIBDIR)/ui/tui/render/inline_renderer.o $(LIBDIR)/ui/tui/render/fullscreen_renderer.o
+TUI_MEDIA_OBJECTS := $(LIBDIR)/ui/tui/media/kitty_graphics.o $(LIBDIR)/ui/tui/media/frame_host.o
 TUI_CORE_OBJECTS := $(LIBDIR)/ui/tui/core/element.o $(LIBDIR)/ui/tui/core/scheduler.o $(LIBDIR)/ui/tui/core/reconciler.o $(LIBDIR)/ui/tui/layout/flex.o $(LIBDIR)/ui/tui/core/root.o $(LIBDIR)/ui/tui/render/painter.o $(LIBDIR)/ui/tui/testing.o \
-    $(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/input/focus.o $(LIBDIR)/ui/tui/input/keymap.o
-TUI_COMPONENT_OBJECTS := $(LIBDIR)/ui/tui/components/basic.o $(LIBDIR)/ui/tui/components/history.o $(LIBDIR)/ui/tui/components/line_editor.o $(LIBDIR)/ui/tui/components/text_input.o $(LIBDIR)/ui/tui/components/scroll_view.o $(LIBDIR)/ui/tui/components/select_list.o $(LIBDIR)/ui/tui/components/confirm.o $(LIBDIR)/ui/tui/components/table.o $(LIBDIR)/ui/tui/components/highlight.o $(LIBDIR)/ui/tui/components/code_block.o $(LIBDIR)/ui/tui/components/markdown_parse.o $(LIBDIR)/ui/tui/components/markdown.o $(HISTORY_LIB)
+    $(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/input/focus.o $(LIBDIR)/ui/tui/input/keymap.o $(TUI_MEDIA_OBJECTS)
+TUI_COMPONENT_OBJECTS := $(LIBDIR)/ui/tui/components/basic.o $(LIBDIR)/ui/tui/components/media_block.o $(LIBDIR)/ui/tui/components/history.o $(LIBDIR)/ui/tui/components/line_editor.o $(LIBDIR)/ui/tui/components/text_input.o $(LIBDIR)/ui/tui/components/scroll_view.o $(LIBDIR)/ui/tui/components/select_list.o $(LIBDIR)/ui/tui/components/confirm.o $(LIBDIR)/ui/tui/components/table.o $(LIBDIR)/ui/tui/components/highlight.o $(LIBDIR)/ui/tui/components/code_block.o $(LIBDIR)/ui/tui/components/markdown_parse.o $(LIBDIR)/ui/tui/components/markdown.o $(HISTORY_LIB)
 TUI_APP_OBJECTS := $(LIBDIR)/ui/tui/app/reducer.o $(LIBDIR)/ui/tui/app/sinks.o $(LIBDIR)/ui/tui/app/view.o
 VT_SCREEN := $(TESTDIR)/ui/tui/vt_screen.o
 
@@ -66,12 +67,13 @@ $(eval $(call def_test_cxx,vt_screen,ui/tui/test_vt_screen,$(VT_SCREEN) $(TUI_TE
 $(eval $(call def_test_cxx,raw_mode,ui/tui/test_raw_mode,$(LIBDIR)/ui/tui/term/raw_mode.o))
 $(eval $(call def_test_cxx,cell_buffer,ui/tui/test_cell_buffer,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,differ,ui/tui/test_differ,$(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
-$(eval $(call def_test_cxx,renderers,ui/tui/test_renderers,$(VT_SCREEN) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,renderers,ui/tui/test_renderers,$(VT_SCREEN) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS) $(TUI_MEDIA_OBJECTS)))
 $(eval $(call def_test_cxx,flex,ui/tui/test_flex,$(LIBDIR)/ui/tui/layout/flex.o))
 $(eval $(call def_test_cxx,element,ui/tui/test_element,$(LIBDIR)/ui/tui/core/element.o))
 $(eval $(call def_test_cxx,reconciler,ui/tui/test_reconciler,$(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,paint,ui/tui/test_paint,$(VT_SCREEN) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,decoder,ui/tui/test_decoder,$(LIBDIR)/ui/tui/input/decoder.o $(LIBDIR)/ui/tui/text/utf8.o))
+$(eval $(call def_test_cxx,tty_metrics,ui/tui/test_tty_metrics,$(VT_SCREEN) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,focus,ui/tui/test_focus,$(VT_SCREEN) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,basic_components,ui/tui/test_basic_components,$(VT_SCREEN) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,history,ui/tui/test_history,$(LIBDIR)/ui/tui/components/history.o $(HISTORY_LIB)))
@@ -86,6 +88,10 @@ $(eval $(call def_test_cxx,markdown_parse,ui/tui/test_markdown_parse,$(TUI_COMPO
 $(eval $(call def_test_cxx,markdown_render,ui/tui/test_markdown_render,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,app_reducer,ui/tui/test_app_reducer,$(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 $(eval $(call def_test_cxx,app_view,ui/tui/test_app_view,$(VT_SCREEN) $(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,kitty_graphics,ui/tui/test_kitty_graphics,$(LIBDIR)/ui/tui/media/kitty_graphics.o))
+$(eval $(call def_test_cxx,frame_host,ui/tui/test_frame_host,$(TUI_MEDIA_OBJECTS) $(LIBDIR)/ui/tui/render/writer.o $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,media_block,ui/tui/test_media_block,$(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
+$(eval $(call def_test_cxx,frame_host_input,ui/tui/test_frame_host_input,$(VT_SCREEN) $(TUI_APP_OBJECTS) $(TUI_COMPONENT_OBJECTS) $(TUI_CORE_OBJECTS) $(TUI_RENDER_OBJECTS) $(TUI_TEXT_OBJECTS) $(TUI_STYLE_OBJECTS)))
 
 # C callers of the text module (C test, C++ objects, so linked with cosmoc++)
 $(eval $(call def_test,text_c,ui/tui/test_text_c,$(TUI_TEXT_OBJECTS)))
@@ -99,7 +105,7 @@ $(TEST_text_c_TARGET): $(TEST_text_c_OBJECTS)
 $(eval $(call def_test,cli_flags,scaffold/test_cli_flags,))
 $(eval $(call def_test,interrupt,scaffold/test_interrupt,$(LIBDIR)/util/interrupt.c))
 $(eval $(call def_test,process_spawn_check,utils/test_process_spawn_check,$(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c))
-$(eval $(call def_test,process_spawn_shell_capture,utils/test_process_spawn_shell_capture,$(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c))
+$(eval $(call def_test,process_spawn_shell_job,utils/test_process_spawn_shell_job,$(LIBDIR)/util/process_spawn.c $(LIBDIR)/util/interrupt.c))
 $(eval $(call def_test,async_executor,scaffold/test_async_executor,$(LIBDIR)/agent/async_executor.c $(LIBDIR)/util/interrupt.c $(LIBDIR)/util/debug_output.c $(LIBDIR)/util/log.c $(LIBDIR)/ipc/pipe_notifier.c $(TESTDIR)/stubs/scaffold_stub.c $(TESTDIR)/stubs/ui_stub.c))
 $(eval $(call def_test,message_queue,scaffold/test_message_queue,$(LIBDIR)/agent/message_queue.c))
 $(eval $(call def_test,pipe_notifier,utils/test_pipe_notifier,$(LIBDIR)/ipc/pipe_notifier.c))
@@ -127,8 +133,8 @@ $(TEST_cli_flags_TARGET): $(TEST_cli_flags_OBJECTS) $(BUILDDIR)/.scaffold-linked
 $(TEST_process_spawn_check_TARGET): $(TEST_process_spawn_check_OBJECTS)
 	$(CC) -o $@ $(TEST_process_spawn_check_OBJECTS)
 
-$(TEST_process_spawn_shell_capture_TARGET): $(TEST_process_spawn_shell_capture_OBJECTS)
-	$(CC) -o $@ $(TEST_process_spawn_shell_capture_OBJECTS)
+$(TEST_process_spawn_shell_job_TARGET): $(TEST_process_spawn_shell_job_OBJECTS)
+	$(CC) -o $@ $(TEST_process_spawn_shell_job_OBJECTS)
 
 $(TEST_interrupt_TARGET): $(TEST_interrupt_OBJECTS)
 	$(CC) -o $@ $(TEST_interrupt_OBJECTS)
@@ -387,7 +393,6 @@ $(eval $(call def_test_lib,embeddings_service_reinit,llm/test_embeddings_service
 $(eval $(call def_test_lib,model_tools,llm/test_model_tools,))
 $(eval $(call def_test_lib,openai_streaming,llm/test_openai_streaming,))
 $(eval $(call def_test_lib,anthropic_streaming,llm/test_anthropic_streaming,))
-$(eval $(call def_test_lib,codex_provider,llm/test_codex_provider,))
 $(eval $(call def_test_lib,messages_array_bug,network/test_messages_array_bug,))
 $(eval $(call def_test_lib,openai_message_format,network/test_openai_message_format,))
 $(eval $(call def_test_lib,effort_config,network/test_effort_config,))
@@ -445,6 +450,7 @@ $(eval $(call def_test_lib,check_runner,orchestrator/test_check_runner,))
 $(eval $(call def_test_lib,goal_progress,agent/test_goal_progress,))
 $(eval $(call def_test_lib,oneshot_wait,agent/test_oneshot_wait,))
 $(eval $(call def_test_lib,self_section,agent/test_self_section,))
+$(eval $(call def_test_lib,session_configurator,agent/test_session_configurator,))
 $(eval $(call def_test_lib,plugin_protocol,plugin/test_plugin_protocol,))
 $(eval $(call def_test_lib,plugin_manager,plugin/test_plugin_manager,))
 $(eval $(call def_test_lib,hook_dispatcher,plugin/test_hook_dispatcher,))
@@ -483,16 +489,36 @@ $(eval $(call def_test,speaker,plugin/test_speaker,plugins/speak/speaker.c plugi
 $(TEST_speaker_TARGET): $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB)
 	$(CC) -o $@ $(TEST_speaker_OBJECTS) $(CJSON_LIB) $(LIBS_MBEDTLS) $(ZLIB_LIB) -lpthread
 
+# fake_tg stands in for tgk's `tg serve` (protocol 1.3, PNG frames); the media
+# plugin test copies it onto a temp PATH as `tg`. fake_png.h is the 1200x12
+# frame it serves, shared with the test that checks the frame arrives whole.
+# CFLAGS carries -MMD, which would leave a stray a-fake_tg.d in the repo root;
+# the rule lists its own prerequisites, so the dep file goes to /dev/null.
+FAKE_TG_FIXTURE := $(TESTDIR)/plugin/fixtures/media/fake_tg
+$(FAKE_TG_FIXTURE): $(TESTDIR)/plugin/fixtures/media/fake_tg.c $(TESTDIR)/plugin/fixtures/media/fake_png.h | $(CJSON_LIB)
+	$(CC) $(CFLAGS) $(TEST_INCLUDES) -MF /dev/null -o $@ $< $(CJSON_LIB)
+
+# Drives the built out/plugins/media binary against fake_tg, so the plugins
+# target runs first. tg_probe.c is compiled in so the per-platform hint table
+# is testable directly.
+$(eval $(call def_test,media_plugin,plugin/test_media_plugin,))
+TEST_media_plugin_OBJECTS += $(TESTDIR)/plugin/media_tg_probe.o
+$(TESTDIR)/plugin/media_tg_probe.o: plugins/media/tg_probe.c plugins/media/tg_probe.h | $(CJSON_LIB)
+	$(CC) $(CFLAGS) $(TEST_INCLUDES) -c $< -o $@
+$(TEST_media_plugin_TARGET): $(TEST_media_plugin_OBJECTS) $(CJSON_LIB) $(FAKE_TG_FIXTURE) | plugins
+	$(CC) -o $@ $(TEST_media_plugin_OBJECTS) $(CJSON_LIB) -lpthread
+
 # Batch link rule for libagent-linked tests
 LIBAGENT_TESTS := tool_param_dsl json_output output tools_system todo_tool_scope vector_db_tool memory_tool \
     memory_mgmt token_manager conversation_compactor rolling_summary model_tools embeddings_service embeddings_service_reinit \
-    openai_streaming anthropic_streaming codex_provider messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool background_task \
+    openai_streaming anthropic_streaming messages_array_bug openai_message_format mcp_client mcp_config_discovery mcp_sse_parser mcp_negotiation mcp_startup mcp_oauth mcp_signin mcp_oauth_connect mcp_commands subagent_tool background_task \
     incomplete_task_bug conversation conversation_vdb tool_calls_not_stored document_store \
     message_dispatcher message_processor parallel_batch tool_wire_format model_commands effort_config \
     iterative_loop_empty iterative_loop_cancel context_overflow iterative_loop_steering iterative_loop_status iterative_loop_hooks \
     slash_commands plugin_command speak_cancel task_commands agent_commands goal_commands mode_tool problem_tool mode_commands status_line \
     context_mode_injection repo_context oauth_local image_attachment goap_tools orchestrator_tool supervisor_message goap_lifecycle \
-    goap_state check_runner plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap
+    goap_state check_runner plugin_protocol plugin_manager hook_dispatcher plugin_integration turn_end goal_progress oneshot_wait self_section ui_sinks ui_capture recap \
+    session_configurator
 
 $(foreach t,$(LIBAGENT_TESTS),$(eval \
 $$(TEST_$(t)_TARGET): $$(TEST_$(t)_OBJECTS) $$(LIBAGENT) $$(ALL_LIBS) ; \
@@ -591,14 +617,16 @@ check-goal-checks-owner:
 
 # Excluded: HTTP (network), Python (embedded stdlib/init), subagent and background_task (fork/exec),
 # threads (message_poller, async_executor), tools_system/scaffold (python_interpreter_init),
-# recap (uses timeout + SIGPIPE), speak_cancel (forks the plugin, runs a listening socket thread)
+# recap (uses timeout + SIGPIPE), speak_cancel (forks the plugin, runs a listening socket thread),
+# media_plugin (starts the plugin, which spawns fake_tg on a pty), media_tty and repl_tty (pty child processes)
 VALGRIND_EXCLUDED := $(TEST_http_TARGET) $(TEST_http_form_post_TARGET) \
     $(TEST_python_tool_TARGET) $(TEST_python_integration_TARGET) \
     $(TEST_http_python_TARGET) $(TEST_sys_python_TARGET) \
     $(TEST_tools_system_TARGET) $(TEST_scaffold_TARGET) $(TEST_recap_TARGET) \
     $(TEST_subagent_tool_TARGET) $(TEST_background_task_TARGET) $(TEST_message_poller_TARGET) $(TEST_async_executor_TARGET) \
     $(TEST_parallel_batch_TARGET) $(TEST_orchestrator_TARGET) $(TEST_plugin_integration_TARGET) $(TEST_plugin_command_TARGET) $(TEST_speak_cancel_TARGET) $(TEST_turn_end_TARGET) \
-    $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET)
+    $(TEST_oauth_callback_server_TARGET) $(TEST_openai_oauth_provider_TARGET) $(TESTDIR)/test_media_tty \
+    $(TEST_media_plugin_TARGET) $(TESTDIR)/test_repl_tty
 
 VALGRIND_TESTS := $(filter-out $(VALGRIND_EXCLUDED),$(ALL_TEST_TARGETS))
 
@@ -620,4 +648,13 @@ ALL_TEST_TARGETS += $(TEST_repl_tty_TARGET)
 # The voice-capture test starts the built out/plugins/voice-capture, so the plugins target runs first.
 $(TEST_repl_tty_TARGET): $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS) $(PYTHON_DEFAULTS_FILES) | plugins
 	$(CXX) $(LDFLAGS) -o $@ $(TEST_repl_tty_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
+	$(PYTHON_TEST_EMBED)
+
+# Media views on a real pty (C++: reads the screen and the APC graphics
+# commands through VtScreen); a bash-script harness plugin, no binary plugins.
+TEST_media_tty_OBJECTS := $(TESTDIR)/ui/test_media_tty.o $(TESTDIR)/ui/media_tty_child.o $(VT_SCREEN) $(TESTDIR)/mock_api_server.o $(UNITY:.c=.o)
+TEST_media_tty_TARGET := $(TESTDIR)/test_media_tty
+ALL_TEST_TARGETS += $(TEST_media_tty_TARGET)
+$(TEST_media_tty_TARGET): $(TEST_media_tty_OBJECTS) $(LIBAGENT) $(ALL_LIBS) $(PYTHON_DEFAULTS_FILES)
+	$(CXX) $(LDFLAGS) -o $@ $(TEST_media_tty_OBJECTS) $(LIBAGENT) $(LIBS) -lpthread
 	$(PYTHON_TEST_EMBED)

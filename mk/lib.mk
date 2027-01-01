@@ -89,7 +89,6 @@ LIB_LLM_SOURCES := \
     $(LIBDIR)/llm/embeddings.c \
     $(LIBDIR)/llm/embedding_provider.c \
     $(LIBDIR)/llm/embeddings_service.c \
-    $(LIBDIR)/llm/providers/codex_provider.c \
     $(LIBDIR)/llm/providers/openai_provider.c \
     $(LIBDIR)/llm/providers/anthropic_provider.c \
     $(LIBDIR)/llm/providers/local_ai_provider.c \
@@ -191,13 +190,12 @@ LIB_ORCHESTRATOR_SOURCES := \
     $(LIBDIR)/orchestrator/check_runner.c \
     $(LIBDIR)/orchestrator/goal_progress.c
 
-# Auth module (OAuth2 providers, JWT, login orchestration)
+# Auth module (OAuth2 providers, JWT, callback server)
 LIB_AUTH_SOURCES := \
     $(LIBDIR)/auth/jwt_decode.c \
     $(LIBDIR)/auth/openai_oauth_provider.c \
     $(LIBDIR)/auth/oauth_callback_server.c \
-    $(LIBDIR)/auth/oauth_local.c \
-    $(LIBDIR)/auth/openai_login.c
+    $(LIBDIR)/auth/oauth_local.c
 
 # Combined library sources
 LIB_C_SOURCES := $(LIB_IPC_SOURCES) $(LIB_UI_SOURCES) $(LIB_TOOLS_SOURCES) \
@@ -218,9 +216,11 @@ LIB_TUI_SOURCES := $(LIBDIR)/ui/tui/text/utf8.cpp $(LIBDIR)/ui/tui/text/width.cp
     $(LIBDIR)/ui/tui/input/decoder.cpp $(LIBDIR)/ui/tui/term/raw_mode.cpp \
     $(LIBDIR)/ui/tui/input/focus.cpp $(LIBDIR)/ui/tui/input/keymap.cpp \
     $(LIBDIR)/ui/tui/components/basic.cpp \
+    $(LIBDIR)/ui/tui/components/media_block.cpp \
     $(LIBDIR)/ui/tui/components/history.cpp $(LIBDIR)/ui/tui/components/line_editor.cpp $(LIBDIR)/ui/tui/components/text_input.cpp $(LIBDIR)/ui/tui/components/scroll_view.cpp $(LIBDIR)/ui/tui/components/select_list.cpp $(LIBDIR)/ui/tui/components/confirm.cpp $(LIBDIR)/ui/tui/components/table.cpp $(LIBDIR)/ui/tui/components/highlight.cpp $(LIBDIR)/ui/tui/components/code_block.cpp $(LIBDIR)/ui/tui/components/markdown_parse.cpp $(LIBDIR)/ui/tui/components/markdown.cpp \
     $(LIBDIR)/ui/tui/app/reducer.cpp $(LIBDIR)/ui/tui/app/ui.cpp $(LIBDIR)/ui/tui/app/sinks.cpp $(LIBDIR)/ui/tui/app/view.cpp \
-    $(LIBDIR)/ui/tui/app/capture.cpp $(LIBDIR)/ui/tui/app/config_bridge.cpp
+    $(LIBDIR)/ui/tui/app/capture.cpp $(LIBDIR)/ui/tui/app/config_bridge.cpp \
+    $(LIBDIR)/ui/tui/media/kitty_graphics.cpp $(LIBDIR)/ui/tui/media/frame_host.cpp
 
 LIB_CPP_SOURCES := $(LIB_DB_CPP_SOURCES) $(LIB_TUI_SOURCES)
 

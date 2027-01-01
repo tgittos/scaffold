@@ -332,7 +332,7 @@ int tool_batch_execute(ToolBatchContext* ctx,
     int approved_count = 0;
 
     for (int i = 0; i < call_count; i++) {
-        if (interrupt_pending()) {
+        if (interrupt_requested()) {
             interrupt_acknowledge();
             status = -2;
             display_cancellation_message(i, call_count, json_mode);
@@ -356,25 +356,6 @@ int tool_batch_execute(ToolBatchContext* ctx,
         }
 
         int slot = compact ? count : i;
-
-        if (!tool_orchestration_can_spawn_subagent(ctx->orchestration, calls[i].name)) {
-            LOG_DEBUG("Skipping duplicate subagent call %d (id=%s)", i, calls[i].id);
-            fill_error_result(&results[slot], calls[i].id,
-                              "{\"error\": \"duplicate_subagent\", \"message\": "
-                              "\"Only one subagent can be spawned per turn. "
-                              "A subagent was already spawned in this batch.\"}");
-            if (!json_mode) {
-                display_streaming_tool_result(calls[i].id, calls[i].name,
-                                              calls[i].arguments,
-                                              "Duplicate subagent blocked", 0);
-            } else {
-                json_output_tool_result(calls[i].id, results[slot].result, 1);
-            }
-            count++;
-            continue;
-        } else if (strcmp(calls[i].name, "subagent") == 0) {
-            LOG_DEBUG("First subagent call (id=%s)", calls[i].id);
-        }
 
         PreScreenEntry* e = &approved[approved_count++];
         e->call_index = i;
@@ -441,7 +422,7 @@ int tool_batch_execute(ToolBatchContext* ctx,
         }
     } else {
         for (int k = 0; k < approved_count; k++) {
-            if (interrupt_pending()) {
+            if (interrupt_requested()) {
                 fill_error_result(args[k].result, args[k].call->id, TOOL_BATCH_INTERRUPTED_RESULT);
                 if (!json_mode) show_result(args[k].call, args[k].result);
                 continue;
@@ -453,7 +434,7 @@ int tool_batch_execute(ToolBatchContext* ctx,
     free(created);
     free(args);
 
-    if (interrupt_pending()) {
+    if (interrupt_requested()) {
         interrupt_acknowledge();
         status = -2;
     }

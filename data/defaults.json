@@ -8,15 +8,10 @@
   "api_retry_delay_ms": 1000,
   "api_backoff_factor": 2.0,
   "max_subagents": 5,
-  "subagent_timeout": 1800,
+  "subagent_timeout": 3600,
   "shell_max_timeout": 300,
   "check_output_tail_bytes": 8192,
   "enable_streaming": true,
   "json_output_mode": false,
-  "check_updates": true,
-  "tiers": {
-    "simple": "o4-mini",
-    "standard": "gpt-5-mini-2025-08-07",
-    "high": "gpt-5.2-2025-12-11"
-  }
+  "check_updates": true
 }

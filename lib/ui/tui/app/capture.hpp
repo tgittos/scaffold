@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <csignal>
 #include <memory>
 #include <string>
 #include <thread>
@@ -34,9 +35,11 @@ private:
     std::thread reader_;
 };
 
-/* While fd >= 0 a fatal signal first takes the terminal on fd off the
- * alternate screen, so the crash report lands on the main screen. Pass -1 to
- * stop. */
-void restore_screen_on_crash(int fd);
+/* While fd >= 0 a fatal signal first deletes the terminal's kitty images when
+ * *media_images is nonzero, then takes the terminal on fd off the alternate
+ * screen, so the crash report lands on the main screen. The pointer is read
+ * from the signal handler (an async-signal-safe sig_atomic_t load), so it must
+ * outlive the registration. Pass -1 and nullptr to stop. */
+void restore_screen_on_crash(int fd, const volatile sig_atomic_t* media_images);
 
 }  // namespace tui::app

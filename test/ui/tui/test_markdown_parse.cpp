@@ -182,6 +182,41 @@ static void test_heading_closers_and_rule_variants(void) {
     for (size_t i = 1; i < 4; i++) TEST_ASSERT_TRUE(std::holds_alternative<MdRule>(s[i]));
 }
 
+/* `![alt](media:<view>)` on a line of its own is a media block; anything else
+ * that looks close (an http image, an empty or invalid id, extra text on the
+ * line, a ref inside a sentence) stays ordinary text. */
+static void test_media_ref_lines(void) {
+    const std::vector<MdBlock> b = parse_whole("before\n\n![VOO chart](media:chart-1)\n\nafter\n");
+    TEST_ASSERT_EQUAL(3, (int)b.size());
+    const auto* m = std::get_if<MdMedia>(&b[1]);
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_EQUAL_STRING("chart-1", m->view.c_str());
+    TEST_ASSERT_EQUAL_STRING("VOO chart", m->title.c_str());
+
+    /* Bare id, no alt text, trimmed. */
+    const std::vector<MdBlock> bare = parse_whole("  ![ ](media:web_2.x)  \n");
+    const auto* m2 = bare.empty() ? nullptr : std::get_if<MdMedia>(&bare[0]);
+    TEST_ASSERT_NOT_NULL(m2);
+    TEST_ASSERT_EQUAL_STRING("web_2.x", m2->view.c_str());
+
+    for (const char* text : {"![x](https://example.com/a.png)", "![x](media:)", "![x](media:a b)",
+                             "![x](media:chart-1) trailing", "see ![x](media:chart-1)", "![x](media:chart-1"}) {
+        const std::vector<MdBlock> p = parse_whole(text);
+        TEST_ASSERT_TRUE_MESSAGE(!p.empty() && !std::holds_alternative<MdMedia>(p[0]), text);
+    }
+
+    /* A split across appends still parses once the newline arrives. */
+    MarkdownStream s;
+    s.append("![VOO](media:ch");
+    TEST_ASSERT_FALSE(s.tail() && std::holds_alternative<MdMedia>(*s.tail()));
+    s.append("art-1)\n");
+    const std::vector<MdBlock> out = s.take_stable();
+    TEST_ASSERT_EQUAL(1, (int)out.size());
+    const auto* m3 = std::get_if<MdMedia>(&out[0]);
+    TEST_ASSERT_NOT_NULL(m3);
+    TEST_ASSERT_EQUAL_STRING("chart-1", m3->view.c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_fixtures_split_invariant);
@@ -194,6 +229,7 @@ int main(void) {
     RUN_TEST(test_inline_rules);
     RUN_TEST(test_cr_dropped);
     RUN_TEST(test_gaps);
+    RUN_TEST(test_media_ref_lines);
     RUN_TEST(test_adversarial_inlines_are_linear);
     RUN_TEST(test_flanking_and_triple);
     RUN_TEST(test_heading_closers_and_rule_variants);

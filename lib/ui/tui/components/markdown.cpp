@@ -123,6 +123,13 @@ struct BlockElement {
         return Box({.width = Dim::pct(100), .height = Dim::cells(1), .overflow = Overflow::Hidden},
                    {Text({.dim = true, .wrap = TextWrap::Hard}, line)});
     }
+    /* A media block is drawn by the app from the frame host (view.cpp); this
+     * is the text a sink without one prints in its place. */
+    Element operator()(const MdMedia& b) const {
+        const std::string title = b.title.empty() ? b.view : b.title;
+        return Box({.direction = FlexDirection::Column},
+                   {Text({}, "[media: " + title + "]"), Text({}, "graphics not supported in this terminal")});
+    }
     HighlightState* st;
     std::string token;
 };

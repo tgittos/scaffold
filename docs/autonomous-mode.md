@@ -198,7 +198,7 @@ While scaffold is building, use slash commands to watch progress:
 ## Concurrency
 
 - Multiple workers can run in parallel within a goal (up to `max_workers_per_goal`, default 3)
-- A worker is killed if it runs longer than `subagent_timeout` (default 1800s)
+- A worker is killed if it runs longer than `subagent_timeout` (default 3600s, 60 minutes; `0` disables the timeout)
 - Goals execute sequentially by default (the orchestrator advances one at a time)
 - Workers are isolated processes -- they don't share memory with each other
 - Inter-agent communication happens through a SQLite-backed message store

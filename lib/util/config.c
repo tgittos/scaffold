@@ -7,6 +7,7 @@
 #include "../ui/tui/app/ui.h"
 #include <defaults.h>
 #include <cJSON.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,36 @@
 #include <errno.h>
 
 static agent_config_t *g_config = NULL;
+
+/* Substring identifying a Codex backend URL; such model_configs entries
+ * are skipped at load (the Codex provider is removed and not supported).
+ * Kept local
+ * rather than borrowed from llm_provider.h. */
+#define MODEL_CONFIG_CODEX_URL_PATTERN "chatgpt.com/backend-api/codex"
+
+static void free_model_configs(agent_config_t *config)
+{
+    if (!config) return;
+    for (size_t i = 0; i < config->model_config_count; i++) {
+        free(config->model_configs[i].name);
+        free(config->model_configs[i].model);
+        free(config->model_configs[i].api_url);
+    }
+    free(config->model_configs);
+    config->model_configs = NULL;
+    config->model_config_count = 0;
+}
+
+static void free_plugin_unrestricted(agent_config_t *config)
+{
+    if (!config) return;
+    for (size_t i = 0; i < config->plugin_unrestricted_count; i++) {
+        free(config->plugin_unrestricted[i]);
+    }
+    free(config->plugin_unrestricted);
+    config->plugin_unrestricted = NULL;
+    config->plugin_unrestricted_count = 0;
+}
 
 /* Valid "effort" values accepted by providers that support a reasoning-effort
  * knob. Anything else is rejected with a warning and treated as unset. */
@@ -44,9 +75,10 @@ static int config_set_defaults(agent_config_t *config)
     config->effort = NULL;
     config->config_file_path = NULL;
     config->config_loaded = false;
-    config->model_simple = NULL;
-    config->model_standard = NULL;
-    config->model_high = NULL;
+    config->model_configs = NULL;
+    config->model_config_count = 0;
+    config->plugin_unrestricted = NULL;
+    config->plugin_unrestricted_count = 0;
 
     config->api_url = strdup(DEFAULT_API_URL);
     if (!config->api_url) return -1;
@@ -72,15 +104,6 @@ static int config_set_defaults(agent_config_t *config)
     config->enable_streaming = DEFAULT_ENABLE_STREAMING;
     config->json_output_mode = DEFAULT_JSON_OUTPUT_MODE;
     config->check_updates = DEFAULT_CHECK_UPDATES;
-
-    config->model_simple = strdup(DEFAULT_MODEL_SIMPLE);
-    if (!config->model_simple) return -1;
-
-    config->model_standard = strdup(DEFAULT_MODEL_STANDARD);
-    if (!config->model_standard) return -1;
-
-    config->model_high = strdup(DEFAULT_MODEL_HIGH);
-    if (!config->model_high) return -1;
 
     return 0;
 }
@@ -252,6 +275,108 @@ int config_load_from_file(const char *filepath)
         g_config->keybindings_json = new_val;
     }
 
+    item = cJSON_GetObjectItem(json, "model_configs");
+    if (cJSON_IsObject(item)) {
+        model_config_t *entries = NULL;
+        size_t count = 0;
+        size_t capacity = 0;
+        cJSON *child;
+        cJSON_ArrayForEach(child, item) {
+            const char *name = child->string;
+            if (!name) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry: unnamed");
+                continue;
+            }
+            if (!cJSON_IsObject(child)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": not an object", name ? name : "");
+                continue;
+            }
+            cJSON *model_item = cJSON_GetObjectItem(child, "model");
+            cJSON *api_item = cJSON_GetObjectItem(child, "api_url");
+            cJSON *window_item = cJSON_GetObjectItem(child, "context_window");
+            if (!cJSON_IsString(model_item)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": \"model\" is missing or not a string", name ? name : "");
+                continue;
+            }
+            if (api_item && !cJSON_IsString(api_item)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": \"api_url\" is not a string", name ? name : "");
+                continue;
+            }
+            if (window_item && (!cJSON_IsNumber(window_item) || window_item->valueint <= 0)) {
+                LOG_WARN("Ignoring invalid \"model_configs\" entry \"%s\": \"context_window\" is not a positive number", name ? name : "");
+                continue;
+            }
+            if (cJSON_IsString(api_item) && strstr(api_item->valuestring, MODEL_CONFIG_CODEX_URL_PATTERN) != NULL) {
+                LOG_WARN("Ignoring \"model_configs\" entry \"%s\": Codex backend URLs are not supported", name ? name : "");
+                continue;
+            }
+            if (count == capacity) {
+                size_t new_capacity = capacity ? capacity * 2 : 4;
+                model_config_t *grown = realloc(entries, new_capacity * sizeof(*grown));
+                if (!grown) {
+                    for (size_t i = 0; i < count; i++) {
+                        free(entries[i].name);
+                        free(entries[i].model);
+                        free(entries[i].api_url);
+                    }
+                    free(entries);
+                    entries = NULL;
+                    count = 0;
+                    capacity = 0;
+                    break;
+                }
+                entries = grown;
+                capacity = new_capacity;
+            }
+            model_config_t entry;
+            memset(&entry, 0, sizeof(entry));
+            entry.name = strdup(name);
+            entry.model = entry.name ? strdup(model_item->valuestring) : NULL;
+            if (cJSON_IsString(api_item))
+                entry.api_url = (entry.name && entry.model) ? strdup(api_item->valuestring) : NULL;
+            if (!entry.name || !entry.model || (cJSON_IsString(api_item) && !entry.api_url)) {
+                free(entry.name);
+                free(entry.model);
+                free(entry.api_url);
+                continue;
+            }
+            entry.context_window = cJSON_IsNumber(window_item) ? window_item->valueint : 0;
+            entries[count++] = entry;
+        }
+        free_model_configs(g_config);
+        g_config->model_configs = entries;
+        g_config->model_config_count = count;
+    }
+
+    /* plugin_unrestricted: array of plugin executable basenames whose hard
+     * rlimits are unlimited at spawn. Invalid entries are ignored. */
+    item = cJSON_GetObjectItem(json, "plugin_unrestricted");
+    if (cJSON_IsArray(item)) {
+        char **names = NULL;
+        size_t count = 0;
+        cJSON *child;
+        cJSON_ArrayForEach(child, item) {
+            if (!cJSON_IsString(child) || !child->valuestring[0] ||
+                strchr(child->valuestring, '/') != NULL) {
+                LOG_WARN("Ignoring invalid \"plugin_unrestricted\" entry: expected a plugin "
+                         "executable name without '/'");
+                continue;
+            }
+            char **grown = realloc(names, (count + 1) * sizeof(*grown));
+            if (!grown) break;
+            names = grown;
+            char *dup = strdup(child->valuestring);
+            if (!dup) break;
+            names[count++] = dup;
+        }
+        free_plugin_unrestricted(g_config);
+        g_config->plugin_unrestricted = names;
+        g_config->plugin_unrestricted_count = count;
+    } else if (item) {
+        LOG_WARN("Ignoring invalid \"plugin_unrestricted\" value: expected an array of "
+                 "plugin executable names");
+    }
+
     item = cJSON_GetObjectItem(json, "system_prompt");
     if (cJSON_IsString(item)) {
         new_val = strdup(item->valuestring);
@@ -311,8 +436,10 @@ int config_load_from_file(const char *filepath)
     }
 
     item = cJSON_GetObjectItem(json, "subagent_timeout");
-    if (cJSON_IsNumber(item) && item->valueint > 0) {
-        g_config->subagent_timeout = item->valueint;
+    if (cJSON_IsNumber(item) && item->valuedouble >= 0 &&
+        item->valuedouble <= (double)INT_MAX &&
+        item->valuedouble == (double)(int)item->valuedouble) {
+        g_config->subagent_timeout = (int)item->valuedouble;
     }
 
     item = cJSON_GetObjectItem(json, "max_workers_per_goal");
@@ -343,26 +470,6 @@ int config_load_from_file(const char *filepath)
     item = cJSON_GetObjectItem(json, "check_updates");
     if (cJSON_IsBool(item)) {
         g_config->check_updates = cJSON_IsTrue(item);
-    }
-
-    item = cJSON_GetObjectItem(json, "models");
-    if (cJSON_IsObject(item)) {
-        cJSON *child;
-        child = cJSON_GetObjectItem(item, "simple");
-        if (cJSON_IsString(child)) {
-            new_val = strdup(child->valuestring);
-            if (new_val) { free(g_config->model_simple); g_config->model_simple = new_val; }
-        }
-        child = cJSON_GetObjectItem(item, "standard");
-        if (cJSON_IsString(child)) {
-            new_val = strdup(child->valuestring);
-            if (new_val) { free(g_config->model_standard); g_config->model_standard = new_val; }
-        }
-        child = cJSON_GetObjectItem(item, "high");
-        if (cJSON_IsString(child)) {
-            new_val = strdup(child->valuestring);
-            if (new_val) { free(g_config->model_high); g_config->model_high = new_val; }
-        }
     }
 
     (void)config_update_api_key_selection(g_config);
@@ -434,15 +541,34 @@ int config_save_to_file(const char *filepath)
     cJSON_AddBoolToObject(json, "enable_streaming", g_config->enable_streaming);
     cJSON_AddBoolToObject(json, "check_updates", g_config->check_updates);
 
-    cJSON *models = cJSON_CreateObject();
-    if (models) {
-        if (g_config->model_simple)
-            cJSON_AddStringToObject(models, "simple", g_config->model_simple);
-        if (g_config->model_standard)
-            cJSON_AddStringToObject(models, "standard", g_config->model_standard);
-        if (g_config->model_high)
-            cJSON_AddStringToObject(models, "high", g_config->model_high);
-        cJSON_AddItemToObject(json, "models", models);
+    if (g_config->model_config_count > 0 && g_config->model_configs) {
+        cJSON *model_configs = cJSON_CreateObject();
+        if (model_configs) {
+            for (size_t i = 0; i < g_config->model_config_count; i++) {
+                const model_config_t *entry = &g_config->model_configs[i];
+                if (!entry->name || !entry->model) continue;
+                cJSON *entry_json = cJSON_CreateObject();
+                if (!entry_json) continue;
+                cJSON_AddStringToObject(entry_json, "model", entry->model);
+                if (entry->api_url)
+                    cJSON_AddStringToObject(entry_json, "api_url", entry->api_url);
+                if (entry->context_window > 0)
+                    cJSON_AddNumberToObject(entry_json, "context_window", entry->context_window);
+                cJSON_AddItemToObject(model_configs, entry->name, entry_json);
+            }
+            cJSON_AddItemToObject(json, "model_configs", model_configs);
+        }
+    }
+
+    if (g_config->plugin_unrestricted_count > 0 && g_config->plugin_unrestricted) {
+        cJSON *names = cJSON_CreateArray();
+        if (names) {
+            for (size_t i = 0; i < g_config->plugin_unrestricted_count; i++) {
+                if (g_config->plugin_unrestricted[i])
+                    cJSON_AddItemToArray(names, cJSON_CreateString(g_config->plugin_unrestricted[i]));
+            }
+            cJSON_AddItemToObject(json, "plugin_unrestricted", names);
+        }
     }
 
     char *json_string = cJSON_Print(json);
@@ -463,7 +589,7 @@ int config_save_to_file(const char *filepath)
     return (written > 0) ? 0 : -1;
 }
 
-int config_init(void)
+static int config_init_internal(int create_default_file)
 {
     if (g_config) {
         return 0;
@@ -491,7 +617,7 @@ int config_init(void)
         free(config_file);
     }
 
-    if (!config_loaded) {
+    if (!config_loaded && create_default_file) {
         config_generate_default_file();
     }
 
@@ -520,6 +646,16 @@ int config_init(void)
     return 0;
 }
 
+int config_init(void)
+{
+    return config_init_internal(1);
+}
+
+int config_init_existing(void)
+{
+    return config_init_internal(0);
+}
+
 agent_config_t* config_get(void)
 {
     return g_config;
@@ -540,12 +676,11 @@ void config_cleanup(void)
     free(g_config->system_prompt);
     free(g_config->effort);
     free(g_config->config_file_path);
-    free(g_config->model_simple);
-    free(g_config->model_standard);
-    free(g_config->model_high);
     free(g_config->theme);
     free(g_config->color);
     free(g_config->keybindings_json);
+    free_model_configs(g_config);
+    free_plugin_unrestricted(g_config);
 
     free(g_config);
     g_config = NULL;
@@ -599,15 +734,6 @@ int config_set(const char *key, const char *value)
                      new_val);
             free(new_val);
         }
-    } else if (strcmp(key, "model_simple") == 0) {
-        free(g_config->model_simple);
-        g_config->model_simple = new_val;
-    } else if (strcmp(key, "model_standard") == 0) {
-        free(g_config->model_standard);
-        g_config->model_standard = new_val;
-    } else if (strcmp(key, "model_high") == 0) {
-        free(g_config->model_high);
-        g_config->model_high = new_val;
     } else if (strcmp(key, "context_window") == 0) {
         free(new_val);
         if (value) {
@@ -619,6 +745,12 @@ int config_set(const char *key, const char *value)
         if (value) {
             int parsed = atoi(value);
             if (parsed > 0) g_config->tool_result_max_bytes = parsed;
+        }
+    } else if (strcmp(key, "shell_max_timeout") == 0) {
+        free(new_val);
+        if (value) {
+            int parsed = atoi(value);
+            if (parsed > 0) g_config->shell_max_timeout = parsed;
         }
     } else if (strcmp(key, "max_tokens") == 0) {
         free(new_val);
@@ -637,6 +769,20 @@ int config_set(const char *key, const char *value)
         if (value) {
             int parsed = atoi(value);
             if (parsed > 0 && parsed <= 20) g_config->max_workers_per_goal = parsed;
+        }
+    } else if (strcmp(key, "subagent_timeout") == 0) {
+        free(new_val);
+        if (value) {
+            char *end = NULL;
+            errno = 0;
+            long parsed = strtol(value, &end, 10);
+            if (end != value && *end == '\0' && errno == 0 &&
+                parsed >= 0 && parsed <= INT_MAX) {
+                g_config->subagent_timeout = (int)parsed;
+            } else {
+                LOG_WARN("Ignoring invalid \"subagent_timeout\" value %s; expected a non-negative integer",
+                         value);
+            }
         }
     } else {
         free(new_val);
@@ -674,12 +820,6 @@ const char* config_get_string(const char *key)
         return g_config->system_prompt;
     } else if (strcmp(key, "effort") == 0) {
         return g_config->effort;
-    } else if (strcmp(key, "model_simple") == 0) {
-        return g_config->model_simple;
-    } else if (strcmp(key, "model_standard") == 0) {
-        return g_config->model_standard;
-    } else if (strcmp(key, "model_high") == 0) {
-        return g_config->model_high;
     } else if (strcmp(key, "theme") == 0) {
         return g_config->theme;
     } else if (strcmp(key, "color") == 0) {
@@ -756,12 +896,29 @@ const char* config_resolve_model(const char *name)
 {
     if (!name || !g_config) return name;
 
-    if (strcmp(name, "simple") == 0 && g_config->model_simple)
-        return g_config->model_simple;
-    if (strcmp(name, "standard") == 0 && g_config->model_standard)
-        return g_config->model_standard;
-    if (strcmp(name, "high") == 0 && g_config->model_high)
-        return g_config->model_high;
+    const model_config_t *mc = config_find_model_config(name);
+    if (mc) return mc->model;
 
     return name;
+}
+
+const model_config_t *config_find_model_config(const char *name)
+{
+    if (!name || !g_config || !g_config->model_configs) return NULL;
+    for (size_t i = 0; i < g_config->model_config_count; i++) {
+        if (g_config->model_configs[i].name && strcmp(g_config->model_configs[i].name, name) == 0)
+            return &g_config->model_configs[i];
+    }
+    return NULL;
+}
+
+size_t config_model_config_count(void)
+{
+    return g_config ? g_config->model_config_count : 0;
+}
+
+const model_config_t *config_model_config_at(size_t index)
+{
+    if (!g_config || !g_config->model_configs || index >= g_config->model_config_count) return NULL;
+    return &g_config->model_configs[index];
 }

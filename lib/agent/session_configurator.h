@@ -25,10 +25,4 @@ APIType session_configurator_detect_api_type(const char* api_url);
  */
 char *session_configurator_self_section(const PluginManager *mgr, int repl);
 
-/**
- * Free module-level state (e.g. cached db path for credential provider).
- * Safe to call multiple times.
- */
-void session_configurator_cleanup(void);
-
 #endif

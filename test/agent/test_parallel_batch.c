@@ -251,6 +251,31 @@ void test_formerly_gated_tools_run_without_approval(void) {
     free_results(results, 2);
 }
 
+void test_multiple_subagents_in_one_batch_all_run(void) {
+    register_recording_tool(&session.tools, "subagent");
+    g_unprompted_runs = 0;
+
+    ToolCall calls[3] = {
+        make_call("s1", "subagent", "{\"task\": \"a\"}"),
+        make_call("s2", "subagent", "{\"task\": \"b\"}"),
+        make_call("s3", "subagent", "{\"task\": \"c\"}")
+    };
+    ToolResult results[3] = {0};
+    int executed = 0;
+
+    int rc = tool_batch_execute(&batch_ctx, calls, 3, results, NULL, &executed);
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_INT(3, executed);
+    TEST_ASSERT_EQUAL_INT(3, g_unprompted_runs);
+    for (int i = 0; i < 3; i++) {
+        TEST_ASSERT_EQUAL_INT(1, results[i].success);
+    }
+
+    free_calls(calls, 3);
+    free_results(results, 3);
+}
+
 void test_results_in_correct_slots(void) {
     ToolCall calls[2] = {
         make_call("c1", "slow_a", "{\"ms\": 150}"),
@@ -712,6 +737,7 @@ int main(void) {
     RUN_TEST(test_compact_mode_parallel);
     RUN_TEST(test_results_in_correct_slots);
     RUN_TEST(test_formerly_gated_tools_run_without_approval);
+    RUN_TEST(test_multiple_subagents_in_one_batch_all_run);
     RUN_TEST(test_non_thread_safe_falls_back_to_serial);
     RUN_TEST(test_serial_batch_skips_tools_after_interrupt);
     RUN_TEST(test_dispatch_does_not_start_tool_after_interrupt);

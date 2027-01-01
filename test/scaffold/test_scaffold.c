@@ -185,10 +185,9 @@ void test_session_load_config_basic(void) {
     TEST_ASSERT_NOT_NULL(session.session_data.config.model);
     
     // The API URL could be from environment or default - both are valid
-    // Just verify it's a reasonable URL (OpenAI, Anthropic, or Codex format)
+    // Just verify it's a reasonable URL (OpenAI or Anthropic format)
     TEST_ASSERT_TRUE(strstr(session.session_data.config.api_url, "/v1/chat/completions") != NULL ||
-                     strstr(session.session_data.config.api_url, "/v1/messages") != NULL ||
-                     strstr(session.session_data.config.api_url, "/codex/responses") != NULL);
+                     strstr(session.session_data.config.api_url, "/v1/messages") != NULL);
     
     // Model should be set to something reasonable
     TEST_ASSERT_TRUE(strlen(session.session_data.config.model) > 0);
@@ -946,8 +945,9 @@ void test_build_anthropic_json_payload_cache_control_on_tools(void) {
 void test_scaffold_api_type_detection(void) {
     TEST_ASSERT_EQUAL(API_TYPE_OPENAI,
                       session_configurator_detect_api_type("https://api.openai.com/v1/chat/completions"));
-    TEST_ASSERT_EQUAL(API_TYPE_OPENAI,
-                      session_configurator_detect_api_type("https://chatgpt.com/backend-api/codex/responses"));
+    /* Unknown URLs fall through to the local type. */
+    TEST_ASSERT_EQUAL(API_TYPE_LOCAL,
+                      session_configurator_detect_api_type("https://example.invalid/v1/chat/completions"));
     TEST_ASSERT_EQUAL(API_TYPE_ANTHROPIC,
                       session_configurator_detect_api_type("https://api.anthropic.com/v1/messages"));
     TEST_ASSERT_EQUAL(API_TYPE_LOCAL,

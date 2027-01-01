@@ -33,7 +33,7 @@ static void streaming_sse_data_callback(const char* data, size_t len, void* user
         return;
     }
 
-    if (interrupt_pending()) {
+    if (interrupt_requested()) {
         return;
     }
 
@@ -173,13 +173,6 @@ static StreamingContext* streaming_send_once(AgentSession* session,
         .callback_data = ctx,
         .stall_timeout_seconds = DEFAULT_STREAMING_HTTP_CONFIG.stall_timeout_seconds
     };
-
-    /* Refresh credential before building headers if a provider is registered */
-    char refreshed_key[4096];
-    if (llm_client_refresh_credential(refreshed_key, sizeof(refreshed_key)) == 0) {
-        free(session->session_data.config.api_key);
-        session->session_data.config.api_key = strdup(refreshed_key);
-    }
 
     const char* hdrs[8] = {0};
     if (provider->build_headers) {

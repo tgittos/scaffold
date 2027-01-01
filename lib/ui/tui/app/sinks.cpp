@@ -39,27 +39,31 @@ void PlainSink::block(const MdBlock& b) {
 }
 
 void PlainSink::write(const AppState& s) {
-    for (; item_ < s.transcript.size(); item_++, written_ = 0) {
-        const TranscriptItem& it = s.transcript[item_];
+    /* Transcript items are written in seq order as they grow, each from where
+     * the last call left it: a closed media view removes its item and leaves
+     * the one before it at the back of the transcript, so that item's later
+     * lines must still be printed. */
+    for (const TranscriptItem& it : s.transcript) {
+        size_t& written = written_[it.seq];
         if (has_blocks(it.kind)) {
-            if (written_ == 0) last_block_.reset();
-            for (; written_ < it.blocks.size(); written_++) block(it.blocks[written_]);
+            if (written == 0) last_block_.reset();
+            for (; written < it.blocks.size(); written++) block(it.blocks[written]);
         } else if (it.kind == ItemKind::Table) {
-            if (written_ == 0) {
+            if (written == 0) {
                 separate(out_, 1);
                 fputs(render_to_string(Table(*it.table), width_).c_str(), out_);
                 fputc('\n', out_);
-                written_ = 1;
+                written = 1;
             }
-        } else if (it.kind != ItemKind::UserMessage && written_ <= it.text.size()) {
-            /* written_ is the bytes written plus one, so an empty item still
+        } else if (it.kind != ItemKind::UserMessage && written <= it.text.size()) {
+            /* written is the bytes written plus one, so an empty item still
              * writes its blank line; an extension starts after its "\n". */
             /* Warnings and errors are diagnostics: stderr, so a redirected
              * answer holds only the answer. */
             const bool diagnostic = it.kind == ItemKind::Error || (it.kind == ItemKind::Notice && it.level != Level::Info);
             FILE* f = diagnostic || it.err ? err_ : out_;
             std::string_view text = it.text;
-            if (written_ > 0) text.remove_prefix(written_);
+            if (written > 0) text.remove_prefix(written);
             else separate(f, 1);
             size_t start = 0;
             while (start <= text.size()) {
@@ -71,9 +75,8 @@ void PlainSink::write(const AppState& s) {
                 fprintf(f, "%s\n", render_to_string(Text({}, line), width_).c_str());
                 start = nl + 1;
             }
-            written_ = it.text.size() + 1;
+            written = it.text.size() + 1;
         }
-        if (item_ + 1 == s.transcript.size()) break;
     }
     fflush(out_);
     fflush(err_);

@@ -910,7 +910,7 @@ int execute_python_file_tool_call(const ToolCall *tool_call, ToolResult *result)
     // Freeform tool support: if the tool has a match_arg and arguments is not
     // JSON (doesn't start with '{'), treat the raw arguments string as the
     // value of the match_arg parameter, bypassing JSON parsing.  This is how
-    // Codex models send apply_patch — raw patch text without JSON wrapping.
+    // Models send apply_patch — raw patch text without JSON wrapping.
     const char *match_arg = python_tool_get_match_arg(tool_call->name);
     int freeform = (match_arg != NULL && tool_call->arguments != NULL
                     && tool_call->arguments[0] != '\0'

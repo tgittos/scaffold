@@ -196,6 +196,129 @@ static void test_unknown_sequences_dropped(void) {
     TEST_ASSERT_EQUAL_STRING("q", std::get<KeyEvent>(ev[0]).text.c_str());
 }
 
+/* APC strings (kitty graphics replies) and DCS strings are terminal answers:
+ * consumed through their terminator, never delivered as Alt+key. */
+static void test_apc_and_dcs_are_strings(void) {
+    std::vector<InputEvent> ev = decode("\x1b_Gi=31;OK\x1b\\");
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_TRUE(std::holds_alternative<ApcEvent>(ev[0]));
+    TEST_ASSERT_EQUAL_STRING("Gi=31;OK", std::get<ApcEvent>(ev[0]).payload.c_str());
+
+    /* Split across feeds, even inside the terminator. */
+    Decoder d;
+    d.feed("\x1b_Gi=31", 0);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+    d.feed(";OK\x1b", 1);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+    d.feed("\\", 2);
+    ev = d.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_TRUE(std::holds_alternative<ApcEvent>(ev[0]));
+    TEST_ASSERT_EQUAL_STRING("Gi=31;OK", std::get<ApcEvent>(ev[0]).payload.c_str());
+
+    /* BEL also ends an APC string. */
+    ev = decode("\x1b_Ga=t\x07");
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("Ga=t", std::get<ApcEvent>(ev[0]).payload.c_str());
+
+    /* An incomplete APC at the flush timeout is dropped whole. */
+    Decoder f;
+    f.feed("\x1b_Gi=31;OK", 0);
+    f.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, f.take().size());
+    TEST_ASSERT_FALSE(f.deadline().has_value());
+
+    /* DCS is consumed the same way and reports no event. */
+    ev = decode("\x1bP1+r544e\x1b\\x");
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("x", std::get<KeyEvent>(ev[0]).text.c_str());
+
+    Decoder g;
+    g.feed("\x1bP1+r", 0);
+    TEST_ASSERT_EQUAL_UINT(0, g.take().size());
+    g.feed("544e\x1b\\q", 1);
+    ev = g.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("q", std::get<KeyEvent>(ev[0]).text.c_str());
+
+    Decoder h;
+    h.feed("\x1bP1+r544e", 0);
+    h.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, h.take().size());
+}
+
+static void test_da1_reply(void) {
+    std::vector<InputEvent> ev = decode("\x1b[?62;22c");
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_TRUE(std::holds_alternative<Da1Event>(ev[0]));
+
+    /* A ?-prefixed CSI with any other final byte is still dropped. */
+    TEST_ASSERT_EQUAL_UINT(0, decode("\x1b[?25l").size());
+    ev = decode("\x1b[?62;22c\x1b[?25lz");
+    TEST_ASSERT_EQUAL_UINT(2, ev.size());
+    TEST_ASSERT_TRUE(std::holds_alternative<Da1Event>(ev[0]));
+    TEST_ASSERT_EQUAL_STRING("z", std::get<KeyEvent>(ev[1]).text.c_str());
+}
+
+/* A string dropped as incomplete at the flush timeout still has its
+ * terminator on the way: the late ST is swallowed, never decoded as Alt+\. */
+static void test_string_terminator_after_flush_is_swallowed(void) {
+    Decoder d;
+    d.feed("\x1b_Gi=31;OK", 0);
+    d.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+    d.feed("\x1b\\", 600);
+    TEST_ASSERT_EQUAL_UINT(0, d.take().size());
+
+    /* The ST itself may be split across two feeds. */
+    Decoder e;
+    e.feed("\x1b_Gi=31;OK", 0);
+    e.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, e.take().size());
+    e.feed("\x1b", 600);
+    TEST_ASSERT_EQUAL_UINT(0, e.take().size());
+    e.feed("\\", 601);
+    TEST_ASSERT_EQUAL_UINT(0, e.take().size());
+
+    /* BEL ends a flushed APC too. */
+    Decoder b;
+    b.feed("\x1b_Ga=t", 0);
+    b.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, b.take().size());
+    b.feed("\x07", 600);
+    TEST_ASSERT_EQUAL_UINT(0, b.take().size());
+
+    /* A flushed DCS swallows ST as well. */
+    Decoder c;
+    c.feed("\x1bP1+r544e", 0);
+    c.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, c.take().size());
+    c.feed("\x1b\\q", 600);
+    std::vector<InputEvent> ev = c.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("q", std::get<KeyEvent>(ev[0]).text.c_str());
+
+    /* Anything else after the flush is a key as usual. */
+    Decoder x;
+    x.feed("\x1b_Gi=31;OK", 0);
+    x.tick(500);
+    TEST_ASSERT_EQUAL_UINT(0, x.take().size());
+    x.feed("z", 600);
+    ev = x.take();
+    TEST_ASSERT_EQUAL_UINT(1, ev.size());
+    TEST_ASSERT_EQUAL_STRING("z", std::get<KeyEvent>(ev[0]).text.c_str());
+}
+
+/* The kitty graphics probe: a graphics query and a DA1 request in one
+ * write come back as one APC event followed by one DA1 event. */
+static void test_graphics_probe_pair(void) {
+    std::vector<InputEvent> ev = decode("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
+    TEST_ASSERT_EQUAL_UINT(2, ev.size());
+    TEST_ASSERT_TRUE(std::holds_alternative<ApcEvent>(ev[0]));
+    TEST_ASSERT_EQUAL_STRING("Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA", std::get<ApcEvent>(ev[0]).payload.c_str());
+    TEST_ASSERT_TRUE(std::holds_alternative<Da1Event>(ev[1]));
+}
+
 static void test_lone_escape_after_timeout(void) {
     Decoder d;
     d.feed("\x1b", 0);
@@ -265,6 +388,10 @@ int main(void) {
     RUN_TEST(test_paste_split_across_feeds);
     RUN_TEST(test_mouse_and_focus);
     RUN_TEST(test_unknown_sequences_dropped);
+    RUN_TEST(test_apc_and_dcs_are_strings);
+    RUN_TEST(test_da1_reply);
+    RUN_TEST(test_graphics_probe_pair);
+    RUN_TEST(test_string_terminator_after_flush_is_swallowed);
     RUN_TEST(test_lone_escape_after_timeout);
     RUN_TEST(test_split_escape_sequence_is_one_key);
     RUN_TEST(test_split_utf8_waits);

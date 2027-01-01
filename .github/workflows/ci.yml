@@ -3,18 +3,24 @@
 
 name: CI
 
+# No push run on master: a release PR merge's tree already passed CI on the
+# develop push run it was cut from, and the Release workflow's build is the
+# only other thing that happens on master.
+#
 # PRs into master come from develop or hotfix/** branches, whose push runs
 # already report the required check on the PR's head commit.
 on:
   push:
-    branches: [master, develop, 'hotfix/**']
+    branches: [develop, 'hotfix/**']
   pull_request:
     branches: [develop]
+
+permissions:
+  contents: read
 
 jobs:
   ci:
     name: CI
     uses: ./.github/workflows/build.yml
     with:
-      build_command: './scripts/build.sh && ./scripts/run_tests.sh -v'
-      upload_artifact: true
+      build_command: './scripts/build.sh -v && ./scripts/run_tests.sh -v'

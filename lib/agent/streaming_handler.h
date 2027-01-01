@@ -33,8 +33,8 @@ int streaming_process_message(AgentSession* session, LLMProvider* provider,
 /**
  * Execute a single streaming round trip and return the result.
  *
- * Used by the iterative tool loop for providers that require streaming
- * (e.g., Codex Responses API). Returns the response in the same
+ * Used by the iterative tool loop for providers that require streaming.
+ * Returns the response in the same
  * LLMRoundTripResult format as api_round_trip_execute.
  */
 /**

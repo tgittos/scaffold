@@ -37,6 +37,7 @@ std::atomic<bool> g_err_reading{false};
  * follows. */
 char g_err_drained[65536];
 volatile sig_atomic_t g_screen_fd = -1;
+const volatile sig_atomic_t* g_media_images = nullptr;
 
 void remember_err(const char* bytes, size_t n) {
     size_t end = static_cast<size_t>(g_err_tail_end);
@@ -55,6 +56,8 @@ void replay_err_tail() {
 
 void on_fatal(int sig) {
     if (g_screen_fd >= 0) {
+        if (g_media_images && *g_media_images)
+            (void)!::write(g_screen_fd, kDeleteAllImages, sizeof(kDeleteAllImages) - 1);
         (void)!::write(g_screen_fd, kFullscreenOff, sizeof(kFullscreenOff) - 1);
         (void)!::write(g_screen_fd, kInputModesOff, sizeof(kInputModesOff) - 1);
     }
@@ -113,7 +116,10 @@ void close_fd(int& fd) {
 
 }  // namespace
 
-void restore_screen_on_crash(int fd) { g_screen_fd = fd; }
+void restore_screen_on_crash(int fd, const volatile sig_atomic_t* media_images) {
+    g_screen_fd = fd;
+    g_media_images = media_images;
+}
 
 std::unique_ptr<FdCapture> FdCapture::start(OnLines on_lines) {
     std::unique_ptr<FdCapture> c(new FdCapture);

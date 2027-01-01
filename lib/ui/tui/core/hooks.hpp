@@ -145,6 +145,10 @@ struct Instance {
     std::vector<std::unique_ptr<Instance>> children;
     std::vector<std::unique_ptr<HookSlot>> hooks;
     bool dirty = false;
+    bool queued = false;          // in the tree's dirty list
+    bool watched_listed = false;  // in the tree's watched list
+    bool cursor_listed = false;   // in the tree's cursor list
+    bool hooked_listed = false;   // in the tree's hook list
     bool rendered = false;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
     LayoutNode layout;
@@ -152,6 +156,16 @@ struct Instance {
     size_t static_committed = 0;
     std::optional<Point> cursor;
     std::optional<Rect> watched_rect;  // what use_layout_rect() returned on the last render
+    /* Text measurement memo: a leaf is measured at a couple of widths per
+     * layout pass (natural and flexed) and again in content_height(), so a
+     * few entries pay off. Cleared when the element changes. */
+    struct MeasureEntry {
+        const Node* element = nullptr;
+        int width = 0;
+        Size size;
+    };
+    MeasureEntry measures[4];
+    int measure_next = 0;
 
     /* Input: handlers registered by this render; focusable and scope state. */
     std::vector<std::function<bool(const InputEvent&)>> input_handlers;
@@ -275,7 +289,7 @@ public:
     /* Returns a reader of content_height() for this instance's first host on
      * the last laid-out frame, evaluated when called; valid while mounted. */
     std::function<int()> use_content_height();
-    void use_cursor(std::optional<Point> local) { inst_.cursor = local; }
+    void use_cursor(std::optional<Point> local);
 
     /* Input reaches the focused component first, then its ancestors, then
      * the global keymap; a handler returning true stops it. With nothing
@@ -389,20 +403,31 @@ public:
 
     FocusManager& focus() { return focus_; }
     Keymap& keymap() { return keymap_; }
-    void dispatch(const InputEvent& ev);  // focused component, its ancestors, then "global"
+    /* Focused component, its ancestors, then "global". True when a handler or
+     * a global binding consumed the event. */
+    bool dispatch(const InputEvent& ev);
+    bool has_statics() const { return !statics_.empty(); }
+    std::optional<Point> cursor_point();  // where the focused input draws its cursor
+    const std::vector<Instance*>& statics() const { return statics_; }
 
 private:
     friend class Hooks;
+    /* An instance tracked in a list that outlives it: the alive token says
+     * whether the instance is still mounted. */
+    struct Tracked {
+        Instance* inst = nullptr;
+        std::shared_ptr<bool> alive;
+    };
     void mark_dirty(Instance* inst);
+    void invalidate(Instance* inst);
     void reconcile_children(Instance* parent, const std::vector<Element>& elements);
     std::unique_ptr<Instance> mount(const Element& e, Instance* parent);
     void update(Instance* inst, const Element& e);
     void render_component(Instance* inst);
     void unmount(Instance* inst);
-    bool render_dirty(Instance* inst);
-    bool mark_moved(Instance* inst);
+    bool render_dirty();
+    bool mark_moved();
     void rebuild_layout();
-    void flush(Instance* inst);
     void mark_all_dirty(Instance* inst);
     void sync_focus();
     void collect_focus(Instance* inst, Instance* scope_owner, std::vector<std::pair<Instance*, Instance*>>& focusables,
@@ -418,6 +443,13 @@ private:
     Element pending_root_;
     bool root_changed_ = false;
     bool changed_ = false;
+    bool focus_dirty_ = true;
+    bool structure_changed_ = true;
+    std::vector<Tracked> dirty_;    // components to render
+    std::vector<Tracked> watched_;  // components watching use_layout_rect()
+    std::vector<Tracked> cursors_;  // components with a cursor
+    std::vector<Tracked> hooked_;   // components with hook slots, children first
+    std::vector<Instance*> statics_;  // mounted Static nodes
     LayoutNode layout_root_;
     FocusManager focus_;
     Keymap keymap_;

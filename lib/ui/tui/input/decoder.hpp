@@ -27,11 +27,15 @@ private:
     void parse(bool flush);
     size_t parse_one(size_t pos, bool flush);  // bytes consumed; 0 = need more input
 
+    /* What terminator to swallow after a string was dropped at flush. */
+    enum class Swallow { None, Apc, Dcs };
+
     int timeout_;
     std::string buf_;
     int64_t pending_since_ = -1;
     bool in_paste_ = false;
     std::string paste_;
+    Swallow swallow_ = Swallow::None;
     std::vector<InputEvent> out_;
 };
 

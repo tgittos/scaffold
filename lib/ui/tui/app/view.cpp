@@ -5,9 +5,11 @@
 
 #include "../components/basic.hpp"
 #include "../components/markdown.hpp"
+#include "../components/media_block.hpp"
 #include "../components/scroll_view.hpp"
 #include "../components/select_list.hpp"
 #include "../components/text_input.hpp"
+#include "../media/frame_host.hpp"
 #include "../text/text.hpp"
 
 namespace tui::app {
@@ -25,30 +27,70 @@ struct Unit {
     size_t item;
     size_t part;
     size_t offset = 0, length = 0;  // a text line's bytes within the item
+    bool operator==(const Unit&) const = default;
 };
 
-std::vector<Unit> units_of(const AppState& s) {
-    std::vector<Unit> out;
-    for (size_t i = 0; i < s.transcript.size(); i++) {
-        const TranscriptItem& it = s.transcript[i];
-        if (has_blocks(it.kind)) {
-            for (size_t k = 0; k < it.blocks.size(); k++) out.push_back({i, k});
-            continue;
-        }
-        if (it.kind == ItemKind::Table) {
-            out.push_back({i, 0});
-            continue;
-        }
-        size_t start = 0;
-        for (size_t k = 0;; k++) {
-            const size_t nl = it.text.find('\n', start);
-            const size_t end = nl == std::string::npos ? it.text.size() : nl;
-            out.push_back({i, k, start, end - start});
-            if (nl == std::string::npos) break;
-            start = nl + 1;
-        }
+void append_units(const TranscriptItem& it, size_t i, std::vector<Unit>& out) {
+    if (has_blocks(it.kind)) {
+        for (size_t k = 0; k < it.blocks.size(); k++) out.push_back({i, k});
+        return;
     }
-    return out;
+    if (it.kind == ItemKind::Table) {
+        out.push_back({i, 0});
+        return;
+    }
+    size_t start = 0;
+    for (size_t k = 0;; k++) {
+        const size_t nl = it.text.find('\n', start);
+        const size_t end = nl == std::string::npos ? it.text.size() : nl;
+        out.push_back({i, k, start, end - start});
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+}
+
+/* The transcript only grows: items are appended and the last one gains text
+ * or blocks. Units of every earlier item are therefore final, so only the
+ * last item is scanned again each render. */
+struct UnitCache {
+    std::vector<Unit> units;
+    std::vector<uint64_t> seqs;  // seq of each item whose units are final
+    size_t items = 0;            // items whose units are final
+    size_t stable = 0;           // units.size() of those items
+};
+
+void extend_units(UnitCache& c, const AppState& s) {
+    const size_t n = s.transcript.size();
+    /* A media item comes and goes with its view, shifting the items after
+     * it, so the cache only holds while the items it scanned keep their seq
+     * and the transcript has not shrunk. */
+    bool same = n >= c.items && c.seqs.size() == c.items;
+    for (size_t i = 0; same && i < c.items; i++) same = s.transcript[i].seq == c.seqs[i];
+    if (!same) c = UnitCache{};
+    c.units.resize(c.stable);
+    const size_t last = n > 0 ? n - 1 : 0;
+    for (size_t i = c.items; i < last; i++) {
+        append_units(s.transcript[i], i, c.units);
+        c.seqs.push_back(s.transcript[i].seq);
+    }
+    c.items = last;
+    c.stable = c.units.size();
+    for (size_t i = last; i < n; i++) append_units(s.transcript[i], i, c.units);
+}
+
+/* Committed rows are kept in chunks so a frame touches only the chunks it
+ * shows: painting walks the chunk boxes, not every row of a long session. */
+constexpr size_t kChunkRows = 64;
+
+struct RowChunks {
+    std::vector<Element> rows;  // one rendered row per unit
+    std::vector<Element> full;  // complete chunk boxes over rows
+    size_t rendered = 0;        // units already rendered
+};
+
+Element chunk_box(const std::vector<Element>& rows, size_t begin, size_t end) {
+    return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)},
+               std::vector<Element>(rows.begin() + begin, rows.begin() + end));
 }
 
 Element user_line(const std::string& line, TextProps props = {}, const std::string& tag = "") {
@@ -72,6 +114,44 @@ Element text_line(const TranscriptItem& it, const std::string& line) {
     }
 }
 
+/* One media block: a reply's `![title](media:<view>)`, `instance` counting
+ * the blocks of that view before it (the same view may be embedded twice, and
+ * the host places each block separately). Its pixels, focus and geometry tag
+ * belong to the frame host; without one (the plain sink) the block is its
+ * text fallback, drawn by render_block. Empty when the view is not open. */
+Element media_element(const AppState& s, const MediaItem& m, int instance) {
+    MediaBlockProps p;
+    p.title = m.title;
+    p.cols = m.cols;
+    p.rows = m.rows;
+    p.focused = m.focused;
+    p.graphics_supported = false;
+    FrameHost* host = s.media_host;
+    if (host != nullptr) {
+        p.tag = host->block_tag(m.view_id, instance);
+        if (const MediaView* v = host->find_view(m.view_id)) {
+            p.focused = v->focused;
+            p.has_frame = v->generation > 0;
+        }
+        /* Pending counts as supported: the probe resolves within 200 ms and
+         * the block shows `loading…` until then. */
+        p.graphics_supported = host->probe_state() != ProbeState::None;
+    }
+    return MediaBlock(std::move(p), "media:" + m.view_id + "#" + std::to_string(instance));
+}
+
+/* How many answer blocks before unit `i` already embed `view`. */
+int media_instance_of(const AppState& s, const std::vector<Unit>& units, size_t i, const std::string& view) {
+    int n = 0;
+    for (size_t k = 0; k < i; k++) {
+        const TranscriptItem& it = s.transcript[units[k].item];
+        if (it.kind != ItemKind::Answer) continue;
+        const auto* m = std::get_if<MdMedia>(&it.blocks[units[k].part]);
+        if (m != nullptr && m->view == view) n++;
+    }
+    return n;
+}
+
 int margin_between(const AppState& s, const Unit* prev, const Unit& u) {
     if (!prev) return 0;
     const TranscriptItem& a = s.transcript[prev->item];
@@ -92,16 +172,36 @@ Element render_unit(const AppState& s, const std::vector<Unit>& units, size_t i,
     const Unit& u = units[i];
     const TranscriptItem& it = s.transcript[u.item];
     Element e;
+    bool hidden = false;
     if (has_blocks(it.kind)) {
         const MdBlock& b = it.blocks[u.part];
-        const auto* code = std::get_if<MdCodeLine>(&b);
-        if (code && code->pos == MdCodeLine::Open) fences[u.item] = HighlightState{};
-        e = render_block(b, code ? &fences[u.item] : nullptr, token_of(it.kind));
+        if (const auto* m = std::get_if<MdMedia>(&b)) {
+            /* A view is shown only by an answer embedding it: in the thinking
+             * trace (or with no host, where the plain sink has already drawn
+             * the text fallback) it takes no space at all. */
+            if (it.kind != ItemKind::Answer) {
+                hidden = true;
+            } else if (s.media_host == nullptr) {
+                e = render_block(b, nullptr, token_of(it.kind));  // no host: the text fallback
+            } else {
+                const auto it_view = s.media_views.find(m->view);
+                if (it_view == s.media_views.end()) {
+                    hidden = true;  // closed, or never opened
+                } else {
+                    e = media_element(s, it_view->second, media_instance_of(s, units, i, m->view));
+                }
+            }
+        } else {
+            const auto* code = std::get_if<MdCodeLine>(&b);
+            if (code && code->pos == MdCodeLine::Open) fences[u.item] = HighlightState{};
+            e = render_block(b, code ? &fences[u.item] : nullptr, token_of(it.kind));
+        }
     } else if (it.kind == ItemKind::Table) {
         e = Table(*it.table);
     } else {
         e = text_line(it, it.text.substr(u.offset, u.length));
     }
+    if (hidden) return Element{};
     return with_margin(std::move(e), margin_between(s, i > 0 ? &units[i - 1] : nullptr, u));
 }
 
@@ -152,10 +252,10 @@ Element activity_row(const AppState& s) {
     return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line);
 }
 
-/* The running subagents and background tasks. Idle only; the blank row is
- * added by the caller, so the line rests directly on the row below it. */
+/* The running subagents and background tasks, shown whether a turn is busy
+ * or the prompt is idle. The blank row is added by the caller, so the line
+ * rests directly on the row below it. */
 Element agents_row(const AppState& s) {
-    if (s.busy) return nullptr;
     const std::string line = footer_agents(s.status);
     if (line.empty()) return nullptr;
     return Text({.dim = true, .wrap = TextWrap::TruncateEnd}, line);
@@ -194,7 +294,9 @@ int gap(ItemKind prev, ItemKind next) {
 Element render_item(const TranscriptItem& item) {
     AppState one;
     one.transcript.push_back(item);
-    const std::vector<Unit> units = units_of(one);
+    UnitCache cache;
+    extend_units(cache, one);
+    const std::vector<Unit>& units = cache.units;
     Fences fences;
     std::vector<Element> rows;
     for (size_t i = 0; i < units.size(); i++) rows.push_back(render_unit(one, units, i, fences));
@@ -257,7 +359,6 @@ Element App(const AppProps& p, Hooks& h) {
     h.use_store(*p.store, +[](const AppState& s) { return s.revision; });
     const AppState& s = p.store->state();
     auto fences = h.use_ref(std::make_shared<Fences>());
-    auto units = std::make_shared<std::vector<Unit>>(units_of(s));
     Store<AppState>* store = p.store;
 
     /* Fullscreen: nullopt follows the bottom, otherwise the transcript row at
@@ -265,19 +366,58 @@ Element App(const AppProps& p, Hooks& h) {
     const auto [top, set_top] = h.use_state(std::optional<int>{});
     auto metrics = h.use_ref(std::make_shared<ScrollMetrics>());
     /* Units never change once present, so each is rendered once, as Static would. */
-    auto& unit_rows = h.use_ref(std::vector<Element>{});
+    auto& unit_cache = h.use_ref(UnitCache{});
+    extend_units(unit_cache, s);
+    const std::vector<Unit>& units = unit_cache.units;
+    auto& row_chunks = h.use_ref(RowChunks{});
+    /* The committed rows are one cached element, rebuilt only when a unit is
+     * added: an unchanged transcript then skips reconcile, layout and paint
+     * bounds, leaving only the live rows to lay out each frame. */
+    auto& transcript_box = h.use_ref(Element{});
+    if (units.size() < row_chunks.rendered) {
+        row_chunks = RowChunks{};
+        transcript_box.reset();
+    }
 
     std::vector<Element> rows;
     if (p.fullscreen) {
-        for (size_t i = unit_rows.size(); i < units->size(); i++) unit_rows.push_back(render_unit(s, *units, i, *fences));
-        rows = unit_rows;
+        bool dirty = false;
+        while (row_chunks.rendered < units.size()) {
+            row_chunks.rows.push_back(render_unit(s, units, row_chunks.rendered, *fences));
+            row_chunks.rendered++;
+            dirty = true;
+        }
+        /* A media block's frame, focus and layout change without its unit
+         * moving, so its row renders again every pass and the chunk holding
+         * it is rebuilt. */
+        for (size_t i = 0; i < units.size(); i++) {
+            const TranscriptItem& it = s.transcript[units[i].item];
+            if (!has_blocks(it.kind) || !std::holds_alternative<MdMedia>(it.blocks[units[i].part])) continue;
+            row_chunks.rows[i] = render_unit(s, units, i, *fences);
+            const size_t chunk = i / kChunkRows;
+            if ((chunk + 1) * kChunkRows <= row_chunks.rendered && chunk < row_chunks.full.size())
+                row_chunks.full[chunk] =
+                    chunk_box(row_chunks.rows, chunk * kChunkRows, (chunk + 1) * kChunkRows);
+            dirty = true;
+        }
+        if (dirty) {
+            while ((row_chunks.full.size() + 1) * kChunkRows <= row_chunks.rendered) {
+                const size_t begin = row_chunks.full.size() * kChunkRows;
+                row_chunks.full.push_back(chunk_box(row_chunks.rows, begin, begin + kChunkRows));
+            }
+            std::vector<Element> kids = row_chunks.full;
+            const size_t open = row_chunks.full.size() * kChunkRows;
+            if (open < row_chunks.rendered) kids.push_back(chunk_box(row_chunks.rows, open, row_chunks.rendered));
+            transcript_box = Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(kids));
+        }
+        rows.push_back(transcript_box);
     } else {
-        rows.push_back(Static(units->size(), [store, units, fences](size_t i) {
-            return render_unit(store->state(), *units, i, *fences);
+        rows.push_back(Static(units.size(), [store, units = &unit_cache, fences](size_t i) {
+            return render_unit(store->state(), units->units, i, *fences);
         }, "transcript"));
     }
 
-    const Unit* last = units->empty() ? nullptr : &units->back();
+    const Unit* last = units.empty() ? nullptr : &units.back();
     /* The first live row sits one gap below the transcript, as it will once committed. */
     const size_t transcript_rows = rows.size();
     auto live_margin = [&](ItemKind kind) {
@@ -293,7 +433,22 @@ Element App(const AppProps& p, Hooks& h) {
             margin = li.kind == kind && last->item >= s.turn_first_item ? markdown_gap(li.blocks[last->part], *tail)
                                                                         : gap(li.kind, kind);
         }
-        rows.push_back(with_margin(render_block(*tail, nullptr, token_of(kind)), margin));
+        /* An answer that is embedding a view shows the live block as soon as
+         * the line is complete, before it is committed. */
+        Element tail_row;
+        const auto* media_ref = std::get_if<MdMedia>(&*tail);
+        if (media_ref != nullptr) {
+            if (kind == ItemKind::Answer && s.media_host != nullptr) {
+                const auto it_view = s.media_views.find(media_ref->view);
+                if (it_view != s.media_views.end()) {
+                    const int instance = media_instance_of(s, units, units.size(), media_ref->view);
+                    tail_row = media_element(s, it_view->second, instance);
+                }
+            }
+        } else {
+            tail_row = render_block(*tail, nullptr, token_of(kind));
+        }
+        if (tail_row) rows.push_back(with_margin(std::move(tail_row), margin));
     }
     for (const ToolActivity& t : s.tools)
         rows.push_back(with_margin(create(tool_row, ToolRowProps{t}, t.id), live_margin(ItemKind::ToolGroup)));

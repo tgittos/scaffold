@@ -36,14 +36,15 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | `embedding_model` | string | | Model for embeddings |
 | `system_prompt` | string | | Custom system prompt override |
 | `context_window` | number | `8192` | Context window size in tokens |
-| `tool_result_max_bytes` | number | `32768` | Cap on each tool result sent to the model; longer results keep head and tail around an omission marker naming a file with the full output (`$TMPDIR/scaffold-tool-output/<pid>/<tool_call_id>.txt`, deleted when the session ends, or at the next start if the process died) |
+| `tool_result_max_bytes` | number | `32768` | Cap on each tool result sent to the model; longer results keep head and tail around an omission marker naming a file with the full output (`$TMPDIR/scaffold-tool-output/<pid>/<tool_call_id>.txt`, deleted when the session ends, or at the next start if the process died). Also caps the output a REPL `!`/`!!` command streams and shares with the model |
 | `max_tokens` | number | `-1` | Max output tokens (`-1` = unlimited) |
 | `effort` | string | unset | Reasoning effort sent to the provider: `low`, `medium`, `high`, `xhigh`, or `max`. Unset sends nothing; an invalid value is rejected with a warning and behaves as unset. See [Reasoning effort](#reasoning-effort) |
 | `enable_streaming` | boolean | `true` | Enable real-time response streaming |
 | `check_updates` | boolean | `true` | Check for updates on startup |
-| `shell_max_timeout` | number | `300` | Upper bound in seconds on the `shell` tool's `timeout` |
+| `shell_max_timeout` | number | `300` | Upper bound in seconds on the `shell` tool's `timeout`; also bounds a REPL `!`/`!!` command |
 | `check_timeout` | number | `shell_max_timeout` | Seconds a goal's check command may run before it is killed and fails |
 | `check_output_tail_bytes` | number | `8192` | Bytes of output kept from the end of each goal check run |
+| `plugin_unrestricted` | array of strings | `[]` | Plugin executable names (basenames, no `/`) that get unlimited hard resource limits at spawn so they can raise their own soft limits; `media` is always included. Invalid entries, and a value that is not an array, are ignored with a warning. See [Plugins](plugins.md#environment-and-limits) |
 | `mcpServers` | object | none | MCP servers to connect. Read from `~/.local/scaffold/config.json` and from the project's `scaffold.config.json`, and also from the project's `.mcp.json` and `~/.claude.json`; later sources replace same-named servers, and project sources need a one-time trust answer. Each HTTP server may carry an `oauth` object (`clientId`, `clientSecret`, `scope`) for sign-in. See [MCP Servers](mcp.md) |
 
 #### API retry settings
@@ -59,7 +60,7 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `max_subagents` | number | `5` | Maximum concurrent subagents |
-| `subagent_timeout` | number | `1800` | Subagent (worker) timeout in seconds, 1-3600 |
+| `subagent_timeout` | number | `3600` | Subagent (worker) timeout in seconds (60 minutes); `0` disables the timeout, any positive integer up to `INT_MAX` (2147483647) is used as given; larger, negative, fractional or non-numeric values are ignored, leaving the current value (the default) in place |
 | `max_workers_per_goal` | number | `3` | Max workers per GOAP goal (1-20) |
 
 #### Terminal UI settings
@@ -70,27 +71,61 @@ Create a `scaffold.config.json` in your project directory or `~/.local/scaffold/
 | `color` | string | `auto` | Colour depth: `auto`, `never`, `16`, `256` or `truecolor` |
 | `keybindings` | object | | `{"<context>": {"<chord>": "<action>" \| null}}`; `null` unbinds a default. Contexts: `input`, `select`, `scroll`, `global`. In `input`, `enter` is `input.submit` (steers a running turn), `shift+enter`/`alt+enter`/`ctrl+j` are `input.newline`, `tab` is `input.complete` (completes the highlighted slash command; falls through to `focus.next` when no list is shown) and `escape` is `input.dismiss` (hides the slash command list) |
 
-A theme file is `{"extends": "<theme>", "tokens": {"<token>": <style>}}`, where a style is a colour (`"#rrggbb"`, a name such as `"bright_cyan"`, or a 0-255 palette index) or an object with `fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `inverse` and `strikethrough`. Tokens include `accent`, `thinking`, `error`, `warning`, `success`, `prompt`, `user_message_bg`, `heading`, `link`, `code.border` and `syntax.*`. `user_message_bg` is the full-width band behind your own messages in the transcript; the default `#373737` suits a dark terminal, so on a light one set it to a light grey such as `{"bg": "#f0f0f0"}`. At 16 colours a background given as `#rrggbb` or a palette index of 16 or above is not drawn. An unusable theme file, or a binding to an action no context binds, prints a warning and keeps the default.
+A theme file is `{"extends": "<theme>", "tokens": {"<token>": <style>}, "scheme": "dark" | "light", "background": "#rrggbb" | null}`, where a style is a colour (`"#rrggbb"`, a name such as `"bright_cyan"`, or a 0-255 palette index) or an object with `fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `inverse` and `strikethrough`. Tokens include `accent`, `thinking`, `error`, `warning`, `success`, `prompt`, `user_message_bg`, `heading`, `link`, `code.border` and `syntax.*`. `user_message_bg` is the full-width band behind your own messages in the transcript; the default `#373737` suits a dark terminal, so on a light one set it to a light grey such as `{"bg": "#f0f0f0"}`. At 16 colours a background given as `#rrggbb` or a palette index of 16 or above is not drawn. `scheme` (default `"dark"`) and `background` (default `null`) are optional top-level keys inherited through `extends`; `background: null` clears an inherited colour. They describe the theme to media views (`media/theme`), never the terminal itself. An unusable theme file, or a binding to an action no context binds, prints a warning and keeps the default.
 
-#### Model tiers
+#### Model configs
 
-Scaffold supports model tiers that map logical names to specific models. Configure them in the `models` section:
+Named presets for models, in the `model_configs` object of the user config
+(`$SCAFFOLD_HOME/config.json` only; project `scaffold.config.json` does not
+contribute them). The picker lists them in config-file order:
 
 ```json
 {
-  "models": {
-    "simple": "o4-mini",
-    "standard": "gpt-5-mini-2025-08-07",
-    "high": "gpt-5.2-2025-12-11"
+  "model_configs": {
+    "local-qwen": {
+      "model": "qwen3-27b",
+      "api_url": "http://localhost:11434/v1/chat/completions",
+      "context_window": 131072
+    },
+    "openai-frontier": {
+      "model": "gpt-5.2-2025-12-11",
+      "api_url": "https://api.openai.com/v1/chat/completions"
+    },
+    "claude-sonnet": {
+      "model": "claude-sonnet-4-20250514"
+    }
   }
 }
 ```
 
-| Tier | Default | Use case |
-|------|---------|----------|
-| `simple` | `o4-mini` | Fast, lightweight tasks |
-| `standard` | `gpt-5-mini-2025-08-07` | Balanced capability/speed |
-| `high` | `gpt-5.2-2025-12-11` | Most capable, complex reasoning |
+Each entry is keyed by name, matched exactly and case-sensitively, and has:
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `model` | yes | Model ID sent to the provider |
+| `api_url` | no | API URL for this preset; omit to keep the current URL |
+| `context_window` | no | Positive-integer context window for this preset |
+
+Unknown fields in an entry are ignored. An entry that is not an object,
+lacks a string `model`, has a non-string `api_url`, or has a
+non-number/non-positive `context_window` is skipped with a warning and
+never appears in the picker. So is an entry whose `api_url` contains
+`chatgpt.com/backend-api/codex`: that provider is not supported.
+
+`/model <name>` resolves a name to its entry first; anything else is
+treated as a raw model ID. A live pick applies the entry's `model`,
+`api_url` (when set) and `context_window` (when set, otherwise the
+model registry's window for the session), validates the model ID
+against the resulting URL's provider, and writes the top-level `model`,
+`api_url` and `context_window` keys to the config file when it was
+loaded. Registry-derived windows are not written back. `--model` at
+startup applies only the entry's `model`, `api_url` (when set) and
+`context_window` (when set, otherwise the configured `context_window`;
+8192, the not-configured sentinel, is replaced by the registry window
+for the resulting model). Startup does no provider validation and does
+not write the entry back to the config file, and `--context-window`
+wins over the entry's window at startup. A `models` key left in an
+older config file is silently ignored.
 
 ## Environment variables
 
@@ -111,7 +146,6 @@ Scaffold auto-detects your LLM provider from the API URL:
 |-------------|----------|
 | `api.anthropic.com` | Anthropic |
 | `api.openai.com` | OpenAI |
-| `chatgpt.com/backend-api/codex` | Codex (via `--login` OAuth) |
 | `localhost:*` | Local AI (LM Studio, Ollama, etc.) |
 
 ### Using local models
@@ -145,9 +179,8 @@ Set `effort` to pass a reasoning-effort hint to the provider: `low`, `medium`, `
 |----------|-------|
 | Anthropic | `output_config.effort` |
 | OpenAI (chat) | `reasoning_effort` |
-| Codex (Responses API) | `reasoning.effort` |
 
-Leaving it unset sends nothing; the request body is unchanged either way. An unrecognized value is ignored with a warning instead of being sent. There is no per-model override — the `models` section only maps tier names to model IDs.
+Leaving it unset sends nothing; the request body is unchanged either way. An unrecognized value is ignored with a warning instead of being sent. There is no per-model override: `model_configs` entries carry only `model`, `api_url` and `context_window`.
 
 ## Near-limit notice
 
@@ -178,7 +211,19 @@ The built-in `scaffold-docs` skill points scaffold at these docs, which are embe
 
 ## Project-specific prompts (AGENTS.md)
 
-Scaffold reads an `AGENTS.md` file from the current directory and appends it to the system prompt. Use this to give scaffold project-specific context:
+Scaffold reads every `AGENTS.md` that applies to the working directory and appends them to the system prompt. Files are combined broadest first, each introduced by a `## <path>` line naming its source, so the nearest file is the most specific:
+
+1. User-level files, in this order (missing files are skipped):
+   1. `<scaffold home>/AGENTS.md` (default `~/.local/scaffold/AGENTS.md`)
+   2. `~/.agents/AGENTS.md`
+   3. `~/.claude/CLAUDE.md`
+   4. `~/.codex/AGENTS.md`
+   5. `~/.pi/agent/AGENTS.md`
+2. `<dir>/AGENTS.md` for the current directory and its ancestors, outermost first. The walk stops at the nearest git root (inclusive), or at the filesystem root when the current directory is not inside a repository.
+
+A file whose resolved path was already read is skipped, so user-level locations that are symlinks to one dotfiles `AGENTS.md` are read once. At most 32 files are loaded; when that cap binds, user-level files come first and the ancestors nearest the current directory are kept, dropping the outermost ones. `-p`/`--prompt` drops all of them along with the default prompt and skills.
+
+Use it to give scaffold project-specific context:
 
 ```markdown
 # Project: My App
@@ -196,11 +241,11 @@ Scaffold reads an `AGENTS.md` file from the current directory and appends it to 
 
 ### File references
 
-Reference other files in your `AGENTS.md` with `@filename` syntax:
+Reference other files in an `AGENTS.md` with `@filename` syntax:
 
 ```markdown
 See @ARCHITECTURE.md for system design.
 Review @API_SPEC.md for endpoint definitions.
 ```
 
-Referenced files are expanded inline and wrapped in XML tags. Each file is included only once (deduplicated).
+Relative paths are resolved against the directory containing that `AGENTS.md` first, then the current directory. Referenced files are expanded inline and wrapped in XML tags. Within a single file, each referenced path is expanded only once, matched by its literal token spelling.

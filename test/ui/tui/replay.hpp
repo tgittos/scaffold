@@ -61,6 +61,7 @@ public:
         return screen_;
     }
     Root& root() { return root_; }
+    MemoryBackend& backend() { return backend_; }
 
 private:
     int64_t now_ = 0;

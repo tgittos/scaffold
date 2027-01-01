@@ -4,9 +4,11 @@
 #include "lib/ui/output_formatter.h"
 #include "lib/tools/messaging_tool.h"
 #include "lib/ipc/message_store.h"
+#include "lib/util/interrupt.h"
 #include "services/services.h"
 #include "util/config.h"
 #include "util/app_home.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +70,7 @@ static int spawn_mock_subagent(SubagentManager *manager, const char *mock_output
     sub.stdout_pipe[0] = pipefd[0];
     sub.stdout_pipe[1] = -1;
     sub.task = strdup("mock task");
+    sub.timeout_seconds = manager->timeout_seconds;
     sub.start_time = time(NULL);
 
     SubagentArray_push(&manager->subagents, sub);
@@ -102,7 +105,7 @@ void test_subagent_manager_init_defaults(void) {
     TEST_ASSERT_EQUAL_INT(0, (int)manager.subagents.count);
     TEST_ASSERT_EQUAL_INT(0, manager.subagents.count);
     TEST_ASSERT_EQUAL_INT(5, manager.max_subagents);  // Default
-    TEST_ASSERT_EQUAL_INT(1800, manager.timeout_seconds);  // Default
+    TEST_ASSERT_EQUAL_INT(3600, manager.timeout_seconds);  // Default: 60 minutes
     TEST_ASSERT_EQUAL_INT(0, manager.is_subagent_process);
 
     subagent_manager_cleanup(&manager);
@@ -128,18 +131,57 @@ void test_subagent_timeout_from_config(void) {
     TEST_ASSERT_NOT_NULL(cfg);
     int saved = cfg->subagent_timeout;
 
-    cfg->subagent_timeout = 1800;
-    TEST_ASSERT_EQUAL_INT(1800, subagent_timeout_from_config());
+    cfg->subagent_timeout = 3600;
+    TEST_ASSERT_EQUAL_INT(3600, subagent_timeout_from_config());
 
     SubagentManager manager;
     TEST_ASSERT_EQUAL_INT(0, subagent_manager_init_with_config(
         &manager, SUBAGENT_MAX_DEFAULT, subagent_timeout_from_config()));
-    TEST_ASSERT_EQUAL_INT(1800, manager.timeout_seconds);
+    TEST_ASSERT_EQUAL_INT(3600, manager.timeout_seconds);
     subagent_manager_cleanup(&manager);
 
-    /* Out-of-range config values fall back to the compiled-in default. */
+    /* 0 disables the timeout for every subagent. */
     cfg->subagent_timeout = 0;
+    TEST_ASSERT_EQUAL_INT(0, subagent_timeout_from_config());
+
+    /* Long runs are accepted: no upper cap on the configured timeout. */
+    cfg->subagent_timeout = 86400;
+    TEST_ASSERT_EQUAL_INT(86400, subagent_timeout_from_config());
+
+    /* Negative config values fall back to the compiled-in default. */
+    cfg->subagent_timeout = -1;
     TEST_ASSERT_EQUAL_INT(SUBAGENT_TIMEOUT_DEFAULT, subagent_timeout_from_config());
+
+    cfg->subagent_timeout = saved;
+}
+
+void test_subagent_default_timeout_is_one_hour(void) {
+    TEST_ASSERT_EQUAL_INT(3600, SUBAGENT_TIMEOUT_DEFAULT);
+}
+
+void test_subagent_config_set_timeout_zero_is_no_timeout(void) {
+    agent_config_t *cfg = config_get();
+    TEST_ASSERT_NOT_NULL(cfg);
+    int saved = cfg->subagent_timeout;
+
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "0"));
+    TEST_ASSERT_EQUAL_INT(0, config_get_int("subagent_timeout", -1));
+
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "7200"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
+
+    /* Negative values are ignored; the current value stays. */
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "-5"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
+
+    /* Fractions, garbage and out-of-range values are ignored too, not
+     * truncated to 0 (which would silently disable the timeout). */
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "1.5"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "abc"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
+    TEST_ASSERT_EQUAL_INT(0, config_set("subagent_timeout", "2147483648"));
+    TEST_ASSERT_EQUAL_INT(7200, config_get_int("subagent_timeout", -1));
 
     cfg->subagent_timeout = saved;
 }
@@ -167,16 +209,22 @@ void test_subagent_manager_init_clamps_values(void) {
     TEST_ASSERT_EQUAL_INT(20, manager.max_subagents);  // Should be clamped to 20
     subagent_manager_cleanup(&manager);
 
-    // Test clamping timeout (too low)
+    // 0 means no timeout
     result = subagent_manager_init_with_config(&manager, 5, 0);
     TEST_ASSERT_EQUAL_INT(0, result);
-    TEST_ASSERT_EQUAL_INT(SUBAGENT_TIMEOUT_DEFAULT, manager.timeout_seconds);  // Clamped to default
+    TEST_ASSERT_EQUAL_INT(0, manager.timeout_seconds);
     subagent_manager_cleanup(&manager);
 
-    // Test clamping timeout (too high)
+    // A negative timeout falls back to the default
+    result = subagent_manager_init_with_config(&manager, 5, -10);
+    TEST_ASSERT_EQUAL_INT(0, result);
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_TIMEOUT_DEFAULT, manager.timeout_seconds);
+    subagent_manager_cleanup(&manager);
+
+    // No upper clamp on an explicit timeout
     result = subagent_manager_init_with_config(&manager, 5, 7200);
     TEST_ASSERT_EQUAL_INT(0, result);
-    TEST_ASSERT_EQUAL_INT(3600, manager.timeout_seconds);  // Should be clamped to 1 hour
+    TEST_ASSERT_EQUAL_INT(7200, manager.timeout_seconds);
     subagent_manager_cleanup(&manager);
 }
 
@@ -428,6 +476,28 @@ void test_subagent_spawn_respects_max_limit(void) {
     SubagentArray_destroy(&manager.subagents);
 }
 
+void test_subagent_spawn_ignores_completed(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 2, 300);  // Max 2 concurrent
+    char id[SUBAGENT_ID_LENGTH + 1];
+
+    // Two finished subagents retained for status lookups must not
+    // consume the concurrent-spawn budget.
+    Subagent done1 = {0};
+    Subagent done2 = {0};
+    done1.status = SUBAGENT_STATUS_COMPLETED;
+    done2.status = SUBAGENT_STATUS_FAILED;
+    SubagentArray_push(&manager.subagents, done1);
+    SubagentArray_push(&manager.subagents, done2);
+
+    int result = subagent_spawn(&manager, "test task", NULL, NULL, NULL, id);
+    TEST_ASSERT_EQUAL_INT(0, result);
+    TEST_ASSERT_EQUAL_INT(3, (int)manager.subagents.count);
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_RUNNING, manager.subagents.data[2].status);
+
+    subagent_manager_cleanup(&manager);
+}
+
 void test_subagent_spawn_basic(void) {
     SubagentManager manager;
     subagent_manager_init_with_config(&manager, SUBAGENT_MAX_DEFAULT, SUBAGENT_TIMEOUT_DEFAULT);
@@ -456,6 +526,7 @@ void test_subagent_spawn_basic(void) {
     TEST_ASSERT_EQUAL_STRING("test task", sub->task);
     TEST_ASSERT_NULL(sub->context);
     TEST_ASSERT_TRUE(sub->start_time > 0);
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_TIMEOUT_DEFAULT, sub->timeout_seconds);  // Inherits manager
 
     // Let the process complete (it will fail since --subagent isn't handled)
     usleep(100000);  // 100ms
@@ -558,6 +629,192 @@ void test_subagent_spawn_and_poll(void) {
     TEST_ASSERT_TRUE(sub->status == SUBAGENT_STATUS_FAILED ||
                      sub->status == SUBAGENT_STATUS_COMPLETED ||
                      sub->status == SUBAGENT_STATUS_RUNNING);
+
+    subagent_manager_cleanup(&manager);
+}
+
+void test_subagent_spawn_with_timeout_override(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, SUBAGENT_MAX_DEFAULT, 1800);
+    char id[SUBAGENT_ID_LENGTH + 1];
+
+    /* Negative override inherits the manager's timeout. */
+    TEST_ASSERT_EQUAL_INT(0, subagent_spawn_with_timeout(
+        &manager, "task inherit", NULL, NULL, NULL, -1, id));
+    TEST_ASSERT_EQUAL_INT(1800, manager.subagents.data[0].timeout_seconds);
+
+    /* 0 removes the timeout for that subagent only. */
+    TEST_ASSERT_EQUAL_INT(0, subagent_spawn_with_timeout(
+        &manager, "task forever", NULL, NULL, NULL, 0, id));
+    TEST_ASSERT_EQUAL_INT(0, manager.subagents.data[1].timeout_seconds);
+
+    /* Any positive value is accepted, including past the old 1-hour cap. */
+    TEST_ASSERT_EQUAL_INT(0, subagent_spawn_with_timeout(
+        &manager, "task long", NULL, NULL, NULL, 7200, id));
+    TEST_ASSERT_EQUAL_INT(7200, manager.subagents.data[2].timeout_seconds);
+    TEST_ASSERT_EQUAL_INT(1800, manager.timeout_seconds);  // Manager default unchanged
+
+    usleep(200000);  // Let spawned processes complete
+    subagent_manager_cleanup(&manager);
+}
+
+void test_subagent_poll_uses_per_subagent_timeout(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 5, 1);  // Manager timeout: 1s
+    char id[SUBAGENT_ID_LENGTH + 1];
+
+    // Mock subagent still running 5s from now
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "still working", 0, 5000, id));
+    Subagent *sub = subagent_find_by_id(&manager, id);
+    TEST_ASSERT_NOT_NULL(sub);
+
+    // timeout 0 = no timeout: not killed even long past the manager's timeout
+    sub->timeout_seconds = 0;
+    sub->start_time = time(NULL) - 3600;
+    TEST_ASSERT_EQUAL_INT(0, subagent_poll_all(&manager));
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_RUNNING, sub->status);
+
+    // Its own timeout is honoured regardless of the manager's
+    sub->timeout_seconds = 60;
+    TEST_ASSERT_EQUAL_INT(1, subagent_poll_all(&manager));
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_TIMEOUT, sub->status);
+
+    subagent_manager_cleanup(&manager);
+}
+
+void test_subagent_get_status_nowait_uses_per_subagent_timeout(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 5, 1);  // Manager timeout: 1s
+    char id[SUBAGENT_ID_LENGTH + 1];
+
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "still working", 0, 5000, id));
+    Subagent *sub = subagent_find_by_id(&manager, id);
+    TEST_ASSERT_NOT_NULL(sub);
+
+    sub->timeout_seconds = 0;
+    sub->start_time = time(NULL) - 3600;
+
+    SubagentStatus status;
+    char *result_str = NULL;
+    char *error_str = NULL;
+    TEST_ASSERT_EQUAL_INT(0, subagent_get_status(&manager, id, 0, &status,
+                                                 &result_str, &error_str));
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_RUNNING, status);
+    free(result_str);
+    free(error_str);
+    result_str = NULL;
+    error_str = NULL;
+
+    sub->timeout_seconds = 60;
+    TEST_ASSERT_EQUAL_INT(0, subagent_get_status(&manager, id, 0, &status,
+                                                 &result_str, &error_str));
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_TIMEOUT, status);
+    free(result_str);
+    free(error_str);
+
+    subagent_manager_cleanup(&manager);
+}
+
+/* Ctrl+C: running subagents are killed, marked failed and not notified. */
+void test_subagent_cancel_all_kills_running_without_notifying(void) {
+    messaging_tool_set_agent_id("parent-cancel");
+    Services* svc = services_create_empty();
+    TEST_ASSERT_NOT_NULL(svc);
+    svc->message_store = g_store;
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 5, 60);
+    manager.services = svc;
+    char id1[SUBAGENT_ID_LENGTH + 1];
+    char id2[SUBAGENT_ID_LENGTH + 1];
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "late", 0, 30000, id1));
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "late", 0, 30000, id2));
+    const pid_t pid1 = manager.subagents.data[0].pid;
+    const pid_t pid2 = manager.subagents.data[1].pid;
+
+    TEST_ASSERT_EQUAL_INT(2, subagent_cancel_all(&manager));
+
+    for (size_t i = 0; i < manager.subagents.count; i++) {
+        TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_FAILED, manager.subagents.data[i].status);
+        TEST_ASSERT_NOT_NULL(manager.subagents.data[i].error);
+        TEST_ASSERT_NOT_NULL(strstr(manager.subagents.data[i].error, "Interrupted by user"));
+    }
+    int st = 0;
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT(-1, waitpid(pid1, &st, WNOHANG));
+    TEST_ASSERT_EQUAL_INT(ECHILD, errno);
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT(-1, waitpid(pid2, &st, WNOHANG));
+    TEST_ASSERT_EQUAL_INT(ECHILD, errno);
+    TEST_ASSERT_EQUAL_INT(0, subagent_poll_all(&manager));
+    size_t msg_count = 0;
+    DirectMessage** msgs = message_receive_direct(g_store, "parent-cancel", 10, &msg_count);
+    TEST_ASSERT_EQUAL_size_t(0, msg_count);
+    direct_message_free_list(msgs, msg_count);
+
+    subagent_manager_cleanup(&manager);
+    svc->message_store = NULL;
+    services_destroy(svc);
+}
+
+/* A waiting subagent_status(wait=true) returns as soon as the interrupt is
+ * raised, killing the subagent instead of waiting for it to finish. */
+void test_subagent_get_status_wait_returns_on_interrupt(void) {
+    messaging_tool_set_agent_id("parent-wait-interrupt");
+    Services* svc = services_create_empty();
+    TEST_ASSERT_NOT_NULL(svc);
+    svc->message_store = g_store;
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 5, 60);
+    manager.services = svc;
+    char id[SUBAGENT_ID_LENGTH + 1];
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "late", 0, 30000, id));
+    interrupt_clear();
+    interrupt_handler_trigger();
+
+    SubagentStatus status = SUBAGENT_STATUS_RUNNING;
+    char* result_str = NULL;
+    char* error_str = NULL;
+    TEST_ASSERT_EQUAL_INT(0, subagent_get_status(&manager, id, 1, &status,
+                                                 &result_str, &error_str));
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_FAILED, status);
+    TEST_ASSERT_NOT_NULL(error_str);
+    TEST_ASSERT_NOT_NULL(strstr(error_str, "Interrupted by user"));
+    free(result_str);
+    free(error_str);
+    interrupt_clear();
+    /* A cancelled wait must not send the parent a completion notice. */
+    size_t msg_count = 0;
+    DirectMessage** msgs = message_receive_direct(g_store, "parent-wait-interrupt", 10, &msg_count);
+    TEST_ASSERT_EQUAL_size_t(0, msg_count);
+    direct_message_free_list(msgs, msg_count);
+
+    subagent_manager_cleanup(&manager);
+    svc->message_store = NULL;
+    services_destroy(svc);
+}
+
+void test_subagent_get_status_wait_uses_per_subagent_timeout(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 5, 1);  // Manager timeout: 1s
+    char id[SUBAGENT_ID_LENGTH + 1];
+
+    // Mock subagent finishes after 100ms, well inside the wait loop
+    TEST_ASSERT_EQUAL_INT(0, spawn_mock_subagent(&manager, "done", 0, 100, id));
+    Subagent *sub = subagent_find_by_id(&manager, id);
+    TEST_ASSERT_NOT_NULL(sub);
+
+    // No timeout for this subagent; a 1s manager timeout would otherwise kill it
+    sub->timeout_seconds = 0;
+    sub->start_time = time(NULL) - 3600;
+
+    SubagentStatus status;
+    char *result_str = NULL;
+    char *error_str = NULL;
+    TEST_ASSERT_EQUAL_INT(0, subagent_get_status(&manager, id, 1, &status,
+                                                 &result_str, &error_str));
+    TEST_ASSERT_EQUAL_INT(SUBAGENT_STATUS_COMPLETED, status);
+    free(result_str);
+    free(error_str);
 
     subagent_manager_cleanup(&manager);
 }
@@ -793,6 +1050,26 @@ void test_register_subagent_tools(void) {
     // Verify tools are registered
     TEST_ASSERT_EQUAL_INT(2, registry.functions.count);
 
+    // The subagent tool advertises the optional timeout parameter (seconds)
+    ToolFunction *subagent_tool = NULL;
+    for (size_t i = 0; i < registry.functions.count; i++) {
+        if (strcmp(registry.functions.data[i].name, "subagent") == 0) {
+            subagent_tool = &registry.functions.data[i];
+        }
+    }
+    TEST_ASSERT_NOT_NULL(subagent_tool);
+    TEST_ASSERT_EQUAL_INT(5, subagent_tool->parameter_count);
+    int has_timeout = 0;
+    for (int i = 0; i < subagent_tool->parameter_count; i++) {
+        if (strcmp(subagent_tool->parameters[i].name, "timeout") == 0) {
+            has_timeout = 1;
+            TEST_ASSERT_EQUAL_STRING("number", subagent_tool->parameters[i].type);
+            TEST_ASSERT_EQUAL_INT(0, subagent_tool->parameters[i].required);
+            TEST_ASSERT_NOT_NULL(strstr(subagent_tool->parameters[i].description, "0"));
+        }
+    }
+    TEST_ASSERT_TRUE(has_timeout);
+
     cleanup_tool_registry(&registry);
     subagent_manager_cleanup(&manager);
 }
@@ -961,6 +1238,151 @@ void test_execute_subagent_tool_call_prevents_nesting(void) {
 
     cleanup_tool_registry(&registry);
     subagent_manager_cleanup(&manager);
+}
+
+void test_execute_subagent_tool_call_timeout_param(void) {
+    SubagentManager manager;
+    subagent_manager_init_with_config(&manager, 10, 1800);
+    ToolRegistry registry;
+    init_tool_registry(&registry);
+    register_subagent_tool(&registry, &manager);
+
+    /* A positive value sets that subagent's timeout, past the old 1h cap too. */
+    ToolCall tool_call = { .id = "tc1", .name = "subagent",
+                           .arguments = "{\"task\": \"test\", \"timeout\": 7200}" };
+    ToolResult result = { 0 };
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_EQUAL_INT(1, manager.subagents.count);
+    TEST_ASSERT_EQUAL_INT(7200, manager.subagents.data[0].timeout_seconds);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* 0 removes the timeout for that subagent. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": 0}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_EQUAL_INT(2, manager.subagents.count);
+    TEST_ASSERT_EQUAL_INT(0, manager.subagents.data[1].timeout_seconds);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Omitted inherits the manager's configured timeout. */
+    tool_call.arguments = "{\"task\": \"test\"}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    TEST_ASSERT_EQUAL_INT(1800, manager.subagents.data[2].timeout_seconds);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Negative values are rejected before spawning. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": -5}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Non-numeric values are rejected before spawning. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": \"soon\"}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Fractions are rejected, not truncated: 0.5 would otherwise read as
+     * "no timeout" and -0.5 as a valid 0. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": 0.5}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": -0.5}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Values past INT_MAX are rejected, not overflowed. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": 2147483648}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* Booleans are not accepted as a timeout. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": true}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(0, result.success);
+    TEST_ASSERT_NOT_NULL(strstr(result.result, "timeout"));
+    TEST_ASSERT_EQUAL_INT(3, manager.subagents.count);
+    free(result.tool_call_id);
+    free(result.result);
+
+    /* JSON null is an absent optional parameter, like the sibling extractors. */
+    tool_call.arguments = "{\"task\": \"test\", \"timeout\": null}";
+    memset(&result, 0, sizeof(result));
+    TEST_ASSERT_EQUAL_INT(0, execute_subagent_tool_call(&tool_call, &result));
+    TEST_ASSERT_EQUAL_INT(1, result.success);
+    TEST_ASSERT_EQUAL_INT(4, manager.subagents.count);
+    TEST_ASSERT_EQUAL_INT(1800, manager.subagents.data[3].timeout_seconds);
+    free(result.tool_call_id);
+    free(result.result);
+
+    usleep(200000);  // Let spawned processes complete
+    cleanup_tool_registry(&registry);
+    subagent_manager_cleanup(&manager);
+}
+
+/* The child resolves a model_configs entry itself, so a `model` argument
+ * must reach subagent_spawn() verbatim; resolving it in the parent would
+ * hand the child a bare model ID and lose the entry's api_url and
+ * context_window. Only an omitted argument falls back to the config model. */
+void test_subagent_tool_model_for_spawn_passes_argument_verbatim(void) {
+    const char *path = "test_subagent_model.json";
+    const char *json =
+        "{ \"model\": \"parent-model\", \"model_configs\": "
+        "{ \"local-qwen\": { \"model\": \"qwen3-27b\", "
+        "\"api_url\": \"http://localhost:11434/v1/chat/completions\", "
+        "\"context_window\": 131072 } } }";
+    FILE *out = fopen(path, "w");
+    TEST_ASSERT_NOT_NULL(out);
+    TEST_ASSERT_EQUAL_INT((int)strlen(json), (int)fwrite(json, 1, strlen(json), out));
+    fclose(out);
+    TEST_ASSERT_EQUAL_INT(0, config_load_from_file(path));
+
+    /* Sanity: resolving here would change the value, so verbatim is observable. */
+    TEST_ASSERT_EQUAL_STRING("qwen3-27b", config_resolve_model("local-qwen"));
+
+    char *raw = strdup("local-qwen");
+    TEST_ASSERT_NOT_NULL(raw);
+    TEST_ASSERT_TRUE(subagent_tool_model_for_spawn(raw) == raw);
+    free(raw);
+    TEST_ASSERT_EQUAL_STRING("raw-model-id", subagent_tool_model_for_spawn("raw-model-id"));
+    TEST_ASSERT_EQUAL_STRING("parent-model", subagent_tool_model_for_spawn(NULL));
+    TEST_ASSERT_EQUAL_STRING("parent-model", subagent_tool_model_for_spawn(""));
+    TEST_ASSERT_TRUE(subagent_tool_model_for_spawn(NULL) == config_get_string("model"));
+
+    remove(path);
 }
 
 // =========================================================================
@@ -1342,6 +1764,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_subagent_manager_init_defaults);
     RUN_TEST(test_subagent_manager_init_with_config);
     RUN_TEST(test_subagent_timeout_from_config);
+    RUN_TEST(test_subagent_default_timeout_is_one_hour);
+    RUN_TEST(test_subagent_config_set_timeout_zero_is_no_timeout);
     RUN_TEST(test_subagent_manager_init_null_pointer);
     RUN_TEST(test_subagent_manager_init_clamps_values);
 
@@ -1379,11 +1803,16 @@ int main(int argc, char **argv) {
     RUN_TEST(test_subagent_spawn_null_params);
     RUN_TEST(test_subagent_spawn_prevents_nesting);
     RUN_TEST(test_subagent_spawn_respects_max_limit);
+    RUN_TEST(test_subagent_spawn_ignores_completed);
     RUN_TEST(test_subagent_spawn_basic);
     RUN_TEST(test_subagent_spawn_with_context);
     RUN_TEST(test_subagent_spawn_empty_context_treated_as_null);
     RUN_TEST(test_subagent_spawn_multiple);
     RUN_TEST(test_subagent_spawn_and_poll);
+    RUN_TEST(test_subagent_spawn_with_timeout_override);
+    RUN_TEST(test_subagent_poll_uses_per_subagent_timeout);
+    RUN_TEST(test_subagent_get_status_nowait_uses_per_subagent_timeout);
+    RUN_TEST(test_subagent_get_status_wait_uses_per_subagent_timeout);
 
     // Get status tests
     RUN_TEST(test_subagent_get_status_null_params);
@@ -1407,6 +1836,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_execute_subagent_tool_call_empty_task);
     RUN_TEST(test_execute_subagent_tool_call_success);
     RUN_TEST(test_execute_subagent_tool_call_prevents_nesting);
+    RUN_TEST(test_execute_subagent_tool_call_timeout_param);
+    RUN_TEST(test_subagent_tool_model_for_spawn_passes_argument_verbatim);
 
     // execute_subagent_status_tool_call tests
     RUN_TEST(test_execute_subagent_status_tool_call_null_params);

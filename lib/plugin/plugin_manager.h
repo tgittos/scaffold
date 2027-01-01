@@ -14,11 +14,28 @@ extern "C" {
 #define MAX_PLUGINS 16
 #define PLUGIN_TIMEOUT_MS 5000
 #define PLUGIN_MAX_RESPONSE_BYTES (10 * 1024 * 1024)
+/* Bytes of an overlong line kept to identify it when it is dropped. */
+#define PLUGIN_LINE_PREFIX_MAX 512
+/* Hard cap on lines queued for one plugin by plugin_manager_notify(). */
+#define PLUGIN_OUTBOX_MAX 128
 #define PLUGIN_TOOL_PREFIX "plugin_"
 #define PLUGIN_TOOL_PREFIX_LEN 7
 #define PLUGIN_STATUS_MAX_CELLS 32
 
 struct PluginManager;
+
+/** One host-to-plugin notification waiting in the outbox. line is
+ * newline-terminated; view and method are the coalescing key (both NULL when
+ * the line has no params.view). written is how many bytes of line reached the
+ * pipe: a line longer than the pipe's capacity is written in parts, and only
+ * a line written whole leaves the queue. A partly written line is never
+ * replaced by a coalesced one. Guarded by the plugin's outbox_lock. */
+typedef struct {
+    char *line;
+    char *view;
+    char *method;
+    size_t written;
+} PluginOutboxLine;
 
 typedef struct {
     char *path;
@@ -35,11 +52,26 @@ typedef struct {
     char *rbuf;
     size_t rbuf_used;
     size_t rbuf_size;
+    /* Set while discarding the rest of a line that filled rbuf to
+     * PLUGIN_MAX_RESPONSE_BYTES with no newline; line_prefix holds its first
+     * PLUGIN_LINE_PREFIX_MAX bytes until the dropped line is reported.
+     * Guarded by ipc_lock. */
+    int overlong;
+    char line_prefix[PLUGIN_LINE_PREFIX_MAX + 1];
+    int media_drop_logged;
     /* An interrupt that found ipc_lock held, sent by the next holder of the
      * lock to release it, or the next plugin_manager_pump(). Accessed only
      * with __atomic builtins. */
     int interrupt_owed;
     int input_drop_logged;
+    /* Host-to-plugin notifications waiting to be written to stdin_fd, oldest
+     * first. Guarded by outbox_lock, never by ipc_lock. */
+    pthread_mutex_t outbox_lock;
+    PluginOutboxLine *outbox;
+    int outbox_count;
+    /* Set when a queued write failed with anything but EAGAIN/EINTR: the
+     * channel takes no more notifications. Guarded by outbox_lock. */
+    int channel_dead;
     char status[PLUGIN_STATUS_MAX_CELLS * 4 + 1]; /**< Footer segment; guarded by owner->events_lock */
 } PluginProcess;
 
@@ -78,6 +110,11 @@ int plugin_manager_discover(PluginManager *mgr);
 
 /**
  * Spawn all discovered plugins, perform handshake, register tools.
+ *
+ * Reads an existing $SCAFFOLD_HOME/config.json (through config_init_existing(),
+ * which never writes one) so the rlimit gate sees plugin_unrestricted, and
+ * drops that config again when this call was what loaded it: the session
+ * loads the config itself later, and the update commands never did.
  *
  * @param mgr Plugin manager
  * @param registry Tool registry to register plugin-provided tools into
@@ -182,6 +219,37 @@ char *plugin_manager_take_input(PluginManager *mgr);
  * @return Number of plugins it was written to now
  */
 int plugin_manager_send_interrupt(PluginManager *mgr);
+
+/**
+ * Queue an id-less JSON-RPC notification line for the named plugin (the
+ * manifest name). Callable from any thread, including while the owning thread
+ * shuts a plugin down: the lookup and the enqueue hold the manager's
+ * events_lock, so a concurrent plugin_manager_shutdown_one() or
+ * plugin_manager_shutdown_all() either finds the plugin running or refuses
+ * the line. Never blocks on I/O and never takes the plugin's ipc_lock. A line
+ * whose (params.view, method) matches one already queued replaces that line
+ * in place, keeping its position, unless that line is already partly in the
+ * pipe; the outbox is flushed by plugin_manager_pump() and when a request to
+ * the plugin ends. A line is removed only once it has been written whole.
+ *
+ * @return 0 when queued, -1 when the plugin is unknown or not running, its
+ *         channel is dead, the outbox is full or allocation failed
+ */
+int plugin_manager_notify(PluginManager *mgr, const char *plugin_name, const char *json_line);
+
+/**
+ * Nonzero when the named plugin is initialized and declares the "media"
+ * capability with status ready or partial.
+ */
+int plugin_manager_media_capable(const PluginManager *mgr, const char *plugin_name);
+
+/**
+ * Install the hook that receives media/... notification lines from plugins that
+ * declare the media capability (and the captured prefix of a dropped overlong
+ * line that started with the media prefix). NULL (the default) drops them
+ * with one debug log per plugin.
+ */
+void plugin_manager_set_media_route(PluginMediaRouteFn fn);
 
 /** The footer text: non-empty status segments in load order, two spaces apart. */
 void plugin_manager_format_status(PluginManager *mgr, char *buf, size_t size);

@@ -12,10 +12,8 @@ CellBuffer render_to_cells(Element e, int cols, int rows, const Theme& theme) {
     tree.render();
 
     std::vector<CellBuffer> statics;
-    std::vector<Instance*> found;
-    collect_statics(tree.root_instance(), found);
     int static_rows = 0;
-    for (Instance* s : found) {
+    for (Instance* s : tree.statics()) {
         const auto& desc = std::get<StaticDesc>(s->element->props);
         for (size_t i = 0; i < desc.count; i++) {
             statics.push_back(render_to_cells(desc.render_item(i), cols, 0, theme));

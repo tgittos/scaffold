@@ -2,6 +2,14 @@
 #define CONFIG_H
 
 #include <stdbool.h>
+#include <stddef.h>
+
+typedef struct {
+    char *name;            /* owned; config-file key, case-sensitive */
+    char *model;           /* owned; required */
+    char *api_url;         /* owned; NULL when unset */
+    int context_window;    /* 0 when unset */
+} model_config_t;
 
 typedef struct {
     char *api_url;
@@ -33,12 +41,17 @@ typedef struct {
     bool json_output_mode;
     bool check_updates;
 
-    char *model_simple;         // "simple" tier model ID
-    char *model_standard;       // "standard" tier model ID
-    char *model_high;           // "high" tier model ID
     char *theme;                // built-in theme name, or themes/<name>.json under the app home
     char *color;                // "auto", "never", "16", "256" or "truecolor"
     char *keybindings_json;     // unformatted JSON of the "keybindings" object
+
+    model_config_t *model_configs;
+    size_t model_config_count;
+
+    /* Plugin executable basenames that get unlimited hard rlimits at spawn
+     * (the built-in "media" entry is always included too). */
+    char **plugin_unrestricted;
+    size_t plugin_unrestricted_count;
 
     char *config_file_path;
     bool config_loaded;
@@ -54,6 +67,16 @@ typedef struct {
  * @return 0 on success, -1 on error
  */
 int config_init(void);
+
+/**
+ * Initialize the configuration like config_init() but never write a default
+ * file: $SCAFFOLD_HOME/config.json is read when it exists and nothing is
+ * created when it does not (defaults and environment variables apply).
+ * A no-op when config_init() already ran.
+ *
+ * @return 0 on success, -1 on error
+ */
+int config_init_existing(void);
 
 /**
  * Get the global configuration instance
@@ -132,12 +155,23 @@ float config_get_float(const char *key, float default_value);
 bool config_get_bool(const char *key, bool default_value);
 
 /**
- * Resolve a model name: if it matches a tier name ("simple", "standard", "high"),
- * return the mapped model ID; otherwise return the input as-is.
+ * Resolve a model name: if it matches a `model_configs` entry name, return
+ * that entry's model ID; otherwise return the input as-is.
  *
- * @param name Tier name or raw model ID
+ * @param name Model config name or raw model ID
  * @return Model ID string (points to config internals or to name itself — do NOT free)
  */
 const char* config_resolve_model(const char *name);
+
+/* Find a model_configs entry by exact, case-sensitive name (first match
+ * wins). NULL when !name, when config is not initialized, or on no match. */
+const model_config_t *config_find_model_config(const char *name);
+
+/* Number of model_configs entries; 0 when config is not initialized. */
+size_t config_model_config_count(void);
+
+/* Model config entry at index, in config-file order. NULL when index is
+ * out of range or config is not initialized. */
+const model_config_t *config_model_config_at(size_t index);
 
 #endif /* CONFIG_H */

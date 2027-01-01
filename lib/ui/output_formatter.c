@@ -742,7 +742,7 @@ void log_tool_execution_improved(const char *tool_name, const char *arguments, b
     }
 
     /* If interrupted, always show as failure */
-    bool was_interrupted = interrupt_pending();
+    bool was_interrupted = interrupt_requested();
     if (was_interrupted) {
         success = false;
     }

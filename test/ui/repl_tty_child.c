@@ -16,6 +16,7 @@
 #include "util/common_utils.h"
 #include "util/config.h"
 
+#include <assert.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -111,9 +112,33 @@ static void write_voice_plugin(const char* home, const char* dir, const char* bi
 
 /* Session configured against the mock server: never a real endpoint, never a
  * real key. */
+/* A config file with two model_configs, written before config_init() loads
+ * it, so the picker test exercises the file path rather than post-load
+ * overrides. */
+static int write_model_picker_config(const char *home) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/config.json", home);
+    FILE *f = fopen(path, "w");
+    if (f == NULL) return -1;
+    fprintf(f,
+            "{ \"api_url\": \"http://127.0.0.1:8888/v1/chat/completions\", "
+            "\"model\": \"test-model\", \"openai_api_key\": \"test-key\", "
+            "\"context_window\": 8192,\n"
+            "  \"model_configs\": {\n"
+            "    \"mock-first\": { \"model\": \"test-model\", "
+            "\"api_url\": \"http://127.0.0.1:8888/v1/chat/completions\", "
+            "\"context_window\": 8192 },\n"
+            "    \"mock-second\": { \"model\": \"picked-model\", "
+            "\"api_url\": \"http://127.0.0.1:8888/v1/chat/completions\", "
+            "\"context_window\": 131072 } } }\n");
+    return fclose(f) == 0 ? 0 : -1;
+}
+
 static void setup_session(AgentSession* session) {
     char home[] = "/tmp/repl_tty_home_XXXXXX";
     app_home_init(mkdtemp(home));
+    const int model_picker = getenv("REPL_TTY_MODEL_PICKER") != NULL;
+    if (model_picker) assert(write_model_picker_config(home) == 0);
     if (getenv("REPL_TTY_PLUGIN_CMD")) write_command_plugin(home);
     if (getenv("REPL_TTY_NOTIFIER")) write_notifier_plugin(home);
     if (getenv("REPL_TTY_VOICE_DIR") && getenv("REPL_TTY_VOICE_BIN")) {
@@ -126,14 +151,17 @@ static void setup_session(AgentSession* session) {
     session_init(session);
     session_load_config(session);
     session_wire_services(session);
-    free(session->session_data.config.api_url);
-    session->session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
-    free(session->session_data.config.api_key);
-    session->session_data.config.api_key = strdup("test-key");
-    free(session->session_data.config.model);
-    session->session_data.config.model = strdup("test-model");
+    if (!model_picker) {
+        free(session->session_data.config.api_url);
+        session->session_data.config.api_url = strdup("http://127.0.0.1:8888/v1/chat/completions");
+        free(session->session_data.config.api_key);
+        session->session_data.config.api_key = strdup("test-key");
+        free(session->session_data.config.model);
+        session->session_data.config.model = strdup("test-model");
+    }
     config_set("api_max_retries", "0");
     if (getenv("REPL_TTY_BANG_CAP")) config_set("tool_result_max_bytes", "1024");
+    if (getenv("REPL_TTY_BANG_TIMEOUT")) config_set("shell_max_timeout", getenv("REPL_TTY_BANG_TIMEOUT"));
 }
 
 /* The Python shell tool is not linked here; this stands in for its

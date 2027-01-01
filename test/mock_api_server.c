@@ -17,9 +17,14 @@
 // Internal server state
 static MockAPIServer* g_server = NULL;
 static char g_last_headers[8192];
+static char g_last_body[8192];
 
 const char* mock_api_server_last_headers(void) {
     return g_last_headers;
+}
+
+const char* mock_api_server_last_body(void) {
+    return g_last_body;
 }
 
 /* Write all bytes: a single write() may be short for large payloads. */
@@ -169,6 +174,13 @@ static void* server_thread_func(void* arg) {
         const char* headers_end = strstr(request, "\r\n\r\n");
         snprintf(g_last_headers, sizeof(g_last_headers), "%.*s",
                  headers_end ? (int)(headers_end - request) : 0, request);
+        if (headers_end != NULL) {
+            const char* body_start = headers_end + 4;
+            snprintf(g_last_body, sizeof(g_last_body), "%.*s",
+                     (int)(strlen(request) - (size_t)(body_start - request)), body_start);
+        } else {
+            g_last_body[0] = '\0';
+        }
 
         // Parse method and endpoint from first line
         char method[16] = {0};
@@ -259,6 +271,7 @@ int mock_api_server_start(MockAPIServer* server) {
     }
     
     g_server = server;
+    g_last_body[0] = '\0';
     server->is_running = 0;
     
     // Start server thread

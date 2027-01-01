@@ -97,7 +97,7 @@ static int interrupt_progress_callback(void *clientp,
     (void)dlnow;
     (void)ultotal;
     (void)ulnow;
-    return interrupt_pending() ? 1 : 0;
+    return interrupt_requested() ? 1 : 0;
 }
 
 /* clientp is the HTTPConfig of the post. */
@@ -682,7 +682,7 @@ static int streaming_progress_callback(void *clientp,
     (void)ulnow;
     struct StreamingGateData *gate = (struct StreamingGateData *)clientp;
 
-    if (interrupt_pending()) return 1;
+    if (interrupt_requested()) return 1;
 
     const double now = monotonic_seconds();
     if (dlnow != gate->last_dlnow) {

@@ -9,7 +9,6 @@
 
 #include "unity.h"
 #include "llm/llm_provider.h"
-#include "llm/providers/codex_provider.h"
 #include "network/api_common.h"
 #include "session/conversation_tracker.h"
 #include "tools/tools_system.h"
@@ -92,33 +91,6 @@ void test_effort_medium_maps_to_openai_reasoning_effort(void) {
     free(payload);
 }
 
-void test_effort_medium_maps_to_codex_reasoning_effort(void) {
-    TEST_ASSERT_EQUAL(0, config_set("effort", "medium"));
-
-    ProviderRegistry* registry = get_provider_registry();
-    LLMProvider* provider = detect_provider_for_url(registry,
-        "https://chatgpt.com/backend-api/codex/responses");
-    TEST_ASSERT_NOT_NULL(provider);
-
-    ConversationHistory conv;
-    init_conversation_history(&conv);
-    char* payload = provider->build_request_json(provider, "test-model", NULL, &conv,
-                                                  "hi", 100, NULL);
-    cleanup_conversation_history(&conv);
-    TEST_ASSERT_NOT_NULL(payload);
-
-    cJSON* root = cJSON_Parse(payload);
-    TEST_ASSERT_NOT_NULL(root);
-    cJSON* reasoning = cJSON_GetObjectItem(root, "reasoning");
-    TEST_ASSERT_NOT_NULL(reasoning);
-    cJSON* effort = cJSON_GetObjectItem(reasoning, "effort");
-    TEST_ASSERT_NOT_NULL(effort);
-    TEST_ASSERT_EQUAL_STRING("medium", effort->valuestring);
-
-    cJSON_Delete(root);
-    free(payload);
-}
-
 void test_effort_invalid_value_rejected_with_nothing_sent(void) {
     TEST_ASSERT_EQUAL(0, config_set("effort", "bogus"));
     TEST_ASSERT_NULL_MESSAGE(config_get_string("effort"),
@@ -164,7 +136,6 @@ int main(void) {
     RUN_TEST(test_effort_unset_leaves_payload_unchanged);
     RUN_TEST(test_effort_medium_maps_to_anthropic_output_config);
     RUN_TEST(test_effort_medium_maps_to_openai_reasoning_effort);
-    RUN_TEST(test_effort_medium_maps_to_codex_reasoning_effort);
     RUN_TEST(test_effort_invalid_value_rejected_with_nothing_sent);
     RUN_TEST(test_effort_invalid_value_in_config_file_is_ignored);
     RUN_TEST(test_effort_valid_value_round_trips_through_config_file);

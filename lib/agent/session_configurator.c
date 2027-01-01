@@ -4,30 +4,14 @@
 #include "session_configurator.h"
 #include "../util/config.h"
 #include "../util/prompt_loader.h"
-#include "../util/app_home.h"
 #include "../llm/model_capabilities.h"
-#include "../llm/llm_provider.h"
-#include "../llm/providers/codex_provider.h"
 #include "../llm/embeddings_service.h"
-#include "../auth/openai_login.h"
-#include "../llm/llm_client.h"
-#include <mbedtls/platform_util.h>
-#include "../db/oauth2_store.h"
 #include "../ui/tui/app/ui.h"
 #include "../ui/slash_commands.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define CODEX_DEFAULT_MODEL "gpt-5.3-codex"
-
-/* Persistent db_path for the credential provider callback */
-static char *s_codex_db_path = NULL;
-
-static int is_codex_url(const char *url) {
-    return url && strstr(url, CODEX_URL_PATTERN) != NULL;
-}
 
 typedef struct {
     char *data;
@@ -119,6 +103,10 @@ static void write_plugin_line(TextOut *out, const PluginManager *mgr, int index,
     out_printf(out, ":");
     size_t dlen = sanitize_field(field, m->description);
     if (dlen > 0) out_printf(out, " %s%s", field, field[dlen - 1] == '.' ? "" : ".");
+    /* First capability that is not ready and has a hint: the capability name
+     * stays opaque, only its hint is shown. */
+    const char *hint = plugin_manifest_unready_hint(m);
+    if (hint && sanitize_field(field, hint) > 0) out_printf(out, " \xe2\x80\x94 %s", field);
 
     const char *sep = " Commands: ";
     for (int c = 0; repl && c < m->command_count; c++) {
@@ -176,8 +164,6 @@ char *session_configurator_self_section(const PluginManager *mgr, int repl) {
 APIType session_configurator_detect_api_type(const char* api_url) {
     if (api_url == NULL) return API_TYPE_LOCAL;
 
-    if (is_codex_url(api_url))
-        return API_TYPE_OPENAI;
     if (strstr(api_url, "api.openai.com") != NULL)
         return API_TYPE_OPENAI;
     if (strstr(api_url, "api.anthropic.com") != NULL)
@@ -227,14 +213,41 @@ int session_configurator_load(AgentSession* session) {
         if (session->session_data.config.model == NULL) return -1;
     }
 
+    session->session_data.config.context_window = config->context_window;
+
+    int override_explicit_window = 0;
     if (session->model_override) {
-        const char *resolved = config_resolve_model(session->model_override);
-        if (resolved) {
-            char *dup = strdup(resolved);
+        const model_config_t *entry = config_find_model_config(session->model_override);
+        if (entry) {
+            char *dup = strdup(entry->model);
             if (dup) {
                 free(session->session_data.config.model);
                 session->session_data.config.model = dup;
-                config_set("model", resolved);
+                config_set("model", entry->model);
+            }
+            if (entry->api_url) {
+                dup = strdup(entry->api_url);
+                if (dup) {
+                    free(session->session_data.config.api_url);
+                    session->session_data.config.api_url = dup;
+                    config_set("api_url", entry->api_url);
+                }
+            }
+            if (entry->context_window > 0) {
+                session->session_data.config.context_window = entry->context_window;
+                override_explicit_window = 1;
+                char buf[16]; snprintf(buf, sizeof(buf), "%d", entry->context_window);
+                config_set("context_window", buf);
+            }
+        } else {
+            const char *resolved = config_resolve_model(session->model_override);
+            if (resolved) {
+                char *dup = strdup(resolved);
+                if (dup) {
+                    free(session->session_data.config.model);
+                    session->session_data.config.model = dup;
+                    config_set("model", resolved);
+                }
             }
         }
     }
@@ -244,53 +257,8 @@ int session_configurator_load(AgentSession* session) {
         if (session->session_data.config.api_key == NULL) return -1;
     }
 
-    if (is_codex_url(session->session_data.config.api_url)) {
-        char *db = app_home_path("oauth2.db");
-        if (db) {
-            if (!openai_is_logged_in(db)) {
-                ui_printf(UI_ERR, "Error: Codex URL requires OpenAI authentication.\n");
-                ui_printf(UI_ERR, "   Run: scaffold --login\n");
-                free(db);
-                return -1;
-            }
-            char oauth_token[OAUTH2_MAX_TOKEN_LEN] = {0};
-            char account_id[OAUTH2_MAX_ACCOUNT_ID_LEN] = {0};
-            if (openai_get_codex_credentials(db, oauth_token, sizeof(oauth_token),
-                                              account_id, sizeof(account_id)) == 0) {
-                free(session->session_data.config.api_key);
-                session->session_data.config.api_key = strdup(oauth_token);
-                codex_set_account_id(account_id);
-                free(s_codex_db_path);
-                s_codex_db_path = strdup(db);
-                llm_client_set_credential_provider(openai_refresh_credential, s_codex_db_path);
-                LOG_DEBUG("Using OAuth credentials for Codex API (account: %s)", account_id);
-                mbedtls_platform_zeroize(oauth_token, sizeof(oauth_token));
-            } else {
-                ui_printf(UI_ERR, "Error: OAuth tokens found but credential retrieval failed.\n");
-                ui_printf(UI_ERR, "   Try: scaffold --logout && scaffold --login\n");
-                free(db);
-                return -1;
-            }
-            free(db);
-        }
-    }
-
-    session->session_data.config.context_window = config->context_window;
     session->session_data.config.max_tokens = config->max_tokens;
     session->session_data.config.enable_streaming = config->enable_streaming;
-
-    /* Codex Responses API only works with streaming; the buffered code path
-       sends OpenAI Chat Completions format which Codex rejects. */
-    if (is_codex_url(session->session_data.config.api_url)) {
-        if (!session->session_data.config.enable_streaming) {
-            LOG_DEBUG("Forcing streaming=true for Codex API (non-streaming not supported)");
-            session->session_data.config.enable_streaming = 1;
-        }
-        /* Codex subscription API only accepts the default Codex model */
-        free(session->session_data.config.model);
-        session->session_data.config.model = strdup(CODEX_DEFAULT_MODEL);
-        LOG_DEBUG("Forcing model to %s for Codex API", CODEX_DEFAULT_MODEL);
-    }
 
     session->session_data.config.api_type = session_configurator_detect_api_type(
         session->session_data.config.api_url);
@@ -311,7 +279,7 @@ int session_configurator_load(AgentSession* session) {
         LOG_DEBUG("Context window overridden by --context-window flag: %d tokens",
                     session->context_window_override);
     /* 8192 is the "not configured" sentinel; replace with model-specific window when available */
-    } else if (session->session_data.config.context_window == 8192) {
+    } else if (session->session_data.config.context_window == 8192 && !override_explicit_window) {
         ModelRegistry* registry = session->model_registry;
         if (registry && session->session_data.config.model) {
             ModelCapabilities* model = detect_model_capabilities(registry, session->session_data.config.model);
@@ -328,9 +296,4 @@ int session_configurator_load(AgentSession* session) {
     }
 
     return 0;
-}
-
-void session_configurator_cleanup(void) {
-    free(s_codex_db_path);
-    s_codex_db_path = NULL;
 }

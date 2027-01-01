@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "../media/frame_host.hpp"
 #include "../text/ansi.hpp"
 #include "../text/text.hpp"
 
@@ -26,6 +27,10 @@ Glyphs glyphs_for(BorderStyle b) {
 }
 
 Style token_style(const Theme& theme, const std::string& token) { return apply(Style{}, theme.token(token)); }
+
+bool overlaps(const Rect& a, const Rect& b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
 
 Style text_style(const Style& base, const Theme& theme, const TextProps& p) {
     Style s = apply(base, theme.token(p.color));
@@ -108,7 +113,15 @@ void paint_border(const Instance& inst, const BoxProps& p, const Theme& theme, C
     }
 }
 
-void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect clip, int dy, const Style& base) {
+void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect clip, int dy, const Style& base,
+                    MediaGeometrySet* media) {
+    /* Offscreen subtrees paint nothing; the paint bounds include text that
+     * overflows its rect and treat absolute children as unbounded. */
+    if (inst.kind == NodeKind::Box || inst.kind == NodeKind::Text) {
+        LayoutNode& n = inst.layout;
+        layout_paint_bounds(n);
+        if (!n.escapes && !overlaps(Rect{n.rect.x + n.paint_dx, n.rect.y - dy + n.paint_dy, n.paint_w, n.paint_h}, clip)) return;
+    }
     switch (inst.kind) {
         case NodeKind::Text:
             paint_text(inst, theme, out, clip, dy, base);
@@ -126,58 +139,29 @@ void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect cl
                 const Edges& b = inst.layout.style.border;
                 child_clip = clip.intersect({r.x + b.left, r.y + b.top, r.w - b.left - b.right, r.h - b.top - b.bottom});
             }
+            if (p.media_tag && media) media->add(p.media_tag, r, child_clip);
             /* A scroll offset never runs past the laid-out content. */
             const Edges& bd = inst.layout.style.border;
             const int view_h = inst.layout.rect.h - bd.top - bd.bottom;
             const int scroll = p.overflow == Overflow::Hidden
                                    ? std::clamp(p.scroll_y, 0, std::max(0, content_height(inst.layout) - view_h))
                                    : p.scroll_y;
-            for (auto& c : inst.children) paint_instance(*c, theme, out, child_clip, dy + scroll, inner);
+            for (auto& c : inst.children) paint_instance(*c, theme, out, child_clip, dy + scroll, inner, media);
             return;
         }
         case NodeKind::Static:
             return;
         case NodeKind::Fragment:
         case NodeKind::Component:
-            for (auto& c : inst.children) paint_instance(*c, theme, out, clip, dy, base);
+            for (auto& c : inst.children) paint_instance(*c, theme, out, clip, dy, base, media);
             return;
     }
 }
 
-Instance* first_host(Instance& inst) {
-    if (inst.kind == NodeKind::Box || inst.kind == NodeKind::Text) return &inst;
-    for (auto& c : inst.children) {
-        if (Instance* h = first_host(*c)) return h;
-    }
-    return nullptr;
-}
-
-void find_cursor_in(Instance& inst, std::optional<Point>& found) {
-    if (inst.cursor) {
-        if (Instance* h = first_host(inst)) {
-            const LayoutStyle& s = h->layout.style;
-            found = Point{h->layout.rect.x + s.border.left + s.padding.left + inst.cursor->x,
-                          h->layout.rect.y + s.border.top + s.padding.top + inst.cursor->y};
-        }
-    }
-    for (auto& c : inst.children) find_cursor_in(*c, found);
-}
-
 }  // namespace
 
-void paint(Instance& inst, const Theme& theme, CellBuffer& out) {
-    paint_instance(inst, theme, out, {0, 0, out.width(), out.height()}, 0, Style{});
-}
-
-void collect_statics(Instance& inst, std::vector<Instance*>& out) {
-    if (inst.kind == NodeKind::Static) out.push_back(&inst);
-    for (auto& c : inst.children) collect_statics(*c, out);
-}
-
-std::optional<Point> find_cursor(Instance& inst) {
-    std::optional<Point> found;
-    find_cursor_in(inst, found);
-    return found;
+void paint(Instance& inst, const Theme& theme, CellBuffer& out, MediaGeometrySet* media) {
+    paint_instance(inst, theme, out, {0, 0, out.width(), out.height()}, 0, Style{}, media);
 }
 
 }  // namespace tui

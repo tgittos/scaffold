@@ -9,6 +9,7 @@
 #include "../ipc/message_store.h"
 #include "../util/common_utils.h"
 #include "../util/process_spawn.h"
+#include "../util/interrupt.h"
 #include <cJSON.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -51,6 +52,13 @@ static void lock(void) {
 }
 
 static void unlock(void) { pthread_mutex_unlock(&g_lock); }
+
+int background_tasks_enabled(void) {
+    lock();
+    int enabled = g_enabled ? 1 : 0;
+    unlock();
+    return enabled;
+}
 
 /* sh -c receives the working directory as $1 and the command as $2, so
  * neither is ever spliced into shell text. The embedded Python's variables
@@ -197,16 +205,24 @@ static void kill_and_reap(pid_t pid) {
     waitpid(pid, NULL, 0);
 }
 
-void background_tasks_cleanup(void) {
+int background_tasks_cancel_all(void) {
+    int cancelled = 0;
     lock();
     while (g_count > 0) {
         kill_and_reap(g_tasks[g_count - 1].pid);
         forget_task(g_count - 1);
+        cancelled++;
     }
+    unlock();
+    return cancelled;
+}
+
+void background_tasks_cleanup(void) {
+    (void)background_tasks_cancel_all();
+    lock();
     g_enabled = false;
     unlock();
 }
-
 int background_tasks_snapshot(char* labels, size_t label_len, time_t* started, int max) {
     int n = 0;
     lock();
@@ -233,6 +249,12 @@ int background_task_start(const char* command, const char* working_dir, char id[
         return -1;
     }
     lock();
+    if (interrupt_requested()) {
+        /* Ctrl+C already cancelled this turn: do not start work behind it. */
+        unlock();
+        *error = "Cancelled";
+        return -1;
+    }
     if (!g_enabled) {
         unlock();
         *error = "Background tasks are only available in the interactive REPL";

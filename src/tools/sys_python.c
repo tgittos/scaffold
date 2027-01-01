@@ -109,7 +109,7 @@ static PyObject *py_cancelled(PyObject *self, PyObject *args) {
     (void)self;
     (void)args;
 
-    return PyLong_FromLong(interrupt_pending());
+    return PyLong_FromLong(interrupt_requested());
 }
 
 /**
@@ -138,6 +138,13 @@ static PyObject *py_background_start(PyObject *self, PyObject *args) {
     return Py_BuildValue("{s:s,s:s}", "task_id", id, "output_path", path);
 }
 
+/** _scaffold_sys.background_available() -> 1 when run_in_background works. */
+static PyObject *py_background_available(PyObject *self, PyObject *args) {
+    (void)self;
+    (void)args;
+    return PyLong_FromLong(background_tasks_enabled());
+}
+
 static PyMethodDef SysMethods[] = {
     {"get_executable_path", py_get_executable_path, METH_NOARGS,
      "Get the path to the current executable."},
@@ -151,6 +158,8 @@ static PyMethodDef SysMethods[] = {
      "Return 1 if a user cancellation is currently latched."},
     {"background_start", py_background_start, METH_VARARGS,
      "Start a command as a background task; returns task_id and output_path."},
+    {"background_available", py_background_available, METH_NOARGS,
+     "Return 1 when background tasks are available (interactive REPL)."},
     {NULL, NULL, 0, NULL}
 };
 

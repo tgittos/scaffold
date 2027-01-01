@@ -1,5 +1,5 @@
 # Reusable build-and-test workflow
-# Called by ci.yml and release.yml to ensure identical build/test steps.
+# Called by ci.yml to ensure identical build/test steps everywhere.
 
 name: Build and Test
 
@@ -11,11 +11,6 @@ on:
         required: false
         type: string
         default: './scripts/build.sh && ./scripts/run_tests.sh -v'
-      upload_artifact:
-        description: 'Whether to upload the scaffold binary as an artifact'
-        required: false
-        type: boolean
-        default: false
 
 env:
   UV_VERSION: "0.5.14"
@@ -24,6 +19,8 @@ jobs:
   build:
     name: Build and Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
@@ -48,12 +45,12 @@ jobs:
         id: deps-hash
         run: echo "hash=$(scripts/deps-hash.sh)" >> "$GITHUB_OUTPUT"
 
+      # Only deps/ is cached: checkout gives sources fresh mtimes, so restored
+      # object files under build/ are stale and everything recompiles anyway.
       - name: Cache dependencies
         uses: actions/cache@v4
         with:
-          path: |
-            deps/
-            build/
+          path: deps/
           key: deps-${{ steps.deps-hash.outputs.hash }}
           restore-keys: |
             deps-
@@ -84,11 +81,3 @@ jobs:
       - name: Fix permissions for cache
         if: always()
         run: sudo chown -R $(id -u):$(id -g) deps/ build/ out/ 2>/dev/null || true
-
-      - name: Upload binary
-        if: inputs.upload_artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: scaffold
-          path: out/scaffold
-          if-no-files-found: error

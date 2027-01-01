@@ -3,6 +3,8 @@
 #include "replay.hpp"
 #include "ui/tui/components/text_input.hpp"
 #include "ui/tui/components/select_list.hpp"
+#include "ui/tui/media/frame_host.hpp"
+#include "ui/tui/media/kitty_graphics.hpp"
 #include "ui/tui/testing.hpp"
 #include "ui/tui/text/text.hpp"
 
@@ -100,6 +102,49 @@ static void test_idle_prompt_and_footer(void) {
     TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
     TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "1 agent: review (25s)"));
     TEST_ASSERT_EQUAL_STRING(">", l[3].c_str());
+}
+
+/* Running subagents and background tasks are listed while a turn runs too,
+ * a blank row below the activity row and resting on the prompt. */
+static void test_agents_row_while_busy(void) {
+    AppState s = with_status();
+    reduce(s, ev::TurnStart{TurnKind::User, "q"}, 0);
+    s.status.agents = {{"review", 25}, {"make test", 61, true}};
+
+    std::vector<std::string> l = lines(view(s));
+    TEST_ASSERT_EQUAL(7, l.size());
+    TEST_ASSERT_EQUAL_STRING("> q", l[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("", l[1].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "1 agent, 1 task: review (25s), make test (1m01s)"));
+    TEST_ASSERT_EQUAL_STRING(">", l[5].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[6].c_str(), "gpt-x"));
+
+    /* A running tool's row replaces the activity row; the agents line stays. */
+    reduce(s, ev::ToolStart{"1", "shell", "ls"}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(7, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "shell (ls) 0s"));
+    TEST_ASSERT_NULL(strstr(l[2].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[3].c_str());
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "1 agent, 1 task: review (25s), make test (1m01s)"));
+    TEST_ASSERT_EQUAL_STRING(">", l[5].c_str());
+
+    /* Nothing running: no agents row, busy or idle. */
+    s.status.agents.clear();
+    l = lines(view(s));
+    for (const std::string& row : l) {
+        TEST_ASSERT_NULL(strstr(row.c_str(), "agent"));
+        TEST_ASSERT_NULL(strstr(row.c_str(), "task"));
+    }
+    reduce(s, ev::ToolEnd{"1", "shell", true, ""}, 0);
+    l = lines(view(s));
+    TEST_ASSERT_EQUAL(8, l.size());
+    TEST_ASSERT_NOT_NULL(strstr(l[2].c_str(), "\u2713 shell"));
+    TEST_ASSERT_NOT_NULL(strstr(l[4].c_str(), "Working..."));
+    TEST_ASSERT_EQUAL_STRING("", l[5].c_str());
+    TEST_ASSERT_EQUAL_STRING(">", l[6].c_str());
 }
 
 static void test_non_interactive_renders_no_prompt(void) {
@@ -643,6 +688,252 @@ static void test_fullscreen_long_transcript_streams_fast(void) {
     TEST_ASSERT_LESS_THAN(1000, ms);
 }
 
+/* Committed rows live in chunks; a transcript longer than one chunk lays out
+ * and scrolls continuously. */
+static void test_fullscreen_chunked_transcript_scrolls(void) {
+    Fullscreen f(with_lines(70));
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 63", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 69", f.row(6).c_str());
+    f.r.keys("\x1b[5~");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 56", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_TRUE(f.pill());
+    f.r.keys("\x1b[1;5F");
+    TEST_ASSERT_EQUAL_STRING("line 69", f.row(6).c_str());
+}
+
+/* Units are cached per item and only the last item is rescanned, so lines
+ * appended to the transcript after the first render still appear. */
+static void test_fullscreen_append_across_chunk_boundary(void) {
+    Fullscreen f(with_lines(63));
+    TEST_ASSERT_EQUAL_STRING("line 62", f.row(6).c_str());
+    f.store.dispatch([](AppState& s) { reduce(s, ev::Print{false, "line 63\nline 64\nline 65\n"}, 0); });
+    f.r.advance(0);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 65", f.row(6).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 59", f.row(0).c_str());
+}
+
+/* A block committed after the first render joins the transcript, and the
+ * streaming tail below it still renders. */
+static void test_fullscreen_committed_block_after_render(void) {
+    Fullscreen f(with_lines(2));
+    f.store.dispatch([](AppState& s) { reduce(s, ev::TextDelta{"hello world\n\nmore"}, 0); });
+    f.r.advance(0);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.r.screen().c_str(), "hello world"), f.r.screen().c_str());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.r.screen().c_str(), "more"), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 0", f.row(0).c_str());
+}
+
+/* A transcript that shrinks rebuilds the unit cache instead of repeating
+ * rows. */
+static void test_fullscreen_transcript_shrinking(void) {
+    Fullscreen f(with_lines(3));
+    TEST_ASSERT_EQUAL_STRING("line 2", f.row(2).c_str());
+    f.store.dispatch([](AppState& s) {
+        s.transcript.clear();
+        s.transcript.push_back({.kind = ItemKind::Notice, .text = "only line"});
+        s.revision++;
+    });
+    f.r.advance(0);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("only line", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.row(1).c_str());
+}
+
+/* --- Media blocks in the fullscreen transcript --- */
+
+struct MediaCapture {
+    std::vector<std::string> notes;
+    static void note(void* ctx, const char* plugin, const char* line) {
+        (void)plugin;
+        static_cast<MediaCapture*>(ctx)->notes.push_back(line);
+    }
+    int count(const char* method) const {
+        int n = 0;
+        const std::string needle = std::string("\"method\":\"") + method + "\"";
+        for (const std::string& l : notes) n += l.find(needle) != std::string::npos;
+        return n;
+    }
+    const std::string* find(const char* method) const {
+        const std::string needle = std::string("\"method\":\"") + method + "\"";
+        for (const std::string& l : notes) {
+            if (l.find(needle) != std::string::npos) return &l;
+        }
+        return nullptr;
+    }
+};
+
+static MediaHostConfig view_host_config() {
+    MediaHostConfig c;
+    c.terminal_graphics = true;
+    return c;
+}
+
+static ImageBuffer view_png(int w, int h) {
+    ImageBuffer b;
+    b.base64 = "AAAA";
+    b.width = w;
+    b.height = h;
+    return b;
+}
+
+/* A turn that shows a view: the model opens it and its reply embeds it, which
+ * is what puts a block in the transcript. */
+static void show_view(AppState& s, const char* view = "v1", const char* title = "Chart", int cols = 20,
+                      int rows = 6) {
+    reduce(s, ev::TurnStart{TurnKind::User, "show"}, 0);
+    reduce(s, ev::MediaOpen{"plug", view, title, "", cols, rows}, 0);
+    reduce(s, ev::TextDelta{std::string("![") + title + "](media:" + view + ")\n"}, 0);
+    reduce(s, ev::RoundEnd{1, 1}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+}
+
+/* Root frame order: paint fills the geometry, pump resolves the gated probe
+ * and sends media/ready once, the overlay places the frame inside the sync
+ * block, and the ack follows the terminal write. */
+static void test_fullscreen_media_block_places_frame_and_acks(void) {
+    MediaCapture cap;
+    FrameHost host(view_host_config(), MediaTransport{.notify = MediaCapture::note, .ctx = &cap});
+    test::Replay r(Text({}, ""), {40, 10}, theme_default(), {ColorDepth::Ansi16, true}, Mode::Fullscreen);
+    r.root().set_media_host(&host);
+    AppState initial;
+    initial.media_host = &host;
+    Store<AppState> store(r.root().scheduler(), std::move(initial));
+    register_text_input_bindings(r.root().keymap());
+    register_transcript_bindings(r.root().keymap());
+    r.root().set_media_focus_sink([&store](std::string_view view, bool focused) {
+        auto e = std::make_shared<ev::MediaFocus>(ev::MediaFocus{std::string(view), focused});
+        store.dispatch([e](AppState& s) { reduce(s, *e, 0); });
+    });
+    r.render(create(App, AppProps{.store = &store, .fullscreen = true}));
+    TEST_ASSERT_EQUAL(0, cap.count("media/ready"));
+    TEST_ASSERT_NULL_MESSAGE(strstr(r.screen().c_str(), "a=q"), "no probe without a media block");
+
+    store.dispatch([](AppState& s) { show_view(s); });
+    r.advance(0);
+    TEST_ASSERT_TRUE_MESSAGE(strstr(r.screen().c_str(), "Chart") != nullptr, r.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(strstr(r.screen().c_str(), "[media: Chart]") != nullptr, r.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(strstr(r.screen().c_str(), "loading") != nullptr, r.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(strstr(r.screen().c_str(), "\u250c") != nullptr, r.screen().c_str());
+    /* The probe was sent, and media/ready waits for its reply. */
+    TEST_ASSERT_TRUE(r.backend().bytes.find("a=q") != std::string::npos);
+    TEST_ASSERT_EQUAL(0, cap.count("media/ready"));
+
+    r.keys("\x1b_Gi=31;OK\x1b\\");
+    TEST_ASSERT_TRUE_MESSAGE(host.probe_state() == ProbeState::Kitty, "probe did not resolve");
+    TEST_ASSERT_EQUAL_MESSAGE(1, cap.count("media/ready"), cap.notes.empty() ? "no notes" : cap.notes[0].c_str());
+    const std::string* ready = cap.find("media/ready");
+    TEST_ASSERT_NOT_NULL(ready);
+    TEST_ASSERT_TRUE(ready->find("\"graphics\":\"kitty\"") != std::string::npos);
+    TEST_ASSERT_TRUE(ready->find("\"shm\":false,\"raw\":false,\"png\":true") != std::string::npos);
+    TEST_ASSERT_EQUAL(1, cap.count("media/theme"));
+
+    store.dispatch([&](AppState& s) {
+        reduce(s, ev::MediaFrame{"v1", 1, view_png(100, 60), 20, 6}, 0);
+    });
+    r.advance(0);
+    const std::string& bytes = r.backend().bytes;
+    const size_t sync = bytes.rfind("\x1b[?2026h");
+    const size_t transmit = bytes.find("a=t,f=100", sync);
+    const size_t place = bytes.find("a=p,q=2,i=1000,p=1,c=20,r=6", sync);
+    TEST_ASSERT_TRUE_MESSAGE(transmit != std::string::npos, bytes.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(place != std::string::npos && place > transmit, bytes.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(bytes.find("\x1b[?2026l", place) != std::string::npos, "placement inside the sync block");
+    TEST_ASSERT_EQUAL(1, cap.count("media/ack"));
+    TEST_ASSERT_TRUE(cap.find("media/ack")->find("\"frame\":1,\"shown\":true,\"credit\":true") != std::string::npos);
+    /* The pixels are a placement, not text. */
+    TEST_ASSERT_NULL(strstr(r.screen().c_str(), "a=p"));
+    TEST_ASSERT_NULL(strstr(r.screen().c_str(), "[media:"));
+}
+
+/* A press on a block focuses it (no text selection starts); Esc unfocuses. */
+static void test_fullscreen_media_click_focuses_and_esc_unfocuses(void) {
+    MediaCapture cap;
+    FrameHost host(view_host_config(), MediaTransport{.notify = MediaCapture::note, .ctx = &cap});
+    test::Replay r(Text({}, ""), {40, 10}, theme_default(), {ColorDepth::Ansi16, true}, Mode::Fullscreen);
+    r.root().set_media_host(&host);
+    AppState initial;
+    initial.media_host = &host;
+    Store<AppState> store(r.root().scheduler(), std::move(initial));
+    register_text_input_bindings(r.root().keymap());
+    register_transcript_bindings(r.root().keymap());
+    r.render(create(App, AppProps{.store = &store, .fullscreen = true}));
+    store.dispatch([](AppState& s) { show_view(s); });
+    r.advance(0);
+    r.keys("\x1b_Gi=31;OK\x1b\\");
+    TEST_ASSERT_FALSE(host.find_view("v1")->focused);
+    r.root().set_media_focus_sink([&store](std::string_view view, bool focused) {
+        auto e = std::make_shared<ev::MediaFocus>(ev::MediaFocus{std::string(view), focused});
+        store.dispatch([e](AppState& s) { reduce(s, *e, 0); });
+    });
+    /* Row 0 is the user message; the block's top border is row 1. */
+    TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(0, 1).dim, r.screen().c_str());
+
+    r.keys("\x1b[<0;3;3M\x1b[<0;3;3m");
+    TEST_ASSERT_TRUE(host.find_view("v1")->focused);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", r.vt().clipboard().c_str(), "the click started a text selection");
+    TEST_ASSERT_FALSE_MESSAGE(r.vt().style_at(0, 1).dim, r.screen().c_str());
+    TEST_ASSERT_TRUE(r.vt().style_at(0, 1).fg == Color::ansi(6));
+
+    r.keys("\x1b");
+    r.advance(600);
+    TEST_ASSERT_FALSE(host.find_view("v1")->focused);
+    TEST_ASSERT_TRUE_MESSAGE(r.vt().style_at(0, 1).dim, r.screen().c_str());
+}
+
+/* Escape reaches the tree before the media focus is dropped: an open choice
+ * list dismisses itself, and a second Esc unfocuses the view. */
+static void test_fullscreen_media_esc_dismisses_choice_before_unfocus(void) {
+    MediaCapture cap;
+    FrameHost host(view_host_config(), MediaTransport{.notify = MediaCapture::note, .ctx = &cap});
+    test::Replay r(Text({}, ""), {40, 16}, theme_default(), {ColorDepth::Ansi16, true}, Mode::Fullscreen);
+    r.root().set_media_host(&host);
+    AppState initial = with_choice();
+    initial.media_host = &host;
+    Store<AppState> store(r.root().scheduler(), std::move(initial));
+    register_text_input_bindings(r.root().keymap());
+    register_select_bindings(r.root().keymap());
+    register_transcript_bindings(r.root().keymap());
+    int cancelled = 0;
+    r.root().set_media_focus_sink([&store](std::string_view view, bool focused) {
+        auto e = std::make_shared<ev::MediaFocus>(ev::MediaFocus{std::string(view), focused});
+        store.dispatch([e](AppState& s) { reduce(s, *e, 0); });
+    });
+    r.render(create(App, AppProps{.store = &store,
+                                  .on_choose_cancel = [&] { cancelled++; },
+                                  .fullscreen = true}));
+    store.dispatch([](AppState& s) { show_view(s); });
+    r.advance(0);
+    r.keys("\x1b_Gi=31;OK\x1b\\");
+    r.keys("\x1b[<0;3;3M\x1b[<0;3;3m");
+    TEST_ASSERT_TRUE_MESSAGE(host.find_view("v1")->focused, r.screen().c_str());
+
+    r.keys("\x1b");
+    r.advance(600);
+    TEST_ASSERT_EQUAL_MESSAGE(1, cancelled, "Esc did not dismiss the choice list");
+    TEST_ASSERT_TRUE_MESSAGE(host.find_view("v1")->focused, "Esc unfocused the view as well as dismissing the list");
+
+    store.dispatch([](AppState& s) { reduce(s, ev::CloseChoice{}, 0); });
+    r.advance(0);
+    r.keys("\x1b");
+    r.advance(600);
+    TEST_ASSERT_FALSE(host.find_view("v1")->focused);
+}
+
+/* Without a frame host (the plain sink's state) the block is its text
+ * fallback; the block still takes its rows in the transcript. */
+static void test_fullscreen_media_block_without_host_shows_fallback(void) {
+    AppState s = with_status();
+    show_view(s, "v1", "Chart", 44, 6);
+    test::Replay r(Text({}, ""), {60, 10}, theme_default(), {ColorDepth::Ansi16, true}, Mode::Fullscreen);
+    Store<AppState> store(r.root().scheduler(), std::move(s));
+    register_text_input_bindings(r.root().keymap());
+    register_transcript_bindings(r.root().keymap());
+    r.render(create(App, AppProps{.store = &store, .fullscreen = true}));
+    const std::string screen = r.screen();
+    TEST_ASSERT_TRUE_MESSAGE(screen.find("Chart") != std::string::npos, screen.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(screen.find("[media: Chart]") != std::string::npos, screen.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(screen.find("graphics not supported in this terminal") != std::string::npos, screen.c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_prompt_lists_completions_above_status);
@@ -657,6 +948,7 @@ int main(void) {
     RUN_TEST(test_table_item_snapshot);
     RUN_TEST(test_footer_text);
     RUN_TEST(test_idle_prompt_and_footer);
+    RUN_TEST(test_agents_row_while_busy);
     RUN_TEST(test_non_interactive_renders_no_prompt);
     RUN_TEST(test_streaming_tail);
     RUN_TEST(test_busy_footer_gap_below_any_row);
@@ -682,5 +974,13 @@ int main(void) {
     RUN_TEST(test_fullscreen_scrolling_keeps_prompt_text);
     RUN_TEST(test_fullscreen_resize_rewraps);
     RUN_TEST(test_fullscreen_long_transcript_streams_fast);
+    RUN_TEST(test_fullscreen_chunked_transcript_scrolls);
+    RUN_TEST(test_fullscreen_append_across_chunk_boundary);
+    RUN_TEST(test_fullscreen_committed_block_after_render);
+    RUN_TEST(test_fullscreen_transcript_shrinking);
+    RUN_TEST(test_fullscreen_media_block_places_frame_and_acks);
+    RUN_TEST(test_fullscreen_media_click_focuses_and_esc_unfocuses);
+    RUN_TEST(test_fullscreen_media_esc_dismisses_choice_before_unfocus);
+    RUN_TEST(test_fullscreen_media_block_without_host_shows_fallback);
     return UNITY_END();
 }
