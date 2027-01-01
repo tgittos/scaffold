@@ -285,7 +285,7 @@ void zero_subtree(LayoutNode& n) {
     for (LayoutNode* c : n.children) zero_subtree(*c);
 }
 
-void layout(LayoutNode& n, Rect box, bool height_definite);
+bool layout(LayoutNode& n, Rect box, bool height_definite);
 
 void layout_children(LayoutNode& n, Rect content, Rect padding_box, bool height_definite) {
     const LayoutStyle& s = n.style;
@@ -329,6 +329,7 @@ void layout_children(LayoutNode& n, Rect content, Rect padding_box, bool height_
         cross_pos += plan.line_cross[l] + cross_gap;
     }
 
+    bool relaid = false;
     for (Item& it : plan.items) {
         const LayoutStyle& cs = it.node->style;
         const int main_off = is_reverse(s.direction) ? main - it.pos_main - it.size - it.margin_main : it.pos_main;
@@ -341,7 +342,7 @@ void layout_children(LayoutNode& n, Rect content, Rect padding_box, bool height_
         const Align a = cs.align_self == Align::Auto ? s.align_items : cs.align_self;
         const bool own_height = resolve(cs.height, pct_h).has_value();
         const bool child_definite = own_height || (height_definite && (row ? a == Align::Stretch : true));
-        layout(*it.node, r, child_definite);
+        relaid |= layout(*it.node, r, child_definite);
     }
 
     for (LayoutNode* c : n.children) {
@@ -361,19 +362,23 @@ void layout_children(LayoutNode& n, Rect content, Rect padding_box, bool height_
         else if (cs.right) x = padding_box.x + padding_box.w - *cs.right - w;
         if (cs.top) y += *cs.top;
         else if (cs.bottom) y = padding_box.y + padding_box.h - *cs.bottom - *h;
-        layout(*c, {x, y, w, *h}, resolve(cs.height, pb_h).has_value() || (cs.top && cs.bottom));
+        relaid |= layout(*c, {x, y, w, *h}, resolve(cs.height, pb_h).has_value() || (cs.top && cs.bottom));
     }
+    /* A child laid out anew may paint differently, and the bounds of this box
+     * are relative to its children's rects. */
+    if (relaid) n.paint_gen = 0;
 }
 
-void layout(LayoutNode& n, Rect box, bool height_definite) {
+bool layout(LayoutNode& n, Rect box, bool height_definite) {
     box.w = std::max(0, box.w);
     box.h = std::max(0, box.h);
     /* An unchanged subtree laid out into the same box lands in the same
      * place, so its children's rects from the last pass are still right. */
-    if (n.gen != 0 && n.laid_gen == n.gen && n.laid_definite == height_definite && n.rect == box) return;
+    if (n.gen != 0 && n.laid_gen == n.gen && n.laid_definite == height_definite && n.rect == box) return false;
     n.rect = box;
     n.laid_gen = n.gen;
     n.laid_definite = height_definite;
+    n.paint_gen = 0;
     n.dirty = false;
     const LayoutStyle& s = n.style;
     const Rect padding_box{box.x + s.border.left, box.y + s.border.top,
@@ -383,6 +388,7 @@ void layout(LayoutNode& n, Rect box, bool height_definite) {
                        std::max(0, padding_box.w - s.padding.left - s.padding.right),
                        std::max(0, padding_box.h - s.padding.top - s.padding.bottom)};
     layout_children(n, content, padding_box, height_definite);
+    return true;
 }
 
 }  // namespace
@@ -410,7 +416,8 @@ void layout_paint_bounds(LayoutNode& n) {
     int left = 0, top = 0, right = n.rect.w, bottom = n.rect.h;
     if (n.measure) {
         /* Text overflows a squeezed rect downward. */
-        const Size s = n.measure(n.rect.w);
+        /* Painted at least one cell wide, like paint_text(). */
+        const Size s = n.measure(std::max(1, n.rect.w));
         right = std::max(right, s.w);
         bottom = std::max(bottom, s.h);
     }

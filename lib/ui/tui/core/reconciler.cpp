@@ -70,16 +70,18 @@ size_t count(const Instance& i) {
     return n;
 }
 
-void collect_hosts(Instance& inst, std::vector<LayoutNode*>& out) {
+void collect_hosts(Instance& inst, std::vector<LayoutNode*>& out, std::vector<Instance*>& statics) {
     for (auto& c : inst.children) {
         if (c->kind == NodeKind::Box) {
             c->layout.children.clear();
-            collect_hosts(*c, c->layout.children);
+            collect_hosts(*c, c->layout.children, statics);
             out.push_back(&c->layout);
         } else if (c->kind == NodeKind::Text) {
             out.push_back(&c->layout);
-        } else if (c->kind != NodeKind::Static) {
-            collect_hosts(*c, out);
+        } else if (c->kind == NodeKind::Static) {
+            statics.push_back(c.get());
+        } else {
+            collect_hosts(*c, out, statics);
         }
     }
 }
@@ -383,6 +385,8 @@ void Tree::reconcile_children(Instance* parent, const std::vector<Element>& elem
     /* Old children sit in element order, so their slots ascend: the unkeyed
      * ones match by walking both lists once. Keyed ones are few and scan. */
     size_t cursor = 0;
+    size_t last_old = 0;
+    bool any_matched = false;
 
     /* Unkeyed children match by their index in the element list, nulls
      * included, so `cond ? X : nullptr` keeps its siblings' state. */
@@ -390,21 +394,31 @@ void Tree::reconcile_children(Instance* parent, const std::vector<Element>& elem
         const Element& e = elements[index];
         if (!e) continue;
         std::unique_ptr<Instance> inst;
+        size_t old_pos = 0;
         if (!e->key.empty()) {
             for (size_t j : keyed) {
                 if (old[j] && old[j]->key == e->key && same_type(*old[j], *e)) {
                     inst = std::move(old[j]);
+                    old_pos = j;
                     break;
                 }
             }
         } else {
             while (cursor < unkeyed.size() && old[unkeyed[cursor]]->slot < index) cursor++;
             if (cursor < unkeyed.size() && old[unkeyed[cursor]]->slot == index) {
-                if (same_type(*old[unkeyed[cursor]], *e)) inst = std::move(old[unkeyed[cursor]]);
+                if (same_type(*old[unkeyed[cursor]], *e)) {
+                    inst = std::move(old[unkeyed[cursor]]);
+                    old_pos = unkeyed[cursor];
+                }
                 cursor++;
             }
         }
         if (inst) {
+            /* Keyed children can change order without mounting anything; the
+             * layout tree and the Static list follow child order. */
+            if (any_matched && old_pos < last_old) structure_changed_ = true;
+            any_matched = true;
+            last_old = old_pos;
             inst->parent = parent;
             update(inst.get(), e);
         } else {
@@ -431,7 +445,6 @@ std::unique_ptr<Instance> Tree::mount(const Element& e, Instance* parent) {
     inst->layout.gen = next_layout_gen();
     structure_changed_ = true;
     if (e->kind == NodeKind::Component) inst->fn = std::get<ComponentDesc>(e->props).fn;
-    if (e->kind == NodeKind::Static) statics_.push_back(inst.get());
     update(inst.get(), e);
     return inst;
 }
@@ -499,7 +512,6 @@ void Tree::unmount(Instance* inst) {
         std::erase(p->consumers, inst);
     }
     inst->providers_read.clear();
-    if (inst->kind == NodeKind::Static) std::erase(statics_, inst);
     *inst->alive = false;
 }
 
@@ -610,7 +622,8 @@ void Tree::dispatch(const InputEvent& ev) {
 
 void Tree::rebuild_layout() {
     layout_root_.children.clear();
-    collect_hosts(*root_, layout_root_.children);
+    statics_.clear();
+    collect_hosts(*root_, layout_root_.children, statics_);
 }
 
 }  // namespace tui

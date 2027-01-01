@@ -57,7 +57,7 @@ struct UnitCache {
 
 void extend_units(UnitCache& c, const AppState& s) {
     const size_t n = s.transcript.size();
-    if (n < c.items) c = UnitCache{};
+    if (n <= c.items) c = UnitCache{};
     c.units.resize(c.stable);
     const size_t last = n > 0 ? n - 1 : 0;
     for (size_t i = c.items; i < last; i++) append_units(s.transcript[i], i, c.units);

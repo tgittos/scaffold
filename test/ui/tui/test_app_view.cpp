@@ -721,6 +721,21 @@ static void test_fullscreen_committed_block_after_render(void) {
     TEST_ASSERT_EQUAL_STRING("line 0", f.row(0).c_str());
 }
 
+/* A transcript that shrinks rebuilds the unit cache instead of repeating
+ * rows. */
+static void test_fullscreen_transcript_shrinking(void) {
+    Fullscreen f(with_lines(3));
+    TEST_ASSERT_EQUAL_STRING("line 2", f.row(2).c_str());
+    f.store.dispatch([](AppState& s) {
+        s.transcript.clear();
+        s.transcript.push_back({.kind = ItemKind::Notice, .text = "only line"});
+        s.revision++;
+    });
+    f.r.advance(0);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("only line", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.row(1).c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_prompt_lists_completions_above_status);
@@ -764,5 +779,6 @@ int main(void) {
     RUN_TEST(test_fullscreen_chunked_transcript_scrolls);
     RUN_TEST(test_fullscreen_append_across_chunk_boundary);
     RUN_TEST(test_fullscreen_committed_block_after_render);
+    RUN_TEST(test_fullscreen_transcript_shrinking);
     return UNITY_END();
 }
