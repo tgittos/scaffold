@@ -112,6 +112,10 @@ struct AppState {
     std::map<std::string, MediaItem> media_views;
     std::map<std::string, MediaCapability> media_capabilities;  // by plugin
     uint64_t turn_seq = 0;  // counts turns: a view records the one it opened in
+    /* Whether a reply block embedded a view in this turn (any view, even one
+     * opened in an earlier turn): the end of the turn then closes dropped
+     * drafts silently instead of warning. Reset at TurnStart. */
+    bool turn_embedded_view = false;
     /* The media view holding input focus (exclusive), as last reported by
      * ev::MediaFocus: key, paste and mouse events inside its rect go to its
      * plugin as media/input. Empty when no view is focused. */

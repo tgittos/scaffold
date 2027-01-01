@@ -25,20 +25,22 @@ static int parse_day(const char *s, long *first, long *last) {
     char tail = '\0';
     if (s == NULL) return -1;
     const int n = sscanf(s, "%d-%d-%d%c", &y, &m, &d, &tail);
+    /* A plausible Gregorian year only: y + 1 feeds days_from_civil, and an
+     * extreme year such as INT_MAX would overflow it. */
+    if (n < 1 || y < 1 || y > 9999) return -1;
     if (n == 1) {
-        if (y < 1) return -1;
         *first = days_from_civil(y, 1, 1);
         *last = days_from_civil(y + 1, 1, 1) - 1;
         return 0;
     }
     if (n == 2) {
-        if (y < 1 || m < 1 || m > 12) return -1;
+        if (m < 1 || m > 12) return -1;
         *first = days_from_civil(y, m, 1);
         *last = days_from_civil(m == 12 ? y + 1 : y, m == 12 ? 1 : m + 1, 1) - 1;
         return 0;
     }
     if (n == 3 && tail == '\0') {
-        if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return -1;
+        if (m < 1 || m > 12 || d < 1 || d > 31) return -1;
         *first = days_from_civil(y, m, d);
         *last = *first;
         return 0;

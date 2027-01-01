@@ -24,7 +24,10 @@ void note_references(AppState& s, const std::vector<MdBlock>& blocks, ItemKind k
         const auto* m = std::get_if<MdMedia>(&b);
         if (m == nullptr) continue;
         const auto it = s.media_views.find(m->view);
-        if (it != s.media_views.end()) it->second.referenced = true;
+        if (it != s.media_views.end()) {
+            it->second.referenced = true;
+            s.turn_embedded_view = true;
+        }
     }
 }
 
@@ -61,10 +64,7 @@ void append_text(AppState& s, ItemKind kind, std::string text, Level level = Lev
  * transcript says so only when the turn's reply embedded no view at all:
  * a draft a later view replaced is expected cleanup. */
 void drop_unreferenced_views(AppState& s) {
-    bool embedded_any = false;
-    for (const auto& kv : s.media_views) {
-        if (kv.second.opened_turn == s.turn_seq && kv.second.referenced) embedded_any = true;
-    }
+    const bool embedded_any = s.turn_embedded_view;
     for (auto it = s.media_views.begin(); it != s.media_views.end();) {
         MediaItem& m = it->second;
         if (m.opened_turn == s.turn_seq && !m.referenced) {
@@ -95,6 +95,7 @@ struct Reducer {
 
     void operator()(ev::TurnStart& e) {
         s.turn_seq++;
+        s.turn_embedded_view = false;
         s.turn_first_item = s.transcript.size();
         if (!e.user_text.empty()) append_text(s, ItemKind::UserMessage, std::move(e.user_text));
         s.turn = e.kind;

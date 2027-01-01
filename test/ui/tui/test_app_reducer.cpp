@@ -405,6 +405,37 @@ static void test_draft_replaced_by_embedded_view_closes_silently(void) {
     }
 }
 
+/* A reply that embeds a view opened in an earlier turn has still shown a
+ * view: a draft opened this turn is closed silently, not with a warning. */
+static void test_earlier_turn_view_embedded_again_closes_draft_silently(void) {
+    MediaNotes notes;
+    FrameHost host(media_host_config(), MediaTransport{.notify = capture_note, .ctx = &notes});
+    AppState s;
+    s.media_host = &host;
+
+    reduce(s, ev::TurnStart{TurnKind::User, "chart please"}, 0);
+    reduce(s, ev::MediaOpen{"plug", "chart-1", "Chart", "", 20, 6}, 0);
+    reduce(s, ev::TextDelta{"![Chart](media:chart-1)\n"}, 0);
+    reduce(s, ev::RoundEnd{10, 5}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+
+    reduce(s, ev::TurnStart{TurnKind::User, "show it again"}, 0);
+    reduce(s, ev::MediaOpen{"plug", "chart-2", "Draft", "", 20, 6}, 0);
+    reduce(s, ev::TextDelta{"Once more:\n\n![Chart](media:chart-1)\n"}, 0);
+    reduce(s, ev::RoundEnd{10, 5}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+
+    /* The earlier turn's view stays and is shown again; this turn's draft is
+     * dropped without a warning. */
+    TEST_ASSERT_EQUAL(1, (int)host.view_count());
+    TEST_ASSERT_TRUE(s.media_views.count("chart-1") == 1);
+    TEST_ASSERT_TRUE(s.media_views.count("chart-2") == 0);
+    for (const TranscriptItem& item : s.transcript) {
+        TEST_ASSERT_FALSE_MESSAGE(item.kind == ItemKind::Notice && item.level == Level::Warn,
+                                  "a draft was dropped with a warning though the reply embedded a view");
+    }
+}
+
 /* A view embedded only in the thinking trace is not displayed by it: the
  * turn ends without a reply block embedding the view, so it is dropped. */
 static void test_view_referenced_only_in_thinking_is_dropped(void) {
@@ -548,6 +579,7 @@ int main(void) {
     RUN_TEST(test_answer_media_ref_keeps_the_view);
     RUN_TEST(test_unreferenced_view_is_dropped_at_turn_end);
     RUN_TEST(test_draft_replaced_by_embedded_view_closes_silently);
+    RUN_TEST(test_earlier_turn_view_embedded_again_closes_draft_silently);
     RUN_TEST(test_view_referenced_only_in_thinking_is_dropped);
     RUN_TEST(test_later_turn_can_embed_an_open_view_again);
     RUN_TEST(test_view_opened_outside_a_turn_is_kept);

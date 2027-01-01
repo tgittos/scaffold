@@ -78,6 +78,9 @@ static int g_fake_snapshot_non_png;
 /* FAKE_TG_HELLO_DELAY_MS for the next plugin_start(): fake_tg sleeps this long
  * before its hello, so core notifications can arrive before tg is ready. */
 static int g_fake_hello_delay_ms;
+/* FAKE_TG_SCALE for the next plugin_start(): fake_tg reports this ratio
+ * instead of the cell-height threshold (empty for the threshold). */
+static char g_fake_scale[16];
 /* The hard limits this process (and so every plugin child it forks) starts
  * with: -1 for unlimited. A runner may cap them, so the raised soft limits
  * are checked against these rather than assumed to be unlimited. */
@@ -221,6 +224,7 @@ void setUp(void) {
     g_fake_no_frame = 0;
     g_fake_snapshot_non_png = 0;
     g_fake_hello_delay_ms = 0;
+    g_fake_scale[0] = '\0';
     g_hard_cpu = hard_limit_of(RLIMIT_CPU);
     g_hard_as = hard_limit_of(RLIMIT_AS);
     g_hard_fsize = hard_limit_of(RLIMIT_FSIZE);
@@ -355,6 +359,7 @@ static void plugin_start(Plugin *p, int with_tg) {
             snprintf(delay, sizeof(delay), "%d", g_fake_hello_delay_ms);
             setenv("FAKE_TG_HELLO_DELAY_MS", delay, 1);
         }
+        if (g_fake_scale[0] != '\0') setenv("FAKE_TG_SCALE", g_fake_scale, 1);
         execl(PLUGIN_PATH, PLUGIN_PATH, (char *)NULL);
         _exit(127);
     }
@@ -3855,6 +3860,29 @@ static void test_snapshot_ratio_one_request_fits(void) {
     plugin_shutdown(&p);
 }
 
+/* tg's reported ratio wins over the plugin's cell-height fallback: a 10x20 px
+ * cell is below the 23 px threshold that would mean ratio 1, but this tg says
+ * ratio 2, so the box's pixels lay out at half its size in CSS px. */
+static void test_snapshot_layout_uses_tg_reported_ratio(void) {
+    snprintf(g_fake_scale, sizeof(g_fake_scale), "2");
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *res = sized_chart_snapshot(&p, chart_args(1, NULL), 100, 40, 10, 20, 40, 8);
+    cJSON *layout = cJSON_GetObjectItem(res, "layout");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsObject(layout), "no layout object in the snapshot reply");
+    TEST_ASSERT_EQUAL(40, int_at(layout, "cols"));
+    TEST_ASSERT_EQUAL(8, int_at(layout, "rows"));
+    TEST_ASSERT_EQUAL(2, int_at(layout, "ratio"));
+    TEST_ASSERT_EQUAL(200, int_at(layout, "css_width"));
+    TEST_ASSERT_EQUAL(80, int_at(layout, "css_height"));
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(res, "warning"), "a chart with no fixed geometry warned");
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+    g_fake_scale[0] = '\0';
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_platform_hint_table);
@@ -3905,5 +3933,6 @@ int main(void) {
     RUN_TEST(test_snapshot_calendar_fits_no_warning);
     RUN_TEST(test_snapshot_grid_clip_warning);
     RUN_TEST(test_snapshot_ratio_one_request_fits);
+    RUN_TEST(test_snapshot_layout_uses_tg_reported_ratio);
     return UNITY_END();
 }

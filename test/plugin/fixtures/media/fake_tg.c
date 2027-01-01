@@ -697,6 +697,14 @@ int main(int argc, char **argv) {
             g_scale = atof(argv[i] + 8);
         }
     }
+    /* FAKE_TG_SCALE reports this ratio regardless of the cell height, so a
+     * test can tell tg's reported ratio from the plugin's cell-height
+     * fallback. */
+    const char *scale_env = getenv("FAKE_TG_SCALE");
+    if (!g_scale_set && scale_env != NULL && scale_env[0] != '\0') {
+        g_scale_set = 1;
+        g_scale = atof(scale_env);
+    }
     signal(SIGTERM, on_stop);
     signal(SIGINT, on_stop);
     signal(SIGPIPE, SIG_IGN);
