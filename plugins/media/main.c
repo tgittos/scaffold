@@ -78,6 +78,7 @@
 
 #include <cJSON.h>
 
+#include "chart_fit.h"
 #include "media_views.h"
 #include "snapshot.h"
 #include "tg_client.h"
@@ -155,6 +156,7 @@ static int g_cw;           /* the terminal's cell pixel size */
 static int g_ch;
 static int g_cell_w;       /* the cell pixel size tg reported in its hello */
 static int g_cell_h;
+static double g_ratio;     /* tg's scale factor from hello/cell (0 = unreported) */
 static int g_pty_cols;     /* the winsize last applied to tg serve's pty */
 static int g_pty_rows;
 static int g_pty_cw;
@@ -545,6 +547,31 @@ static void cell_pixels(int *cw, int *ch) {
     }
 }
 
+/* tg's scale factor: the device pixels it renders a CSS pixel at. hello and
+ * cell report it (2 on a retina cell, 1 on a low-density one); when tg has
+ * not said, the cell-height threshold tg documents is the fallback (2 at 23
+ * px and above, else 1). */
+static double scale_factor(void) {
+    if (g_ratio >= 1.0) return g_ratio;
+    int cw = 0, ch = 0;
+    cell_pixels(&cw, &ch);
+    return ch >= 23 ? 2.0 : 1.0;
+}
+
+/* The CSS viewport `view` lays its content out at: the view's cell box in
+ * device pixels divided by tg's scale factor. A chart or a web page fills
+ * that CSS box, so its option is laid out in CSS px at this size, while the
+ * snapshot PNG stays the box's own pixels. */
+static void view_css_viewport(const MediaView *view, int *css_w, int *css_h) {
+    int cw = 0, ch = 0;
+    cell_pixels(&cw, &ch);
+    const double r = scale_factor();
+    const int cols = view != NULL && view->cols > 0 ? view->cols : 0;
+    const int rows = view != NULL && view->rows > 0 ? view->rows : 0;
+    *css_w = (int)((double)cols * (double)cw / r + 0.5);
+    *css_h = (int)((double)rows * (double)ch / r + 0.5);
+}
+
 /* Fill in the dimension a size request left out: it keeps the default view
  * box's shape (HEADLESS_VIEW_COLS x HEADLESS_VIEW_ROWS cells). When that
  * derivation would run past the pixel cap, the given dimension is scaled
@@ -664,7 +691,9 @@ static void size_snapshot_view(MediaView *view) {
     cell_pixels(&cw, &ch);
     int cols = 0, rows = 0, width = 0;
     if (snapshot_box(view->want_w, view->want_h, cw, ch, &cols, &rows, &width) == 0) {
+        const int want_cols = cols;
         if (!view->headless) clamp_cols_to_terminal(&cols, &rows);
+        view->box_clamped = cols < want_cols;
         view->cols = cols;
         view->rows = rows;
         view->snap_w = width;
@@ -703,13 +732,14 @@ static void protocol_failed(const char *message) {
     tg_client_stop(g_tg);
 }
 
-static void on_hello(void *ctx, const char *protocol, const char *version, int cell_w, int cell_h) {
+static void on_hello(void *ctx, const char *protocol, const char *version, int cell_w, int cell_h, double ratio) {
     (void)ctx;
     (void)version;
     if (cell_w > 0 && cell_h > 0) {
         g_cell_w = cell_w;
         g_cell_h = cell_h;
     }
+    if (ratio >= 1.0) g_ratio = ratio;
     int major = 0, minor = 0;
     char message[256];
     if (protocol == NULL || sscanf(protocol, "%d.%d", &major, &minor) != 2) {
@@ -795,12 +825,13 @@ static void on_layout(void *ctx, const char *view_id, int cols, int rows, int wi
 
 /* tg re-read its tty on a resize and its cell size changed: the grid a sized
  * snapshot is boxed on is tg's, so take its word for it. */
-static void on_cell(void *ctx, int cell_w, int cell_h) {
+static void on_cell(void *ctx, int cell_w, int cell_h, double ratio) {
     (void)ctx;
     if (cell_w > 0 && cell_h > 0) {
         g_cell_w = cell_w;
         g_cell_h = cell_h;
     }
+    if (ratio >= 1.0) g_ratio = ratio;
 }
 
 static void on_frame(void *ctx, const char *view_id, unsigned long long frame, const char *png, int width, int height,
@@ -1374,8 +1405,16 @@ static cJSON *manifest(void) {
              "Shows an ECharts chart to the user as a view (needs tgk's tg). REQUIRED: your final answer must "
              "contain the embed line from this call's reply (`{\"embed\":\"![title](media:chart-1)\"}`), on a line "
              "of its own. The view is drawn only where the reply embeds it; a view the reply never embeds is "
-             "closed when the turn ends. Pass snapshot: true to also get the rendered chart back as an image, and "
-             "width and height (pixels, 64 to 4096) with it to render the image at that size.",
+             "closed when the turn ends. The option lays out in CSS px at the view's CSS viewport, which the "
+             "snapshot reply reports as layout.css_width x layout.css_height: the block's cell box in device "
+             "pixels divided by tg's scale ratio (2 on a retina terminal, 1 otherwise), and the block can never "
+             "be wider than the terminal (a larger width request is clamped, and the reply says so). Size "
+             "fixed-geometry parts (a calendar's weeks x cellSize, numeric grid left/right/top/bottom, fixed "
+             "positions) to fit that viewport: a warning in the snapshot reply names anything that will clip. "
+             "An ECharts formatter cannot be a JavaScript function string (it is not evaluated; use per-item "
+             "label objects), and leaving out backgroundColor lets the terminal theme show through. Pass "
+             "snapshot: true to also get the rendered chart back as an image and to read the layout; width and "
+             "height (pixels, 64 to 4096) size the view's box.",
              "spec", "object", "ECharts option: a JSON object, or a JSON string holding one", 1},
             {"media_web",
              "Shows a web page to the user as a view (needs tgk's tg). REQUIRED: your final answer must contain the "
@@ -1436,9 +1475,11 @@ static cJSON *manifest(void) {
                         cJSON_AddStringToObject(width, "name", "width");
                         cJSON_AddStringToObject(width, "type", "integer");
                         cJSON_AddStringToObject(width, "description",
-                                                "Snapshot image width in pixels, 64 to 4096 (optional; needs "
-                                                "snapshot: true). Without it the height decides: a chart or page "
-                                                "keeps the view's default shape, an image its own aspect ratio");
+                                                "View width in pixels, 64 to 4096 (optional; needs snapshot: true): "
+                                                "sizes the block's box and is clamped to the terminal; a chart or "
+                                                "page lays out at the reply's layout.css_width. Without it the "
+                                                "height decides: a chart or page keeps the view's default shape, "
+                                                "an image its own aspect ratio");
                         cJSON_AddBoolToObject(width, "required", 0);
                         cJSON_AddItemToArray(params, width);
                     }
@@ -1447,9 +1488,11 @@ static cJSON *manifest(void) {
                         cJSON_AddStringToObject(height, "name", "height");
                         cJSON_AddStringToObject(height, "type", "integer");
                         cJSON_AddStringToObject(height, "description",
-                                                "Snapshot image height in pixels, 64 to 4096 (optional; needs "
-                                                "snapshot: true). Without it the width decides: a chart or page "
-                                                "keeps the view's default shape, an image its own aspect ratio");
+                                                "View height in pixels, 64 to 4096 (optional; needs snapshot: true): "
+                                                "sizes the block's box and is clamped to the terminal; a chart or "
+                                                "page lays out at the reply's layout.css_height. Without it the "
+                                                "width decides: a chart or page keeps the view's default shape, "
+                                                "an image its own aspect ratio");
                         cJSON_AddBoolToObject(height, "required", 0);
                         cJSON_AddItemToArray(params, height);
                     }
@@ -1617,6 +1660,49 @@ static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long 
             snprintf(error, sizeof(error), "could not write the snapshot of view %s", view_id);
         }
     }
+    /* The layout the model needs to size its option: the view's cell box,
+     * tg's scale factor and the CSS viewport a chart or page lays out at
+     * (the box's pixels / the factor). A chart whose fixed geometry cannot
+     * fit that viewport, or whose width was clamped to the terminal, gets a
+     * one-line warning in the reply. Both are read before the headless close
+     * below frees the view. */
+    SnapshotLayout layout;
+    memset(&layout, 0, sizeof(layout));
+    int have_layout = 0;
+    char warning[640];
+    warning[0] = '\0';
+    if (view != NULL) {
+        int css_w = 0, css_h = 0;
+        view_css_viewport(view, &css_w, &css_h);
+        layout.cols = view->cols;
+        layout.rows = view->rows;
+        layout.ratio = scale_factor();
+        layout.css_width = css_w;
+        layout.css_height = css_h;
+        have_layout = view->cols > 0 && view->rows > 0 && css_w > 0 && css_h > 0;
+        if (view->kind != MEDIA_KIND_IMAGE && css_w > 0 && css_h > 0) {
+            if (view->want_w > 0 && css_w + 1 < view->want_w) {
+                if (view->box_clamped) {
+                    snprintf(warning, sizeof(warning),
+                             "the requested %d px width was clamped to the terminal (%d cols): the view lays out at "
+                             "%d CSS px wide",
+                             view->want_w, view->cols, css_w);
+                } else {
+                    snprintf(warning, sizeof(warning),
+                             "the requested %d px width lays out at %d CSS px wide (tg renders %g device px per CSS px)",
+                             view->want_w, css_w, layout.ratio);
+                }
+            }
+            if (view->kind == MEDIA_KIND_CHART) {
+                char *fit = chart_fit_warning(view->spec, css_w, css_h);
+                if (fit != NULL) {
+                    const size_t used = strlen(warning);
+                    snprintf(warning + used, sizeof(warning) - used, "%s%s", used > 0 ? "; " : "", fit);
+                    free(fit);
+                }
+            }
+        }
+    }
     if (close_snap && view != NULL) {
         if (g_tg != NULL && tg_client_running(g_tg)) tg_client_send_close(g_tg, view->id);
         media_views_free(view);
@@ -1630,7 +1716,8 @@ static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long 
             embed_arg = embed;
             note_arg = kEmbedNote;
         }
-        char *json = snapshot_result_json(view_id, out_path, width, height, embed_arg, note_arg);
+        char *json = snapshot_result_json(view_id, out_path, width, height, have_layout ? &layout : NULL,
+                                          warning[0] != '\0' ? warning : NULL, embed_arg, note_arg);
         if (json == NULL) {
             tool_reply(id, 0, "out of memory");
             return;

@@ -8,7 +8,7 @@ CJSON_DIR := ../../deps/cJSON-1.7.18
 OUTDIR := ../../out/plugins
 BUILDDIR := ../../build
 
-SOURCES := main.c tg_probe.c pty.c tg_client.c media_views.c snapshot.c $(CJSON_DIR)/cJSON.c
+SOURCES := main.c tg_probe.c pty.c tg_client.c media_views.c snapshot.c chart_fit.c $(CJSON_DIR)/cJSON.c
 TARGET := $(OUTDIR)/media
 VERSION_HEADER := $(BUILDDIR)/plugin_media_version.h
 
@@ -19,7 +19,7 @@ $(VERSION_HEADER): FORCE
 
 FORCE:
 
-$(TARGET): $(SOURCES) tg_probe.h pty.h tg_client.h media_views.h snapshot.h $(CJSON_DIR)/cJSON.h $(VERSION_HEADER)
+$(TARGET): $(SOURCES) tg_probe.h pty.h tg_client.h media_views.h snapshot.h chart_fit.h $(CJSON_DIR)/cJSON.h $(VERSION_HEADER)
 	@mkdir -p $(OUTDIR)
 	$(CC) $(CFLAGS) -I$(CJSON_DIR) -include $(VERSION_HEADER) -o $(TARGET) $(SOURCES)
 

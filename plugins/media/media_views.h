@@ -87,6 +87,7 @@ typedef struct {
     int want_h;
     int snap_w;
     bool sized;
+    bool box_clamped; /* the sized box was cut to the terminal's width */
     /* A sized view boxes itself on the content's own pixels once tg reports
      * them (a `layout` event's `natural`): an image is fitted into its box,
      * so its size is decided by the content's aspect, not the box's. 1 once

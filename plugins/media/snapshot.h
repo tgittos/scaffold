@@ -48,12 +48,26 @@ int snapshot_fit(int want_w, int want_h, int nat_w, int nat_h, int *out_w, int *
 int snapshot_write_b64(const char *dir, const char *view, int request, const char *b64, char *out_path,
                        size_t out_path_len, int *out_w, int *out_h, char *err, size_t errlen);
 
+/* The view's layout as the model needs it: its cell box, tg's scale ratio
+ * (device pixels per CSS pixel) and the CSS viewport the content was laid out
+ * at (the box's pixels / ratio). A chart or a web page lays out at this size;
+ * `width`/`height` in the result stay the PNG's own pixels. */
+typedef struct {
+    int cols;
+    int rows;
+    double ratio;
+    int css_width;
+    int css_height;
+} SnapshotLayout;
+
 /* The result text the model receives, a malloc'd JSON string:
- * {"view":…,"image":{"path":…},"width":W,"height":H}, plus "embed" and
- * "note" when `embed` is non-NULL (the `![title](media:<view>)` line the
+ * {"view":…,"image":{"path":…},"width":W,"height":H}, plus "layout" when
+ * `layout` is non-NULL (`{cols, rows, ratio, css_width, css_height}`), a
+ * one-line "warning" when `warning` is non-NULL and non-empty, and "embed"
+ * and "note" when `embed` is non-NULL (the `![title](media:<view>)` line the
  * reply must carry, and what happens to a view it never embeds). */
-char *snapshot_result_json(const char *view, const char *path, int width, int height, const char *embed,
-                           const char *note);
+char *snapshot_result_json(const char *view, const char *path, int width, int height, const SnapshotLayout *layout,
+                           const char *warning, const char *embed, const char *note);
 
 /* Remove snapshot files in `dir` whose mtime is older than max_age_days. A
  * missing directory is not an error. */

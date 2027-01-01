@@ -3663,6 +3663,198 @@ static void test_repl_snapshot_size_block(void) {
     plugin_shutdown(&p);
 }
 
+/* A chart args object whose option has a calendar: `cell` px cells, a "2026"
+ * range (53 week columns), `left` and Monday weeks. */
+static cJSON *chart_args_calendar(int snapshot, double cell, int left) {
+    cJSON *args = chart_args(snapshot, NULL);
+    cJSON *spec = cJSON_GetObjectItem(args, "spec");
+    cJSON *cal = cJSON_AddObjectToObject(spec, "calendar");
+    cJSON_AddNumberToObject(cal, "cellSize", cell);
+    cJSON_AddStringToObject(cal, "range", "2026");
+    cJSON_AddNumberToObject(cal, "left", left);
+    cJSON *dl = cJSON_AddObjectToObject(cal, "dayLabel");
+    cJSON_AddNumberToObject(dl, "firstDay", 1);
+    return args;
+}
+
+/* Runs a media_chart snapshot call with `args` (owned by the call) in a
+ * `term_cols` x `term_rows` terminal of `cw` x `ch` px cells, grants `cols` x
+ * `rows` in media/ready and returns the parsed result JSON (caller frees). */
+static cJSON *sized_chart_snapshot(Plugin *p, cJSON *args, int term_cols, int term_rows, int cw, int ch, int cols,
+                                   int rows) {
+    const int id = send_tool(p, "media_chart", args);
+    char *raw = wait_line_method(p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open for a snapshot call");
+    free(raw);
+    plugin_notify(p, "media/ready", make_ready("chart-1", cols, rows, term_cols, term_rows, cw, ch));
+    raw = wait_line_id(p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the snapshot call did not reply within the 5 s cap");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    cJSON_Delete(reply);
+    return res;
+}
+
+/* The snapshot reply reports the CSS viewport the chart laid out at: the
+ * view's cell box in pixels divided by tg's scale ratio (2 here, a retina
+ * cell of 14x34 px). A chart designed for a 900 px CSS width is not too big
+ * for nothing - these are the numbers it has to fit. */
+static void test_snapshot_layout_css_viewport_ratio_two(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *res = sized_chart_snapshot(&p, chart_args(1, NULL), 84, 40, 14, 34, 84, 20);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_HEIGHT, int_at(res, "height"));
+    cJSON *layout = cJSON_GetObjectItem(res, "layout");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsObject(layout), "no layout object in the snapshot reply");
+    TEST_ASSERT_EQUAL(84, int_at(layout, "cols"));
+    TEST_ASSERT_EQUAL(20, int_at(layout, "rows"));
+    TEST_ASSERT_EQUAL(2, int_at(layout, "ratio"));
+    TEST_ASSERT_EQUAL(588, int_at(layout, "css_width"));
+    TEST_ASSERT_EQUAL(340, int_at(layout, "css_height"));
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(res, "warning"), "a chart with no fixed geometry warned");
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+}
+
+/* On a low-density cell (10x20 px, ratio 1) the same box is as many CSS px as
+ * pixels: the ratio comes from tg, never assumed to be 2. */
+static void test_snapshot_layout_css_viewport_ratio_one(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *res = sized_chart_snapshot(&p, chart_args(1, NULL), 100, 40, 10, 20, 40, 8);
+    cJSON *layout = cJSON_GetObjectItem(res, "layout");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsObject(layout), "no layout object in the snapshot reply");
+    TEST_ASSERT_EQUAL(40, int_at(layout, "cols"));
+    TEST_ASSERT_EQUAL(8, int_at(layout, "rows"));
+    TEST_ASSERT_EQUAL(1, int_at(layout, "ratio"));
+    TEST_ASSERT_EQUAL(400, int_at(layout, "css_width"));
+    TEST_ASSERT_EQUAL(160, int_at(layout, "css_height"));
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(res, "warning"), "a 400 CSS px chart warned");
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+}
+
+/* A 900x520 px request on a cells-14x34 retina terminal asks for 900 CSS px
+ * the chart never gets: the box lands on 84x20 cells (588x340 CSS px), and
+ * the reply says so instead of quietly confirming 900x520. A calendar that
+ * needs more than 588 CSS px is named in the same warning. */
+static void test_snapshot_width_ratio_warning(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args_calendar(1, 13, 28);
+    cJSON_AddNumberToObject(args, "width", 900);
+    cJSON_AddNumberToObject(args, "height", 520);
+    cJSON *res = sized_chart_snapshot(&p, args, 84, 40, 14, 34, 84, 20);
+    cJSON *layout = cJSON_GetObjectItem(res, "layout");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsObject(layout), "no layout object in the snapshot reply");
+    TEST_ASSERT_EQUAL(588, int_at(layout, "css_width"));
+    TEST_ASSERT_EQUAL(340, int_at(layout, "css_height"));
+    const char *warning = str_at(res, "warning");
+    TEST_ASSERT_NOT_NULL_MESSAGE(warning, "no warning for a request whose CSS layout is smaller than asked");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(warning, "the requested 900 px width lays out at 588 CSS px wide"),
+                                 warning);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(warning, "tg renders 2 device px per CSS px"), warning);
+    /* 53 weeks x cellSize 13 + left 28 = 717 CSS px against the 588 px viewport. */
+    TEST_ASSERT_NOT_NULL_MESSAGE(
+        strstr(warning, "the calendar needs about 717 CSS px wide (53 weeks x cellSize 13 plus left)"), warning);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(warning, "but the chart lays out at 588 CSS px wide: it will clip"), warning);
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+}
+
+/* A request wider than the terminal is clamped to its columns, and the reply
+ * names the clamp rather than reporting the CSS size as if it were asked for. */
+static void test_snapshot_width_clamped_warning(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "width", 2000);
+    cJSON_AddNumberToObject(args, "height", 600);
+    cJSON *res = sized_chart_snapshot(&p, args, 84, 40, 14, 34, 84, 20);
+    cJSON *layout = cJSON_GetObjectItem(res, "layout");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsObject(layout), "no layout object in the snapshot reply");
+    TEST_ASSERT_EQUAL(84, int_at(layout, "cols"));
+    TEST_ASSERT_EQUAL(588, int_at(layout, "css_width"));
+    const char *warning = str_at(res, "warning");
+    TEST_ASSERT_NOT_NULL_MESSAGE(warning, "no warning for a clamped width");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(warning, "the requested 2000 px width was clamped to the terminal (84 cols)"),
+                                 warning);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(warning, "the view lays out at 588 CSS px wide"), warning);
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+}
+
+/* A calendar that fits the 588 px viewport is not warned about: the guard
+ * computes weeks x cellSize, it does not guess from the request. */
+static void test_snapshot_calendar_fits_no_warning(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    /* 53 weeks x cellSize 10 + left 28 = 558 CSS px, inside 588. */
+    cJSON *res = sized_chart_snapshot(&p, chart_args_calendar(1, 10, 28), 84, 40, 14, 34, 84, 20);
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(res, "warning"), "a calendar that fits was warned about");
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+}
+
+/* A grid whose numeric left+right already fills the viewport is named too. */
+static void test_snapshot_grid_clip_warning(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args(1, NULL);
+    cJSON *grid = cJSON_AddObjectToObject(cJSON_GetObjectItem(args, "spec"), "grid");
+    cJSON_AddNumberToObject(grid, "left", 300);
+    cJSON_AddNumberToObject(grid, "right", 300);
+    cJSON *res = sized_chart_snapshot(&p, args, 84, 40, 14, 34, 84, 20);
+    const char *warning = str_at(res, "warning");
+    TEST_ASSERT_NOT_NULL_MESSAGE(warning, "no warning for a grid wider than the chart");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(warning, "grid left+right = 600 CSS px do not fit the 588 CSS px wide chart"),
+                                 warning);
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+}
+
+/* On a ratio 1 terminal the 900x520 request lays out at 900x520 CSS px and
+ * nothing is warned about: the guard is driven by tg's real ratio, not by a
+ * retina assumption. */
+static void test_snapshot_ratio_one_request_fits(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args_calendar(1, 13, 28);
+    cJSON_AddNumberToObject(args, "width", 900);
+    cJSON_AddNumberToObject(args, "height", 520);
+    cJSON *res = sized_chart_snapshot(&p, args, 100, 40, 10, 20, 90, 26);
+    cJSON *layout = cJSON_GetObjectItem(res, "layout");
+    TEST_ASSERT_TRUE_MESSAGE(cJSON_IsObject(layout), "no layout object in the snapshot reply");
+    TEST_ASSERT_EQUAL(1, int_at(layout, "ratio"));
+    TEST_ASSERT_EQUAL(900, int_at(layout, "css_width"));
+    TEST_ASSERT_EQUAL(520, int_at(layout, "css_height"));
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(res, "warning"),
+                             "warned on a ratio 1 terminal where the 900 CSS px chart fits");
+    cJSON_Delete(res);
+    plugin_shutdown(&p);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_platform_hint_table);
@@ -3706,5 +3898,12 @@ int main(void) {
     RUN_TEST(test_fake_tg_no_ctty_fallback_and_args);
     RUN_TEST(test_fake_tg_snapshot_event);
     RUN_TEST(test_fake_tg_drops_over_cap_op_line);
+    RUN_TEST(test_snapshot_layout_css_viewport_ratio_two);
+    RUN_TEST(test_snapshot_layout_css_viewport_ratio_one);
+    RUN_TEST(test_snapshot_width_ratio_warning);
+    RUN_TEST(test_snapshot_width_clamped_warning);
+    RUN_TEST(test_snapshot_calendar_fits_no_warning);
+    RUN_TEST(test_snapshot_grid_clip_warning);
+    RUN_TEST(test_snapshot_ratio_one_request_fits);
     return UNITY_END();
 }

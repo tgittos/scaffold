@@ -420,7 +420,7 @@ static void handle_event(TgClient *c, const char *line) {
         if (c->hooks.on_hello) {
             const cJSON *cell = cJSON_GetObjectItem(event, "cell");
             c->hooks.on_hello(c->hooks.ctx, str_field(event, "protocol"), str_field(event, "version"),
-                              int_field(cell, "width"), int_field(cell, "height"));
+                              int_field(cell, "width"), int_field(cell, "height"), double_field(event, "ratio"));
         }
     } else if (strcmp(name, "layout") == 0) {
         const char *view = str_field(event, "view");
@@ -437,7 +437,8 @@ static void handle_event(TgClient *c, const char *line) {
         const cJSON *cell = cJSON_GetObjectItem(event, "cell");
         log_note(c, "media: tg cell %dx%d px ratio %.2f", int_field(cell, "width"), int_field(cell, "height"),
                  double_field(event, "ratio"));
-        if (c->hooks.on_cell) c->hooks.on_cell(c->hooks.ctx, int_field(cell, "width"), int_field(cell, "height"));
+        if (c->hooks.on_cell) c->hooks.on_cell(c->hooks.ctx, int_field(cell, "width"), int_field(cell, "height"),
+                                                double_field(event, "ratio"));
     } else if (strcmp(name, "frame") == 0) {
         const char *view = str_field(event, "view");
         const char *png = str_field(event, "png");

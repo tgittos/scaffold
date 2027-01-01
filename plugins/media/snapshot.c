@@ -175,8 +175,8 @@ int snapshot_write_b64(const char *dir, const char *view, int request, const cha
     return 0;
 }
 
-char *snapshot_result_json(const char *view, const char *path, int width, int height, const char *embed,
-                           const char *note) {
+char *snapshot_result_json(const char *view, const char *path, int width, int height, const SnapshotLayout *layout,
+                           const char *warning, const char *embed, const char *note) {
     cJSON *root = cJSON_CreateObject();
     if (root == NULL) return NULL;
     cJSON_AddStringToObject(root, "view", view != NULL ? view : "");
@@ -188,6 +188,17 @@ char *snapshot_result_json(const char *view, const char *path, int width, int he
     cJSON_AddStringToObject(image, "path", path != NULL ? path : "");
     cJSON_AddNumberToObject(root, "width", width);
     cJSON_AddNumberToObject(root, "height", height);
+    if (layout != NULL) {
+        cJSON *lay = cJSON_AddObjectToObject(root, "layout");
+        if (lay != NULL) {
+            cJSON_AddNumberToObject(lay, "cols", layout->cols);
+            cJSON_AddNumberToObject(lay, "rows", layout->rows);
+            cJSON_AddNumberToObject(lay, "ratio", layout->ratio);
+            cJSON_AddNumberToObject(lay, "css_width", layout->css_width);
+            cJSON_AddNumberToObject(lay, "css_height", layout->css_height);
+        }
+    }
+    if (warning != NULL && warning[0] != '\0') cJSON_AddStringToObject(root, "warning", warning);
     if (embed != NULL) {
         cJSON_AddStringToObject(root, "embed", embed);
         if (note != NULL) cJSON_AddStringToObject(root, "note", note);
