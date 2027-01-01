@@ -33,7 +33,7 @@ static void streaming_sse_data_callback(const char* data, size_t len, void* user
         return;
     }
 
-    if (interrupt_pending()) {
+    if (interrupt_requested()) {
         return;
     }
 

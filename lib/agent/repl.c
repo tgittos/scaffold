@@ -138,6 +138,7 @@ static void repl_print_quit_warning(AgentSession* session) {
 static void repl_update_agent_status(SubagentManager *mgr) {
     StatusAgentInfo infos[8];
     int n = 0;
+    subagent_manager_lock(mgr);
     for (size_t i = 0; i < mgr->subagents.count && n < 8; i++) {
         Subagent *sub = &mgr->subagents.data[i];
         if (sub->status == SUBAGENT_STATUS_RUNNING) {
@@ -148,6 +149,7 @@ static void repl_update_agent_status(SubagentManager *mgr) {
             n++;
         }
     }
+    subagent_manager_unlock(mgr);
     char labels[8][64];
     time_t started[8];
     const int shells = background_tasks_snapshot(&labels[0][0], sizeof(labels[0]), started, 8 - n);
@@ -737,15 +739,14 @@ static void process_pending_notifications(AgentSession* session) {
 }
 
 /* SIGINT handler. At an idle prompt it raises the interrupt, so work running
- * on the REPL thread (a plugin command) stops. Every press writes one wake
- * byte, so the loop can tell plugins about each. With a turn or a `!` job
- * running it only records the press: the loop decides what it cancels, and
- * typed text survives. */
+ * on the REPL thread (a plugin command) stops. Every press records it and
+ * writes one wake byte, so the loop decides what it cancels and can tell
+ * plugins about each press; with a turn or a `!` job running the interrupt
+ * is left to the loop's cancel path, and typed text survives. */
 static void repl_on_ctrl_c(void) {
     const int saved_errno = errno;
-    if ((g_executor != NULL && async_executor_is_running(g_executor)) || g_bang_job_pgid != 0) {
-        g_turn_ctrl_c = 1;
-    } else {
+    g_turn_ctrl_c = 1;
+    if (!((g_executor != NULL && async_executor_is_running(g_executor)) || g_bang_job_pgid != 0)) {
         interrupt_handler_trigger();
     }
     pipe_notifier_send(&g_ctrl_c_wake, 'c');
@@ -788,6 +789,19 @@ static void add_fd(int fd, fd_set* set, int* max_fd) {
     if (fd < 0) return;
     FD_SET(fd, set);
     if (fd > *max_fd) *max_fd = fd;
+}
+
+/* Ctrl+C: stop the subagents and background tasks that are still running,
+ * telling the user what was stopped. */
+static void repl_cancel_workers(AgentSession* session) {
+    const int agents = subagent_cancel_all(&session->subagent_manager);
+    const int tasks = background_tasks_cancel_all();
+    if (agents > 0) {
+        ui_notice(UI_INFO, "Cancelled %d subagent%s", agents, agents == 1 ? "" : "s");
+    }
+    if (tasks > 0) {
+        ui_notice(UI_INFO, "Cancelled %d background task%s", tasks, tasks == 1 ? "" : "s");
+    }
 }
 
 int repl_run_session(AgentSession* session, bool json_mode) {
@@ -885,11 +899,12 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         /* Checked regardless of select()'s return value/sign: a signal that
          * interrupted select() makes ready < 0 (and the fd_sets undefined),
          * but a signal landing right as select() times out or returns data
-         * is still possible. Press-sensitive: with lines queued for the
-         * running turn, Ctrl+C only puts them back into the prompt and the
-         * interrupt is never raised; otherwise a running turn is cancelled
-         * (its own cooperative checks abort it). An idle prompt means Ctrl+C
-         * clears the input, like a shell. */
+         * is still possible. While a turn runs, Ctrl+C cancels it - queued
+         * lines go back into the prompt so nothing typed is lost - and stops
+         * the subagents and background tasks it started: they do not outlive
+         * the cancelled turn and their completion notices do not wake it
+         * again. At an idle prompt Ctrl+C clears the input, like a shell, and
+         * stops any subagents or tasks still running. */
         char wake;
         while (pipe_notifier_recv(&g_ctrl_c_wake, &wake) == 1) {
             plugin_manager_send_interrupt(&session->plugin_manager);
@@ -897,14 +912,17 @@ int repl_run_session(AgentSession* session, bool json_mode) {
         const bool running = g_executor != NULL && async_executor_is_running(g_executor);
         if (g_turn_ctrl_c) {
             g_turn_ctrl_c = 0;
-            if (running && (message_queue_count(g_steer_queue) > 0 || message_queue_count(g_pending_queue) > 0)) {
-                restore_queued_input();
-            } else if (running) {
+            const bool queued = running &&
+                (message_queue_count(g_steer_queue) > 0 || message_queue_count(g_pending_queue) > 0);
+            if (queued) restore_queued_input();
+            if (running) {
                 async_executor_cancel(g_executor);
+                repl_cancel_workers(session);
             } else if (bang_job_active()) {
                 bang_job_cancel();
             } else {
-                ui_input_clear();
+                if (!queued) ui_input_clear();
+                repl_cancel_workers(session);
             }
         }
         if (!running && interrupt_pending()) {

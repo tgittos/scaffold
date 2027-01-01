@@ -28,9 +28,167 @@ def _shell_kill_tree(proc):
     proc.wait()
 
 
+def _shell_tokens(command):
+    """Split a shell command into words and separator tokens, honouring quotes.
+
+    Separators are `;`, `&&`, `||`, `|`, `&`, `(`, `)` and newlines; quotes
+    are removed from words, so a quoted `'sleep 2'` stays one word.
+    """
+    tokens = []
+    cur = []
+    quote = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            elif ch == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+                cur.append(command[i])
+            else:
+                cur.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 1
+            cur.append(command[i])
+            i += 1
+            continue
+        if ch in ";|&()`\n":
+            if cur:
+                tokens.append("".join(cur))
+                cur = []
+            if ch in "&|" and i + 1 < n and command[i + 1] == ch:
+                tokens.append(ch * 2)
+                i += 2
+            else:
+                tokens.append(ch)
+                i += 1
+            continue
+        if ch in " \t\r":
+            if cur:
+                tokens.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        tokens.append("".join(cur))
+    return tokens
+
+
+def _strip_heredocs(command):
+    """Drop heredoc bodies (<<EOF ... EOF) so their text is not read as commands."""
+    import re
+    lines = command.split("\n")
+    kept = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        i += 1
+        m = re.search(r"<<(-?)[ \t]*([\"\']?)([A-Za-z_][A-Za-z0-9_]*)\2", line)
+        if not m:
+            continue
+        delim = m.group(3)
+        tabs = bool(m.group(1))
+        while i < len(lines):
+            body = lines[i]
+            i += 1
+            if (body.lstrip("\t") if tabs else body) == delim:
+                break
+    return "\n".join(kept)
+
+
+def _command_sleeps(command, depth=0):
+    """True when a shell command itself invokes `sleep` (not a program it runs).
+
+    Heredoc bodies are ignored. Tokens at command position are inspected:
+    env assignments, redirections and wrapper prefixes (`env`, `time`,
+    `nohup`, `nice`, `timeout`, `sudo`, ...) are skipped, and `sh -c '...'` /
+    `python -c '...'` payloads are checked too. Quoted words and ordinary
+    arguments (`grep sleep file`, `git log --grep sleep`) are not command
+    positions and pass.
+    """
+    import os
+    import re
+    if depth > 2:
+        return False
+    wrapper_words = {"env", "command", "exec", "nohup", "time", "nice", "builtin", "sudo", "timeout"}
+    keyword_words = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}"}
+    separator_tokens = {";", "&&", "||", "|", "&", "(", ")", "`", "\n"}
+    shell_names = {"sh", "bash", "dash", "zsh", "ksh"}
+    option_arg_words = {"-n", "-u", "-C", "-k"}
+    tokens = _shell_tokens(_strip_heredocs(command))
+
+    at_command = True
+    command_is_python = False
+    command_is_shell = False
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in separator_tokens:
+            at_command = True
+            command_is_python = False
+            command_is_shell = False
+            i += 1
+            continue
+        if at_command:
+            if tok in keyword_words:
+                i += 1
+                continue
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+                i += 1
+                continue
+            # Redirections: skip the operator (and a separate target) and stay
+            # at command position, so `2>/dev/null sleep 1` is still caught.
+            if re.match(r"^[0-9]*[<>]", tok):
+                if re.match(r"^[0-9]*[<>]+$", tok) and i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+                continue
+            base = os.path.basename(tok)
+            if base in wrapper_words:
+                i += 1
+                if base == "timeout" and i < len(tokens):
+                    i += 1
+                while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
+                    opt = tokens[i]
+                    i += 1
+                    if opt in option_arg_words and i < len(tokens):
+                        i += 1
+                continue
+            if base == "sleep":
+                return True
+            command_is_python = base.startswith("python") or base.startswith("pypy")
+            command_is_shell = base in shell_names
+            at_command = False
+            i += 1
+            continue
+        if (command_is_python or command_is_shell) and tok == "-c":
+            if i + 1 < len(tokens):
+                code = tokens[i + 1]
+                if command_is_shell:
+                    if _command_sleeps(code, depth + 1):
+                        return True
+                elif re.search(r"time\.sleep\s*\(", code):
+                    return True
+                i += 2
+                continue
+        i += 1
+    return False
+
 def shell(command: str, working_dir: str = None, timeout: int = 30,
           capture_stderr: bool = True, run_in_background: bool = False) -> dict:
-    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. Commands run in their own session with no controlling terminal, so prompts that open /dev/tty (ssh, sudo, git credential helpers) fail with ENXIO instead of hanging. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
+    """Execute a shell command and return stdout/stderr. Use for builds, tests, git operations, and system tasks. Set run_in_background for anything slower than ~30 seconds (builds, test suites, servers, waits): it returns a task_id and output_path at once, and a task_completion message with the exit code and last lines arrives when the command exits; keep working or end your turn, never poll it with sleep, and stop it with task_stop. A foreground command that invokes sleep is rejected; run it in the background instead. Commands run in their own session with no controlling terminal, so prompts that open /dev/tty (ssh, sudo, git credential helpers) fail with ENXIO instead of hanging. Prefer dedicated tools (read_file, search_files, apply_patch) over shell equivalents. Avoid interactive commands (vim, less) — they will hang. Calls in the same batch run concurrently; put steps that depend on each other in separate turns.
 
     Args:
         command: Shell command to execute
@@ -77,6 +235,25 @@ def shell(command: str, working_dir: str = None, timeout: int = 30,
                 "timed_out": False,
                 "cancelled": False
             }
+
+    _bg_available = getattr(_scaffold_sys, "background_available", None)
+    bg_tasks_available = bool(_bg_available()) if _bg_available is not None else False
+    if not run_in_background and bg_tasks_available and _command_sleeps(command):
+        return {
+            "stdout": "",
+            "stderr": (
+                "Error: Refusing to run a command that sleeps in the foreground. "
+                "Sleeping blocks the turn; the user cannot steer or interrupt it. "
+                "Use the background task instead: run the command with "
+                "run_in_background=true (shell(..., run_in_background=true)); "
+                "it returns a task_id at once and a task_completion notice "
+                "arrives when it exits. Do not sleep or poll for it."
+            ),
+            "exit_code": -1,
+            "execution_time": 0.0,
+            "timed_out": False,
+            "cancelled": False
+        }
 
     # Validate working directory if specified
     if working_dir:

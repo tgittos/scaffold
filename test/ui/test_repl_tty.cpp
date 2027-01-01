@@ -82,6 +82,17 @@ const char* kBackgroundSleepCall =
     "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
     "data: [DONE]\n\n";
 
+/* The same, with a short sleep so a cancelled task's would-be completion
+ * falls inside the test's wait. */
+const char* kBackgroundSleep3Call =
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
+    "\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"sleep 3\\\",\\\"run_in_background\\\":true}\"}}]},"
+    "\"finish_reason\":null}]}\n\n"
+    "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},"
+    "\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n"
+    "data: [DONE]\n\n";
+
 const char* kPluginWaitCall =
     "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":"
     "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\","
@@ -597,8 +608,9 @@ static void test_plugin_command_queued_during_turn(void) {
     TEST_ASSERT_EQUAL_INT(1, g_script->calls.load());
 }
 
-/* Ctrl+C with a line queued behind a running plugin turn command only puts
- * the line back: the command keeps waiting and prints its answer. */
+/* Ctrl+C with a line queued behind a running plugin turn command puts the
+ * line back in the prompt and cancels the command: the line survives, the
+ * plugin's late answer is dropped and no error is shown. */
 static void test_ctrl_c_returns_line_queued_behind_plugin_command(void) {
     char gate[64];
     snprintf(gate, sizeof(gate), "/tmp/repl_tty_gate_%d", (int)getpid());
@@ -612,17 +624,16 @@ static void test_ctrl_c_returns_line_queued_behind_plugin_command(void) {
     t.type("\x03");
     for (int i = 0; i < 40 && t.prompt_row() != "> later"; i++) t.pump(50);
     TEST_ASSERT_EQUAL_STRING_MESSAGE("> later", t.prompt_row().c_str(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
 
     TEST_ASSERT_EQUAL_MESSAGE(0, t.count("listened"), t.screen().c_str());
 
     const int fd = open(gate, O_WRONLY | O_CREAT, 0600);
     TEST_ASSERT_TRUE(fd >= 0);
     close(fd);
-    const bool answered = t.wait_for("listened");
+    t.pump(600);
     unlink(gate);
-    TEST_ASSERT_TRUE_MESSAGE(answered, t.screen().c_str());
-    t.pump(200);
-    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Cancelled"), t.screen().c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("listened"), t.screen().c_str());
     TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Error"), t.screen().c_str());
     TEST_ASSERT_EQUAL_STRING_MESSAGE("> later", t.prompt_row().c_str(), t.screen().c_str());
     TEST_ASSERT_EQUAL_INT(0, g_script->calls.load());
@@ -784,9 +795,9 @@ static void test_steering_runs_next_when_turn_ends_first(void) {
     TEST_ASSERT_EQUAL_MESSAGE(0, t.count("· steering"), t.screen().c_str());
 }
 
-/* The follow-up round is already in flight when the line is typed, so
- * Ctrl+C finds it undelivered and puts it back in the prompt. */
-static void test_ctrl_c_returns_steering_then_cancels(void) {
+/* Ctrl+C cancels the running turn and puts undelivered steering back into
+ * the prompt in one press: the typed line is kept and the turn stops. */
+static void test_ctrl_c_returns_steering_and_cancels(void) {
     Tty& t = open_tty(2000, true);
     TEST_ASSERT_TRUE(t.wait_for(">"));
     t.type("go\r");
@@ -795,13 +806,52 @@ static void test_ctrl_c_returns_steering_then_cancels(void) {
     t.type("fix it\r");
     TEST_ASSERT_TRUE_MESSAGE(t.wait_for("> fix it  · steering"), t.screen().c_str());
     t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
     for (int i = 0; i < 40 && t.prompt_row() != "> fix it"; i++) t.pump(50);
     TEST_ASSERT_EQUAL_STRING_MESSAGE("> fix it", t.prompt_row().c_str(), t.screen().c_str());
     TEST_ASSERT_EQUAL_MESSAGE(0, t.count("· steering"), t.screen().c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(0, t.count("Cancelled"), t.screen().c_str());
-    t.type("\x03");
-    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled"), t.screen().c_str());
     TEST_ASSERT_EQUAL_INT(2, g_script->calls.load());
+}
+
+/* Ctrl+C cancels the turn and the background task it started: the task
+ * leaves the agents row at once and its completion never wakes the agent.
+ * The prompt stays live for the next message. */
+static void test_ctrl_c_cancels_background_task(void) {
+    Tty& t = open_tty(4000, true, "Started");
+    g_script->first_call = kBackgroundSleep3Call;
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("1 task: sleep 3"), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled 1 background task"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled - nothing saved", 20000), t.screen().c_str());
+    for (int i = 0; i < 40 && t.screen().find("1 task") != std::string::npos; i++) t.pump(50);
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("1 task") == std::string::npos, t.screen().c_str());
+    /* Past the sleep's 3s: a live task would have finished and started a
+     * new turn, bumping the call count. */
+    t.pump(3500);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, g_script->calls.load(), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("1 task") == std::string::npos, t.screen().c_str());
+    t.type("hi\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Started", 10000), t.screen().c_str());
+    TEST_ASSERT_EQUAL_INT(3, g_script->calls.load());
+}
+
+/* At an idle prompt Ctrl+C also stops subagents and background tasks still
+ * running from an earlier turn. */
+static void test_idle_ctrl_c_cancels_background_task(void) {
+    Tty& t = open_tty(0, true, "Started");
+    g_script->first_call = kBackgroundSleep3Call;
+    TEST_ASSERT_TRUE(t.wait_for(">"));
+    t.type("go\r");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Started"), t.screen().c_str());
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("1 task: sleep 3"), t.screen().c_str());
+    t.type("\x03");
+    TEST_ASSERT_TRUE_MESSAGE(t.wait_for("Cancelled 1 background task"), t.screen().c_str());
+    for (int i = 0; i < 40 && t.screen().find("1 task") != std::string::npos; i++) t.pump(50);
+    TEST_ASSERT_TRUE_MESSAGE(t.screen().find("1 task") == std::string::npos, t.screen().c_str());
+    t.pump(3500);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, g_script->calls.load(), t.screen().c_str());
 }
 
 /* A plugin's input/submit at an idle prompt is a user turn. */
@@ -1515,7 +1565,9 @@ int main(void) {
     RUN_TEST(test_ctrl_c_stops_listen);
     RUN_TEST(test_silence_changes_nothing);
     RUN_TEST(test_steering_runs_next_when_turn_ends_first);
-    RUN_TEST(test_ctrl_c_returns_steering_then_cancels);
+    RUN_TEST(test_ctrl_c_returns_steering_and_cancels);
+    RUN_TEST(test_ctrl_c_cancels_background_task);
+    RUN_TEST(test_idle_ctrl_c_cancels_background_task);
     RUN_TEST(test_plugin_input_starts_turn);
     RUN_TEST(test_plugin_input_steers_running_turn);
     RUN_TEST(test_plugin_status_in_footer);

@@ -65,7 +65,7 @@ char* iterative_loop_format_status(int iteration, int max_iterations,
  * previous batch's tool results, so the user message never separates a tool
  * call from its result. */
 static void inject_steering(AgentSession* session) {
-    if (interrupt_pending()) return;
+    if (interrupt_requested()) return;
     char* text = message_queue_take_all(session->steering_queue, "\n\n");
     if (text == NULL) return;
     if (append_conversation_message(&session->session_data.conversation, "user", text) == 0) {
@@ -88,6 +88,9 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
     LOG_INFO("Starting iterative tool calling loop");
 
     while (1) {
+        /* Once Ctrl+C has cancelled this turn, stop before another round:
+         * an interrupt a tool acknowledged is still a cancelled turn. */
+        if (interrupt_requested()) return -2;
         loop_count++;
         if (loop_count > ITERATIVE_LOOP_MAX_ITERATIONS) {
             ui_notice(UI_ERROR, "Error: Iterative tool loop exceeded safety limit of %d iterations",
@@ -136,7 +139,7 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
         }
         free(status_line);
         if (rt_rc != 0) {
-            if (interrupt_pending()) {
+            if (interrupt_requested()) {
                 LOG_INFO("iterative_loop: round cancelled, not retrying");
                 return -2;
             }
@@ -300,6 +303,10 @@ int iterative_loop_run(AgentSession* session, ToolOrchestrationContext* ctx) {
 
         conversation_append_tool_results(session, results, executed_count,
                                          tool_calls, tool_call_indices);
+
+        /* A tool that handled the interrupt (a subagent wait acknowledges it)
+         * leaves the batch reporting 0; the turn is still cancelled. */
+        if (batch_status == 0 && interrupt_requested()) batch_status = -2;
 
         if (batch_status != 0) {
             free(tool_call_indices);

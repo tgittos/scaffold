@@ -72,6 +72,16 @@ void subagent_manager_set_services(SubagentManager *manager, Services *services)
 /** Kills any running subagents and frees all memory. */
 void subagent_manager_cleanup(SubagentManager *manager);
 
+/* Kills every running subagent and marks it failed ("Interrupted by user")
+ * without notifying the parent (Ctrl+C). A subagent_get_status(wait=true)
+ * loop notices the status change and returns. Returns how many were stopped. */
+int subagent_cancel_all(SubagentManager *manager);
+
+/* Serialises access to manager->subagents for code outside this module (e.g.
+ * the REPL reading running subagents for the agents row). */
+void subagent_manager_lock(SubagentManager *manager);
+void subagent_manager_unlock(SubagentManager *manager);
+
 /** subagent_id_out must be at least SUBAGENT_ID_LENGTH + 1 bytes. model may be NULL to inherit parent's model. */
 int subagent_spawn(SubagentManager *manager, const char *task, const char *context, const char *model, const char *mode, char *subagent_id_out);
 
