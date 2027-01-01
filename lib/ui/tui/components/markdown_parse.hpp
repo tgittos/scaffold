@@ -65,7 +65,8 @@ public:
 
     std::vector<MdBlock> take_stable();  // in order; each block once
     std::optional<MdBlock> tail() const;  // optimistic parse of what is not yet stable
-    std::string plain_text() const { return source_; }  // the source with CR dropped
+    const std::string& plain_text() const { return source_; }  // the source with CR dropped
+    bool empty() const { return source_.empty(); }
 
 private:
     void line(std::string_view l);

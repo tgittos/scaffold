@@ -48,6 +48,17 @@ Size measure_text(const Node& n, int width) {
     return {w, static_cast<int>(lines.size())};
 }
 
+Size measure_cached(Instance& inst, int width) {
+    const Node* el = inst.element.get();
+    for (const Instance::MeasureEntry& m : inst.measures) {
+        if (m.element == el && m.width == width) return m.size;
+    }
+    const Size s = measure_text(*el, width);
+    inst.measures[inst.measure_next] = {el, width, s};
+    inst.measure_next = (inst.measure_next + 1) % 4;
+    return s;
+}
+
 bool same_type(const Instance& i, const Node& e) {
     if (i.kind != e.kind) return false;
     return e.kind != NodeKind::Component || i.fn == std::get<ComponentDesc>(e.props).fn;
@@ -59,16 +70,18 @@ size_t count(const Instance& i) {
     return n;
 }
 
-void collect_hosts(Instance& inst, std::vector<LayoutNode*>& out) {
+void collect_hosts(Instance& inst, std::vector<LayoutNode*>& out, std::vector<Instance*>& statics) {
     for (auto& c : inst.children) {
         if (c->kind == NodeKind::Box) {
             c->layout.children.clear();
-            collect_hosts(*c, c->layout.children);
+            collect_hosts(*c, c->layout.children, statics);
             out.push_back(&c->layout);
         } else if (c->kind == NodeKind::Text) {
             out.push_back(&c->layout);
-        } else if (c->kind != NodeKind::Static) {
-            collect_hosts(*c, out);
+        } else if (c->kind == NodeKind::Static) {
+            statics.push_back(c.get());
+        } else {
+            collect_hosts(*c, out, statics);
         }
     }
 }
@@ -131,6 +144,10 @@ int64_t Hooks::now() const { return tree_.scheduler().now(); }
 Rect Hooks::use_layout_rect() {
     Instance* h = first_host(inst_);
     inst_.watched_rect = h ? h->layout.rect : Rect{};
+    if (!inst_.watched_listed) {
+        inst_.watched_listed = true;
+        tree_.watched_.push_back({&inst_, inst_.alive});
+    }
     return *inst_.watched_rect;
 }
 
@@ -154,6 +171,14 @@ FocusState Hooks::use_focus(FocusOptions options) {
 }
 
 FocusManager& Hooks::use_focus_manager() { return tree_.focus_; }
+
+void Hooks::use_cursor(std::optional<Point> local) {
+    inst_.cursor = local;
+    if (local && !inst_.cursor_listed) {
+        inst_.cursor_listed = true;
+        tree_.cursors_.push_back({&inst_, inst_.alive});
+    }
+}
 
 void Hooks::use_action(std::string context, std::function<bool(std::string_view)> handler) {
     inst_.action_handlers.emplace_back(std::move(context), std::move(handler));
@@ -202,37 +227,58 @@ bool Tree::render() {
         reconcile_children(root_.get(), {pending_root_});
         changed_ = true;
     }
-    render_dirty(root_.get());
+    render_dirty();
     /* Focus moves mark the components involved dirty; settle in a few passes. */
     for (int pass = 0; pass < 4; pass++) {
+        if (!focus_dirty_ && !changed_) break;
         const bool before = changed_;
         changed_ = false;
-        sync_focus();
+        if (focus_dirty_) {
+            focus_dirty_ = false;
+            sync_focus();
+        }
         const bool focus_changed = changed_;
         changed_ = before || focus_changed;
         if (!focus_changed) break;
-        render_dirty(root_.get());
+        render_dirty();
     }
-    rebuild_layout();
+    if (structure_changed_) {
+        structure_changed_ = false;
+        rebuild_layout();
+    }
     return changed_;
 }
 
-void Tree::flush_effects() { flush(root_.get()); }
-
-void Tree::flush(Instance* inst) {
-    for (auto& c : inst->children) flush(c.get());
-    for (auto& h : inst->hooks) h->flush();
+void Tree::flush_effects() {
+    size_t keep = 0;
+    for (const Tracked& t : hooked_) {
+        if (!*t.alive) continue;
+        hooked_[keep++] = t;
+    }
+    hooked_.resize(keep);
+    /* Listed children before parents: flush in that order. */
+    for (const Tracked& t : hooked_) {
+        for (auto& h : t.inst->hooks) h->flush();
+    }
 }
 
 void Tree::set_terminal_size(Size s) {
     if (s == size_) return;
     size_ = s;
     mark_all_dirty(root_.get());
+    std::vector<Instance*> all;
+    all.push_back(root_.get());
+    for (size_t i = 0; i < all.size(); i++) {
+        for (auto& c : all[i]->children) all.push_back(c.get());
+    }
+    for (Instance* inst : all) inst->layout.gen = next_layout_gen();
+    focus_dirty_ = true;
 }
 
 void Tree::set_theme(const Theme& t) {
     theme_ = t;
     mark_all_dirty(root_.get());
+    focus_dirty_ = true;
 }
 
 size_t Tree::mounted_count() const { return count(*root_) - 1; }
@@ -240,6 +286,16 @@ size_t Tree::mounted_count() const { return count(*root_) - 1; }
 void Tree::mark_dirty(Instance* inst) {
     inst->dirty = true;
     changed_ = true;
+    if (inst->kind == NodeKind::Component && !inst->queued) {
+        inst->queued = true;
+        dirty_.push_back({inst, inst->alive});
+    }
+}
+
+/* A subtree's layout inputs changed: bump its generation and every
+ * ancestor's, so cached sizes, rects and paint bounds recompute. */
+void Tree::invalidate(Instance* inst) {
+    for (Instance* p = inst; p != nullptr; p = p->parent) p->layout.gen = next_layout_gen();
 }
 
 void Tree::mark_all_dirty(Instance* inst) {
@@ -252,42 +308,85 @@ void Tree::layout(int width, std::optional<int> height) {
      * itself; it paints with the last pass's value. */
     for (int pass = 0; pass < 4; pass++) {
         compute_layout(layout_root_, width, height);
-        if (!mark_moved(root_.get())) return;
+        if (!mark_moved()) return;
         render();
     }
     compute_layout(layout_root_, width, height);
 }
 
-bool Tree::mark_moved(Instance* inst) {
+bool Tree::mark_moved() {
     bool any = false;
-    if (inst->watched_rect) {
+    size_t keep = 0;
+    for (const Tracked& t : watched_) {
+        Instance* inst = t.inst;
+        if (!*t.alive) continue;
+        if (!inst->watched_rect) {
+            inst->watched_listed = false;
+            continue;
+        }
+        watched_[keep++] = t;
         Instance* h = first_host(*inst);
         if ((h ? h->layout.rect : Rect{}) != *inst->watched_rect) {
             mark_dirty(inst);
             any = true;
         }
     }
-    for (auto& c : inst->children) any |= mark_moved(c.get());
+    watched_.resize(keep);
     return any;
 }
 
-bool Tree::render_dirty(Instance* inst) {
+bool Tree::render_dirty() {
     bool any = false;
-    if (inst->kind == NodeKind::Component && inst->dirty) {
-        render_component(inst);
+    /* Rendering one component can mark another dirty; the loop picks it up. */
+    for (size_t i = 0; i < dirty_.size(); i++) {
+        const Tracked t = dirty_[i];
+        if (!*t.alive) continue;
+        t.inst->queued = false;
+        if (!t.inst->dirty || t.inst->kind != NodeKind::Component) continue;
+        render_component(t.inst);
         any = true;
     }
-    for (size_t i = 0; i < inst->children.size(); i++) any |= render_dirty(inst->children[i].get());
+    dirty_.clear();
     return any;
+}
+
+std::optional<Point> Tree::cursor_point() {
+    std::optional<Point> found;
+    size_t keep = 0;
+    for (const Tracked& t : cursors_) {
+        Instance* inst = t.inst;
+        if (!*t.alive) continue;
+        if (!inst->cursor) {
+            inst->cursor_listed = false;
+            continue;
+        }
+        cursors_[keep++] = t;
+        Instance* h = found ? nullptr : first_host(*inst);
+        if (h) {
+            const LayoutStyle& s = h->layout.style;
+            found = Point{h->layout.rect.x + s.border.left + s.padding.left + inst->cursor->x,
+                          h->layout.rect.y + s.border.top + s.padding.top + inst->cursor->y};
+        }
+    }
+    cursors_.resize(keep);
+    return found;
 }
 
 void Tree::reconcile_children(Instance* parent, const std::vector<Element>& elements) {
     std::vector<std::unique_ptr<Instance>> old = std::move(parent->children);
     parent->children.clear();
+    parent->children.reserve(elements.size());
     std::vector<size_t> unkeyed;
+    std::vector<size_t> keyed;
     for (size_t j = 0; j < old.size(); j++) {
         if (old[j]->key.empty()) unkeyed.push_back(j);
+        else keyed.push_back(j);
     }
+    /* Old children sit in element order, so their slots ascend: the unkeyed
+     * ones match by walking both lists once. Keyed ones are few and scan. */
+    size_t cursor = 0;
+    size_t last_old = 0;
+    bool any_matched = false;
 
     /* Unkeyed children match by their index in the element list, nulls
      * included, so `cond ? X : nullptr` keeps its siblings' state. */
@@ -295,22 +394,31 @@ void Tree::reconcile_children(Instance* parent, const std::vector<Element>& elem
         const Element& e = elements[index];
         if (!e) continue;
         std::unique_ptr<Instance> inst;
+        size_t old_pos = 0;
         if (!e->key.empty()) {
-            for (auto& o : old) {
-                if (o && o->key == e->key && same_type(*o, *e)) {
-                    inst = std::move(o);
+            for (size_t j : keyed) {
+                if (old[j] && old[j]->key == e->key && same_type(*old[j], *e)) {
+                    inst = std::move(old[j]);
+                    old_pos = j;
                     break;
                 }
             }
         } else {
-            for (size_t j : unkeyed) {
-                if (old[j] && old[j]->slot == index && same_type(*old[j], *e)) {
-                    inst = std::move(old[j]);
-                    break;
+            while (cursor < unkeyed.size() && old[unkeyed[cursor]]->slot < index) cursor++;
+            if (cursor < unkeyed.size() && old[unkeyed[cursor]]->slot == index) {
+                if (same_type(*old[unkeyed[cursor]], *e)) {
+                    inst = std::move(old[unkeyed[cursor]]);
+                    old_pos = unkeyed[cursor];
                 }
+                cursor++;
             }
         }
         if (inst) {
+            /* Keyed children can change order without mounting anything; the
+             * layout tree and the Static list follow child order. */
+            if (any_matched && old_pos < last_old) structure_changed_ = true;
+            any_matched = true;
+            last_old = old_pos;
             inst->parent = parent;
             update(inst.get(), e);
         } else {
@@ -320,7 +428,12 @@ void Tree::reconcile_children(Instance* parent, const std::vector<Element>& elem
         parent->children.push_back(std::move(inst));
     }
     for (auto& o : old) {
-        if (o) unmount(o.get());
+        if (o) {
+            unmount(o.get());
+            invalidate(parent);
+            structure_changed_ = true;
+            focus_dirty_ = true;
+        }
     }
 }
 
@@ -329,6 +442,8 @@ std::unique_ptr<Instance> Tree::mount(const Element& e, Instance* parent) {
     inst->kind = e->kind;
     inst->key = e->key;
     inst->parent = parent;
+    inst->layout.gen = next_layout_gen();
+    structure_changed_ = true;
     if (e->kind == NodeKind::Component) inst->fn = std::get<ComponentDesc>(e->props).fn;
     update(inst.get(), e);
     return inst;
@@ -342,6 +457,10 @@ void Tree::update(Instance* inst, const Element& e) {
         const auto& next = std::get<ComponentDesc>(e->props);
         if (next.equal(std::get<ComponentDesc>(inst->element->props).props.get(), next.props.get())) return;
     }
+    if (inst->element != e) {
+        for (Instance::MeasureEntry& m : inst->measures) m.element = nullptr;
+        invalidate(inst);
+    }
     inst->element = e;
     changed_ = true;
     switch (e->kind) {
@@ -350,7 +469,7 @@ void Tree::update(Instance* inst, const Element& e) {
             reconcile_children(inst, e->children);
             break;
         case NodeKind::Text:
-            inst->layout.measure = [inst](int w) { return measure_text(*inst->element, w); };
+            inst->layout.measure = [inst](int w) { return measure_cached(*inst, w); };
             break;
         case NodeKind::Fragment:
             reconcile_children(inst, e->children);
@@ -365,6 +484,7 @@ void Tree::update(Instance* inst, const Element& e) {
 }
 
 void Tree::render_component(Instance* inst) {
+    const bool had_focus = (inst->focusable && inst->focusable->is_active) || inst->focus_scope;
     inst->cursor.reset();
     inst->watched_rect.reset();
     inst->input_handlers.clear();
@@ -378,6 +498,11 @@ void Tree::render_component(Instance* inst) {
     inst->dirty = false;
     changed_ = true;
     reconcile_children(inst, {out});
+    if (had_focus || (inst->focusable && inst->focusable->is_active) || inst->focus_scope) focus_dirty_ = true;
+    if (!inst->hooks.empty() && !inst->hooked_listed) {
+        inst->hooked_listed = true;
+        hooked_.push_back({inst, inst->alive});
+    }
 }
 
 void Tree::unmount(Instance* inst) {
@@ -497,7 +622,8 @@ void Tree::dispatch(const InputEvent& ev) {
 
 void Tree::rebuild_layout() {
     layout_root_.children.clear();
-    collect_hosts(*root_, layout_root_.children);
+    statics_.clear();
+    collect_hosts(*root_, layout_root_.children, statics_);
 }
 
 }  // namespace tui

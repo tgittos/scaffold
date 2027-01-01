@@ -686,6 +686,56 @@ static void test_fullscreen_long_transcript_streams_fast(void) {
     TEST_ASSERT_LESS_THAN(1000, ms);
 }
 
+/* Committed rows live in chunks; a transcript longer than one chunk lays out
+ * and scrolls continuously. */
+static void test_fullscreen_chunked_transcript_scrolls(void) {
+    Fullscreen f(with_lines(70));
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 63", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 69", f.row(6).c_str());
+    f.r.keys("\x1b[5~");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 56", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_TRUE(f.pill());
+    f.r.keys("\x1b[1;5F");
+    TEST_ASSERT_EQUAL_STRING("line 69", f.row(6).c_str());
+}
+
+/* Units are cached per item and only the last item is rescanned, so lines
+ * appended to the transcript after the first render still appear. */
+static void test_fullscreen_append_across_chunk_boundary(void) {
+    Fullscreen f(with_lines(63));
+    TEST_ASSERT_EQUAL_STRING("line 62", f.row(6).c_str());
+    f.store.dispatch([](AppState& s) { reduce(s, ev::Print{false, "line 63\nline 64\nline 65\n"}, 0); });
+    f.r.advance(0);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("line 65", f.row(6).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 59", f.row(0).c_str());
+}
+
+/* A block committed after the first render joins the transcript, and the
+ * streaming tail below it still renders. */
+static void test_fullscreen_committed_block_after_render(void) {
+    Fullscreen f(with_lines(2));
+    f.store.dispatch([](AppState& s) { reduce(s, ev::TextDelta{"hello world\n\nmore"}, 0); });
+    f.r.advance(0);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.r.screen().c_str(), "hello world"), f.r.screen().c_str());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(f.r.screen().c_str(), "more"), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("line 0", f.row(0).c_str());
+}
+
+/* A transcript that shrinks rebuilds the unit cache instead of repeating
+ * rows. */
+static void test_fullscreen_transcript_shrinking(void) {
+    Fullscreen f(with_lines(3));
+    TEST_ASSERT_EQUAL_STRING("line 2", f.row(2).c_str());
+    f.store.dispatch([](AppState& s) {
+        s.transcript.clear();
+        s.transcript.push_back({.kind = ItemKind::Notice, .text = "only line"});
+        s.revision++;
+    });
+    f.r.advance(0);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("only line", f.row(0).c_str(), f.r.screen().c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.row(1).c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_prompt_lists_completions_above_status);
@@ -726,5 +776,9 @@ int main(void) {
     RUN_TEST(test_fullscreen_scrolling_keeps_prompt_text);
     RUN_TEST(test_fullscreen_resize_rewraps);
     RUN_TEST(test_fullscreen_long_transcript_streams_fast);
+    RUN_TEST(test_fullscreen_chunked_transcript_scrolls);
+    RUN_TEST(test_fullscreen_append_across_chunk_boundary);
+    RUN_TEST(test_fullscreen_committed_block_after_render);
+    RUN_TEST(test_fullscreen_transcript_shrinking);
     return UNITY_END();
 }

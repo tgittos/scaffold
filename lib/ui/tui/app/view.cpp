@@ -27,28 +27,57 @@ struct Unit {
     size_t offset = 0, length = 0;  // a text line's bytes within the item
 };
 
-std::vector<Unit> units_of(const AppState& s) {
-    std::vector<Unit> out;
-    for (size_t i = 0; i < s.transcript.size(); i++) {
-        const TranscriptItem& it = s.transcript[i];
-        if (has_blocks(it.kind)) {
-            for (size_t k = 0; k < it.blocks.size(); k++) out.push_back({i, k});
-            continue;
-        }
-        if (it.kind == ItemKind::Table) {
-            out.push_back({i, 0});
-            continue;
-        }
-        size_t start = 0;
-        for (size_t k = 0;; k++) {
-            const size_t nl = it.text.find('\n', start);
-            const size_t end = nl == std::string::npos ? it.text.size() : nl;
-            out.push_back({i, k, start, end - start});
-            if (nl == std::string::npos) break;
-            start = nl + 1;
-        }
+void append_units(const TranscriptItem& it, size_t i, std::vector<Unit>& out) {
+    if (has_blocks(it.kind)) {
+        for (size_t k = 0; k < it.blocks.size(); k++) out.push_back({i, k});
+        return;
     }
-    return out;
+    if (it.kind == ItemKind::Table) {
+        out.push_back({i, 0});
+        return;
+    }
+    size_t start = 0;
+    for (size_t k = 0;; k++) {
+        const size_t nl = it.text.find('\n', start);
+        const size_t end = nl == std::string::npos ? it.text.size() : nl;
+        out.push_back({i, k, start, end - start});
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+}
+
+/* The transcript only grows: items are appended and the last one gains text
+ * or blocks. Units of every earlier item are therefore final, so only the
+ * last item is scanned again each render. */
+struct UnitCache {
+    std::vector<Unit> units;
+    size_t items = 0;   // items whose units are final
+    size_t stable = 0;  // units.size() of those items
+};
+
+void extend_units(UnitCache& c, const AppState& s) {
+    const size_t n = s.transcript.size();
+    if (n <= c.items) c = UnitCache{};
+    c.units.resize(c.stable);
+    const size_t last = n > 0 ? n - 1 : 0;
+    for (size_t i = c.items; i < last; i++) append_units(s.transcript[i], i, c.units);
+    c.items = last;
+    c.stable = c.units.size();
+    for (size_t i = last; i < n; i++) append_units(s.transcript[i], i, c.units);
+}
+
+/* Committed rows are kept in chunks so a frame touches only the chunks it
+ * shows: painting walks the chunk boxes, not every row of a long session. */
+constexpr size_t kChunkRows = 64;
+
+struct RowChunks {
+    std::vector<Element> chunks;  // full chunks, final
+    std::vector<Element> open;    // rows of the chunk still filling
+    size_t rendered = 0;          // units already rendered
+};
+
+Element chunk_box(const std::vector<Element>& rows) {
+    return Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, rows);
 }
 
 Element user_line(const std::string& line, TextProps props = {}, const std::string& tag = "") {
@@ -194,7 +223,9 @@ int gap(ItemKind prev, ItemKind next) {
 Element render_item(const TranscriptItem& item) {
     AppState one;
     one.transcript.push_back(item);
-    const std::vector<Unit> units = units_of(one);
+    UnitCache cache;
+    extend_units(cache, one);
+    const std::vector<Unit>& units = cache.units;
     Fences fences;
     std::vector<Element> rows;
     for (size_t i = 0; i < units.size(); i++) rows.push_back(render_unit(one, units, i, fences));
@@ -257,7 +288,6 @@ Element App(const AppProps& p, Hooks& h) {
     h.use_store(*p.store, +[](const AppState& s) { return s.revision; });
     const AppState& s = p.store->state();
     auto fences = h.use_ref(std::make_shared<Fences>());
-    auto units = std::make_shared<std::vector<Unit>>(units_of(s));
     Store<AppState>* store = p.store;
 
     /* Fullscreen: nullopt follows the bottom, otherwise the transcript row at
@@ -265,19 +295,42 @@ Element App(const AppProps& p, Hooks& h) {
     const auto [top, set_top] = h.use_state(std::optional<int>{});
     auto metrics = h.use_ref(std::make_shared<ScrollMetrics>());
     /* Units never change once present, so each is rendered once, as Static would. */
-    auto& unit_rows = h.use_ref(std::vector<Element>{});
+    auto& unit_cache = h.use_ref(UnitCache{});
+    extend_units(unit_cache, s);
+    const std::vector<Unit>& units = unit_cache.units;
+    auto& row_chunks = h.use_ref(RowChunks{});
+    /* The committed rows are one cached element, rebuilt only when a unit is
+     * added: an unchanged transcript then skips reconcile, layout and paint
+     * bounds, leaving only the live rows to lay out each frame. */
+    auto& transcript_box = h.use_ref(Element{});
+    if (units.size() < row_chunks.rendered) {
+        row_chunks = RowChunks{};
+        transcript_box.reset();
+    }
 
     std::vector<Element> rows;
     if (p.fullscreen) {
-        for (size_t i = unit_rows.size(); i < units->size(); i++) unit_rows.push_back(render_unit(s, *units, i, *fences));
-        rows = unit_rows;
+        if (row_chunks.rendered != units.size()) {
+            while (row_chunks.rendered < units.size()) {
+                row_chunks.open.push_back(render_unit(s, units, row_chunks.rendered, *fences));
+                row_chunks.rendered++;
+                if (row_chunks.open.size() == kChunkRows) {
+                    row_chunks.chunks.push_back(chunk_box(row_chunks.open));
+                    row_chunks.open.clear();
+                }
+            }
+            std::vector<Element> kids = row_chunks.chunks;
+            if (!row_chunks.open.empty()) kids.push_back(chunk_box(row_chunks.open));
+            transcript_box = Box({.direction = FlexDirection::Column, .width = Dim::pct(100)}, std::move(kids));
+        }
+        rows.push_back(transcript_box);
     } else {
-        rows.push_back(Static(units->size(), [store, units, fences](size_t i) {
-            return render_unit(store->state(), *units, i, *fences);
+        rows.push_back(Static(units.size(), [store, units = &unit_cache, fences](size_t i) {
+            return render_unit(store->state(), units->units, i, *fences);
         }, "transcript"));
     }
 
-    const Unit* last = units->empty() ? nullptr : &units->back();
+    const Unit* last = units.empty() ? nullptr : &units.back();
     /* The first live row sits one gap below the transcript, as it will once committed. */
     const size_t transcript_rows = rows.size();
     auto live_margin = [&](ItemKind kind) {

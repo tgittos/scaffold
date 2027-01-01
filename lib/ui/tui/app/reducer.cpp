@@ -67,7 +67,7 @@ struct Reducer {
         commit(s, s.thinking, ItemKind::Thinking);
     }
     void close(MarkdownStream& m, ItemKind kind) {
-        if (m.plain_text().empty()) return;
+        if (m.empty()) return;
         m.finish();
         commit(s, m, kind);
         m = MarkdownStream();

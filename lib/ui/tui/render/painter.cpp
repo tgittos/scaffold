@@ -27,6 +27,10 @@ Glyphs glyphs_for(BorderStyle b) {
 
 Style token_style(const Theme& theme, const std::string& token) { return apply(Style{}, theme.token(token)); }
 
+bool overlaps(const Rect& a, const Rect& b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
 Style text_style(const Style& base, const Theme& theme, const TextProps& p) {
     Style s = apply(base, theme.token(p.color));
     return apply(s, StylePatch{.bold = p.bold, .dim = p.dim, .italic = p.italic, .underline = p.underline,
@@ -109,6 +113,13 @@ void paint_border(const Instance& inst, const BoxProps& p, const Theme& theme, C
 }
 
 void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect clip, int dy, const Style& base) {
+    /* Offscreen subtrees paint nothing; the paint bounds include text that
+     * overflows its rect and treat absolute children as unbounded. */
+    if (inst.kind == NodeKind::Box || inst.kind == NodeKind::Text) {
+        LayoutNode& n = inst.layout;
+        layout_paint_bounds(n);
+        if (!n.escapes && !overlaps(Rect{n.rect.x + n.paint_dx, n.rect.y - dy + n.paint_dy, n.paint_w, n.paint_h}, clip)) return;
+    }
     switch (inst.kind) {
         case NodeKind::Text:
             paint_text(inst, theme, out, clip, dy, base);
@@ -144,40 +155,10 @@ void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect cl
     }
 }
 
-Instance* first_host(Instance& inst) {
-    if (inst.kind == NodeKind::Box || inst.kind == NodeKind::Text) return &inst;
-    for (auto& c : inst.children) {
-        if (Instance* h = first_host(*c)) return h;
-    }
-    return nullptr;
-}
-
-void find_cursor_in(Instance& inst, std::optional<Point>& found) {
-    if (inst.cursor) {
-        if (Instance* h = first_host(inst)) {
-            const LayoutStyle& s = h->layout.style;
-            found = Point{h->layout.rect.x + s.border.left + s.padding.left + inst.cursor->x,
-                          h->layout.rect.y + s.border.top + s.padding.top + inst.cursor->y};
-        }
-    }
-    for (auto& c : inst.children) find_cursor_in(*c, found);
-}
-
 }  // namespace
 
 void paint(Instance& inst, const Theme& theme, CellBuffer& out) {
     paint_instance(inst, theme, out, {0, 0, out.width(), out.height()}, 0, Style{});
-}
-
-void collect_statics(Instance& inst, std::vector<Instance*>& out) {
-    if (inst.kind == NodeKind::Static) out.push_back(&inst);
-    for (auto& c : inst.children) collect_statics(*c, out);
-}
-
-std::optional<Point> find_cursor(Instance& inst) {
-    std::optional<Point> found;
-    find_cursor_in(inst, found);
-    return found;
 }
 
 }  // namespace tui
