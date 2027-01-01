@@ -1118,3 +1118,25 @@ void repl_show_greeting(AgentSession* session, bool json_mode, time_t last_time,
                count, rel_time);
     }
 }
+
+void repl_announce_plugin_hints(AgentSession* session) {
+    if (!session || ui_sink() != UI_SINK_TTY) {
+        return;
+    }
+    const PluginManager* mgr = &session->plugin_manager;
+    for (int i = 0; i < mgr->count; i++) {
+        const PluginProcess* p = &mgr->plugins[i];
+        if (!p->initialized) {
+            continue;
+        }
+        const char* hint = plugin_manifest_unready_hint(&p->manifest);
+        if (!hint) {
+            continue;
+        }
+        char text[PLUGIN_CAPABILITY_HINT_MAX + 1];
+        plugin_protocol_sanitize_text(text, sizeof(text), hint, PLUGIN_CAPABILITY_HINT_MAX);
+        if (text[0]) {
+            ui_notice(UI_WARN, "%s: %s", p->manifest.name ? p->manifest.name : "?", text);
+        }
+    }
+}

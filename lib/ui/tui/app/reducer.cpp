@@ -2,22 +2,46 @@
 
 #include <algorithm>
 
+#include "../media/frame_host.hpp"
 #include "../text/text.hpp"
 
 namespace tui::app {
 
 namespace {
 
+TranscriptItem& push_item(AppState& s, TranscriptItem item) {
+    item.seq = s.next_seq++;
+    s.transcript.push_back(std::move(item));
+    return s.transcript.back();
+}
+
+/* A reply block that embeds a view (`![title](media:<id>)`): the view is
+ * shown, so the end of its turn keeps it open. Only the answer counts — a
+ * view referenced in the thinking trace is not displayed by it. */
+void note_references(AppState& s, const std::vector<MdBlock>& blocks, ItemKind kind) {
+    if (kind != ItemKind::Answer) return;
+    for (const MdBlock& b : blocks) {
+        const auto* m = std::get_if<MdMedia>(&b);
+        if (m == nullptr) continue;
+        const auto it = s.media_views.find(m->view);
+        if (it != s.media_views.end()) {
+            it->second.referenced = true;
+            s.turn_embedded_view = true;
+        }
+    }
+}
+
 /* Moves newly stable blocks into the turn's item of `kind`, creating it
  * when the transcript's last item is anything else. */
 void commit(AppState& s, MarkdownStream& m, ItemKind kind) {
     std::vector<MdBlock> blocks = m.take_stable();
     if (blocks.empty()) return;
+    note_references(s, blocks, kind);
     if (!s.transcript.empty() && s.transcript.size() > s.turn_first_item && s.transcript.back().kind == kind) {
         auto& dst = s.transcript.back().blocks;
         dst.insert(dst.end(), std::make_move_iterator(blocks.begin()), std::make_move_iterator(blocks.end()));
     } else {
-        s.transcript.push_back({.kind = kind, .blocks = std::move(blocks)});
+        push_item(s, {.kind = kind, .blocks = std::move(blocks)});
     }
 }
 
@@ -32,7 +56,30 @@ void finish_streams(AppState& s) {
 
 void append_text(AppState& s, ItemKind kind, std::string text, Level level = Level::Info) {
     while (!text.empty() && text.back() == '\n') text.pop_back();
-    s.transcript.push_back({.kind = kind, .text = std::move(text), .level = level});
+    push_item(s, {.kind = kind, .text = std::move(text), .level = level});
+}
+
+/* The end of a turn: a view opened during it that no reply block embedded
+ * is closed (the plugin is told, so tg closes it too) and forgotten. The
+ * transcript says so only when the turn's reply embedded no view at all:
+ * a draft a later view replaced is expected cleanup. */
+void drop_unreferenced_views(AppState& s) {
+    const bool embedded_any = s.turn_embedded_view;
+    for (auto it = s.media_views.begin(); it != s.media_views.end();) {
+        MediaItem& m = it->second;
+        if (m.opened_turn == s.turn_seq && !m.referenced) {
+            const std::string id = m.view_id;
+            if (s.media_host) s.media_host->drop_view(id, "");
+            it = s.media_views.erase(it);
+            if (!embedded_any) {
+                append_text(s, ItemKind::Notice,
+                            "Media view " + id + " was closed: the reply did not embed it.",
+                            Level::Warn);
+            }
+        } else {
+            ++it;
+        }
+    }
 }
 
 std::string tool_line(const ev::ToolEnd& e, const std::string& args) {
@@ -47,6 +94,8 @@ struct Reducer {
     int64_t now;
 
     void operator()(ev::TurnStart& e) {
+        s.turn_seq++;
+        s.turn_embedded_view = false;
         s.turn_first_item = s.transcript.size();
         if (!e.user_text.empty()) append_text(s, ItemKind::UserMessage, std::move(e.user_text));
         s.turn = e.kind;
@@ -112,6 +161,7 @@ struct Reducer {
         finish_streams(s);
         if (e.cancelled) append_text(s, ItemKind::Notice, "Cancelled - nothing saved to history.", Level::Warn);
         if (!e.error.empty()) append_text(s, ItemKind::Error, std::move(e.error), Level::Error);
+        drop_unreferenced_views(s);
         s.turn.reset();
         s.tools.clear();
         s.busy = false;
@@ -141,15 +191,70 @@ struct Reducer {
             s.transcript.back().err == e.is_err) {
             s.transcript.back().text += "\n" + text;
         } else {
-            s.transcript.push_back({.kind = ItemKind::CommandOutput, .text = std::move(text), .err = e.is_err});
+            push_item(s, {.kind = ItemKind::CommandOutput, .text = std::move(text), .err = e.is_err});
         }
     }
     void operator()(ev::Queued& e) { (e.steering ? s.steering : s.queued) = std::move(e.pending); }
     void operator()(ev::Steered& e) { append_text(s, ItemKind::UserMessage, std::move(e.text)); }
     void operator()(ev::OpenView& e) { s.open_view = std::move(e.name); }
-    void operator()(ev::Table& e) { s.transcript.push_back({.kind = ItemKind::Table, .table = std::move(e.table)}); }
+    void operator()(ev::Table& e) { push_item(s, {.kind = ItemKind::Table, .table = std::move(e.table)}); }
     void operator()(ev::OpenChoice& e) { s.choice = std::move(e.choice); }
     void operator()(ev::CloseChoice&) { s.choice.reset(); }
+
+    /* Media views: the frame host owns the pixels and the view slot; the
+     * registry here is what a reply block draws from. Without a host the view
+     * still exists so a plain sink draws the fallback text. */
+    void operator()(ev::MediaOpen& e) {
+        FrameHost* host = s.media_host;
+        if (host && !host->open_view(e.plugin, e.view, e.title, e.cols, e.rows, e.kind)) return;
+        MediaItem item;
+        item.view_id = e.view;
+        item.plugin = e.plugin;
+        item.title = media_clean_title(e.title);
+        item.cols = std::max(1, e.cols);
+        item.rows = std::max(1, e.rows);
+        item.opened_turn = s.turn ? s.turn_seq : 0;
+        const auto cap = s.media_capabilities.find(e.plugin);
+        if (cap != s.media_capabilities.end()) item.status = cap->second.status;
+        s.media_views[e.view] = std::move(item);
+    }
+    void operator()(ev::MediaLayout& e) {
+        if (s.media_host) s.media_host->layout_view(e.view, e.cols, e.rows);
+        const auto it = s.media_views.find(e.view);
+        if (it == s.media_views.end()) return;
+        it->second.cols = std::max(1, e.cols);
+        it->second.rows = std::max(1, e.rows);
+    }
+    void operator()(ev::MediaFrame& e) {
+        FrameHost* host = s.media_host;
+        if (!host) return;
+        host->ingest_image(e.view, e.frame, std::move(e.buffer), e.cols, e.rows);
+    }
+    void operator()(ev::MediaFrameRejected& e) {
+        if (s.media_host) s.media_host->reject_frame_transport(e.view, e.frame);
+    }
+    void operator()(ev::MediaClose& e) {
+        if (s.media_host) s.media_host->close_view(e.view);
+        s.media_views.erase(e.view);
+        if (s.focused_view == e.view) s.focused_view.reset();
+        if (!e.reason.empty()) append_text(s, ItemKind::Notice, e.reason, Level::Warn);
+    }
+    void operator()(ev::MediaStatus& e) {
+        s.media_capabilities[e.plugin] = {e.status, e.hint};
+        for (auto& [id, m] : s.media_views) {
+            if (m.plugin == e.plugin) m.status = e.status;
+        }
+    }
+    void operator()(ev::MediaFocus& e) {
+        if (s.media_host) s.media_host->set_focused(e.view, e.focused);
+        const auto it = s.media_views.find(e.view);
+        if (it != s.media_views.end()) it->second.focused = e.focused;
+        if (e.focused) {
+            s.focused_view = e.view;
+        } else if (s.focused_view == e.view) {
+            s.focused_view.reset();
+        }
+    }
 };
 
 }  // namespace

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "../media/frame_host.hpp"
 #include "../text/ansi.hpp"
 #include "../text/text.hpp"
 
@@ -112,7 +113,8 @@ void paint_border(const Instance& inst, const BoxProps& p, const Theme& theme, C
     }
 }
 
-void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect clip, int dy, const Style& base) {
+void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect clip, int dy, const Style& base,
+                    MediaGeometrySet* media) {
     /* Offscreen subtrees paint nothing; the paint bounds include text that
      * overflows its rect and treat absolute children as unbounded. */
     if (inst.kind == NodeKind::Box || inst.kind == NodeKind::Text) {
@@ -137,28 +139,29 @@ void paint_instance(Instance& inst, const Theme& theme, CellBuffer& out, Rect cl
                 const Edges& b = inst.layout.style.border;
                 child_clip = clip.intersect({r.x + b.left, r.y + b.top, r.w - b.left - b.right, r.h - b.top - b.bottom});
             }
+            if (p.media_tag && media) media->add(p.media_tag, r, child_clip);
             /* A scroll offset never runs past the laid-out content. */
             const Edges& bd = inst.layout.style.border;
             const int view_h = inst.layout.rect.h - bd.top - bd.bottom;
             const int scroll = p.overflow == Overflow::Hidden
                                    ? std::clamp(p.scroll_y, 0, std::max(0, content_height(inst.layout) - view_h))
                                    : p.scroll_y;
-            for (auto& c : inst.children) paint_instance(*c, theme, out, child_clip, dy + scroll, inner);
+            for (auto& c : inst.children) paint_instance(*c, theme, out, child_clip, dy + scroll, inner, media);
             return;
         }
         case NodeKind::Static:
             return;
         case NodeKind::Fragment:
         case NodeKind::Component:
-            for (auto& c : inst.children) paint_instance(*c, theme, out, clip, dy, base);
+            for (auto& c : inst.children) paint_instance(*c, theme, out, clip, dy, base, media);
             return;
     }
 }
 
 }  // namespace
 
-void paint(Instance& inst, const Theme& theme, CellBuffer& out) {
-    paint_instance(inst, theme, out, {0, 0, out.width(), out.height()}, 0, Style{});
+void paint(Instance& inst, const Theme& theme, CellBuffer& out, MediaGeometrySet* media) {
+    paint_instance(inst, theme, out, {0, 0, out.width(), out.height()}, 0, Style{}, media);
 }
 
 }  // namespace tui

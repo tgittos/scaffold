@@ -12,6 +12,8 @@ namespace tui {
 struct Theme {
     std::string name;
     std::unordered_map<std::string, StylePatch> tokens;
+    std::string scheme = "dark";  // "dark" or "light"; forwarded in media/theme
+    std::string background;       // "#rrggbb"; empty is JSON null
 
     StylePatch token(std::string_view token_name) const;  // unknown → empty patch
     Theme extended(std::string new_name,

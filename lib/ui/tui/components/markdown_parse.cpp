@@ -202,6 +202,25 @@ std::optional<MdListItem> list_item(std::string_view l, bool optimistic) {
 
 bool table_line(std::string_view l) { return !trim(l).empty() && trim(l)[0] == '|'; }
 
+/* `![title](media:<view-id>)` as the whole line: a media view embedded in a
+ * reply. The view id is `<kind>-<n>` (letters, digits, `-`, `_`, `.`), and
+ * anything else — an http image, an empty id, trailing text — is not one. */
+std::optional<MdMedia> media_ref(std::string_view l) {
+    l = trim(l);
+    if (l.size() < 10 || l.substr(0, 2) != "![") return std::nullopt;
+    const size_t open = l.find("](", 2);
+    if (open == std::string_view::npos) return std::nullopt;
+    if (l.back() != ')' || l.size() - 1 <= open + 3) return std::nullopt;
+    const std::string_view target = l.substr(open + 2, l.size() - open - 3);
+    if (target.substr(0, 6) != "media:") return std::nullopt;
+    const std::string_view view = target.substr(6);
+    if (view.empty()) return std::nullopt;
+    for (char c : view) {
+        if (!is_alnum(c) && c != '-' && c != '_' && c != '.') return std::nullopt;
+    }
+    return MdMedia{std::string(view), std::string(l.substr(2, open - 2))};
+}
+
 std::vector<std::string> cells(std::string_view l) {
     l = trim(l);
     if (!l.empty() && l.front() == '|') l.remove_prefix(1);
@@ -354,6 +373,11 @@ void MarkdownStream::line(std::string_view l) {
         std::string_view q = trim(l).substr(1);
         if (q.starts_with(' ')) q.remove_prefix(1);
         emit(MdQuote{parse_inlines(q, optimistic_)});
+        return;
+    }
+    if (auto m = media_ref(l)) {
+        flush_paragraph();
+        emit(std::move(*m));
         return;
     }
     if (table_line(l)) {

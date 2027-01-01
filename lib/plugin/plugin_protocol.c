@@ -196,6 +196,71 @@ char *plugin_protocol_parse_error(const char *json) {
     return out;
 }
 
+static int capability_status_valid(const char *status) {
+    return strcmp(status, "ready") == 0 || strcmp(status, "partial") == 0 ||
+           strcmp(status, "missing") == 0 || strcmp(status, "disabled") == 0;
+}
+
+/* Parses the optional result.capabilities object into out->capabilities:
+ * each key is a capability name (<= 32 bytes) and its value an object with an
+ * optional status (default "missing") and hint (one line, <= 200 bytes).
+ * Invalid entries are ignored. */
+static void parse_capabilities(cJSON *result, PluginManifest *out) {
+    cJSON *caps = cJSON_GetObjectItem(result, "capabilities");
+    if (!caps || !cJSON_IsObject(caps)) return;
+    int n = cJSON_GetArraySize(caps);
+    if (n > PLUGIN_MAX_CAPABILITIES) n = PLUGIN_MAX_CAPABILITIES;
+    if (n <= 0) return;
+
+    out->capabilities = calloc((size_t)n, sizeof(PluginCapability));
+    if (!out->capabilities) return;
+
+    int count = 0;
+    cJSON *cap = NULL;
+    cJSON_ArrayForEach(cap, caps) {
+        if (count >= n) break;
+        const char *name = cap->string;
+        if (!name || !name[0] || strlen(name) > PLUGIN_CAPABILITY_NAME_MAX) continue;
+        if (!cJSON_IsObject(cap)) continue;
+
+        cJSON *status_item = cJSON_GetObjectItem(cap, "status");
+        const char *status = cJSON_IsString(status_item) ? status_item->valuestring : "missing";
+        if (!capability_status_valid(status)) {
+            ui_printf(UI_ERR, "Warning: plugin '%s': capability '%s' has unknown status '%s'\n",
+                      out->name ? out->name : "?", name, status);
+            continue;
+        }
+
+        char hint[PLUGIN_CAPABILITY_HINT_MAX + 1];
+        cJSON *hint_item = cJSON_GetObjectItem(cap, "hint");
+        if (cJSON_IsString(hint_item)) {
+            plugin_protocol_sanitize_text(hint, sizeof(hint), hint_item->valuestring,
+                                          PLUGIN_CAPABILITY_HINT_MAX);
+        } else {
+            hint[0] = '\0';
+        }
+
+        PluginCapability *entry = &out->capabilities[count];
+        entry->name = strdup(name);
+        entry->status = strdup(status);
+        entry->hint = strdup(hint);
+        if (!entry->name || !entry->status || !entry->hint) {
+            free(entry->name);
+            free(entry->status);
+            free(entry->hint);
+            memset(entry, 0, sizeof(*entry));
+            continue;
+        }
+        count++;
+    }
+
+    out->capability_count = count;
+    if (count == 0) {
+        free(out->capabilities);
+        out->capabilities = NULL;
+    }
+}
+
 int plugin_protocol_parse_manifest(const char *json, PluginManifest *out) {
     if (!json || !out) return -1;
     memset(out, 0, sizeof(PluginManifest));
@@ -332,8 +397,32 @@ int plugin_protocol_parse_manifest(const char *json, PluginManifest *out) {
         }
     }
 
+    parse_capabilities(result, out);
+
     cJSON_Delete(root);
     return 0;
+}
+
+const PluginCapability *plugin_manifest_capability(const PluginManifest *manifest, const char *name) {
+    if (!manifest || !name) return NULL;
+    for (int i = 0; i < manifest->capability_count; i++) {
+        if (manifest->capabilities[i].name && strcmp(manifest->capabilities[i].name, name) == 0)
+            return &manifest->capabilities[i];
+    }
+    return NULL;
+}
+
+int plugin_capability_is_ready(const PluginCapability *capability) {
+    return capability && capability->status && strcmp(capability->status, "ready") == 0;
+}
+
+const char *plugin_manifest_unready_hint(const PluginManifest *manifest) {
+    if (!manifest) return NULL;
+    for (int i = 0; i < manifest->capability_count; i++) {
+        const PluginCapability *cap = &manifest->capabilities[i];
+        if (!plugin_capability_is_ready(cap) && cap->hint && cap->hint[0]) return cap->hint;
+    }
+    return NULL;
 }
 
 int plugin_protocol_parse_hook_response(const char *json, HookResponse *out) {
@@ -560,6 +649,13 @@ void plugin_manifest_cleanup(PluginManifest *manifest) {
         free(manifest->commands[i].description);
     }
     free(manifest->commands);
+
+    for (int i = 0; i < manifest->capability_count; i++) {
+        free(manifest->capabilities[i].name);
+        free(manifest->capabilities[i].status);
+        free(manifest->capabilities[i].hint);
+    }
+    free(manifest->capabilities);
 
     memset(manifest, 0, sizeof(PluginManifest));
 }

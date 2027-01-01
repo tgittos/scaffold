@@ -9,10 +9,18 @@
 
 namespace tui {
 
+/* The terminal's cell grid and its pixel size; px_w/px_h are 0 when the
+ * terminal does not report them. */
+struct CellMetrics {
+    int cols = 0, rows = 0, px_w = 0, px_h = 0;
+    bool operator==(const CellMetrics&) const = default;
+};
+
 /* Where frames are written. One write() per frame. */
 struct Backend {
     virtual void write(std::string_view bytes) = 0;
     virtual Size size() const = 0;
+    virtual CellMetrics metrics() const = 0;
     virtual TermStyleCaps caps() const = 0;
     virtual ~Backend() = default;
 };
@@ -28,6 +36,7 @@ public:
 
     void write(std::string_view bytes) override;
     Size size() const override;  // TIOCGWINSZ, then COLUMNS/LINES, then 80x24
+    CellMetrics metrics() const override;  // TIOCGWINSZ pixels, else size() with 0 pixels
     TermStyleCaps caps() const override { return caps_; }
     int fd() const { return fd_; }
 
@@ -40,16 +49,23 @@ private:
 /* Records bytes; the size is whatever the test sets. */
 class MemoryBackend final : public Backend {
 public:
-    MemoryBackend(Size s, TermStyleCaps c) : size_(s), caps_(c) {}
+    MemoryBackend(Size s, TermStyleCaps c) : size_(s), metrics_{s.w, s.h, 0, 0}, caps_(c) {}
     void write(std::string_view b) override { bytes += b; }
     Size size() const override { return size_; }
+    CellMetrics metrics() const override { return metrics_; }
     TermStyleCaps caps() const override { return caps_; }
-    void set_size(Size s) { size_ = s; }
+    void set_size(Size s) {
+        size_ = s;
+        metrics_.cols = s.w;
+        metrics_.rows = s.h;
+    }
+    void set_metrics(CellMetrics m) { metrics_ = m; }
 
     std::string bytes;
 
 private:
     Size size_;
+    CellMetrics metrics_;
     TermStyleCaps caps_;
 };
 

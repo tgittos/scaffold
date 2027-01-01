@@ -36,7 +36,9 @@ Theme make_default() {
                 {"syntax.number", magenta},
                 {"syntax.comment", dim},
                 {"syntax.keyword", {.bold = true}},
-            }};
+            },
+            "dark",
+            ""};
 }
 
 Theme make_mono() {

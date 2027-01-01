@@ -247,6 +247,8 @@ The image is base64-encoded and sent to the LLM alongside your message. This req
 
 The model can also look at an image itself: `read_file` on a PNG, JPEG, GIF or WebP file (up to 20 MB) attaches the image to its result.
 
+When the `media` plugin is installed, the model can open, close and snapshot views (charts, web pages, image files) in the transcript with its `plugin_media_media_*` tools; a snapshot comes back to the model as an image. See [Plugins](plugins.md), `### Media`. The plugin adds no slash commands.
+
 ## Session controls
 
 | Action | Key/Command |

@@ -45,6 +45,13 @@ static void test_every_token_defined(void) {
     }
 }
 
+static void test_builtin_scheme_is_dark_with_no_background(void) {
+    TEST_ASSERT_EQUAL_STRING("dark", tui::theme_default().scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("", tui::theme_default().background.c_str());
+    TEST_ASSERT_EQUAL_STRING("dark", tui::theme_mono().scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("", tui::theme_mono().background.c_str());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_default_error_is_red);
@@ -52,5 +59,6 @@ int main(void) {
     RUN_TEST(test_mono_drops_colour_keeps_attributes);
     RUN_TEST(test_extended_overrides_one_token);
     RUN_TEST(test_every_token_defined);
+    RUN_TEST(test_builtin_scheme_is_dark_with_no_background);
     return UNITY_END();
 }

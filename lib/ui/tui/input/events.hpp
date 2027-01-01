@@ -50,6 +50,19 @@ struct ResizeEvent {
     bool operator==(const ResizeEvent&) const = default;
 };
 
-using InputEvent = std::variant<KeyEvent, PasteEvent, MouseEvent, FocusEvent, ResizeEvent>;
+/* An APC string (ESC _ ... ST, or BEL in place of ST): kitty graphics
+ * replies and queries arrive this way. payload excludes the introducer
+ * and the terminator. */
+struct ApcEvent {
+    std::string payload;
+    bool operator==(const ApcEvent&) const = default;
+};
+
+/* A primary device attributes reply (CSI ? ... c). */
+struct Da1Event {
+    bool operator==(const Da1Event&) const = default;
+};
+
+using InputEvent = std::variant<KeyEvent, PasteEvent, MouseEvent, FocusEvent, ResizeEvent, ApcEvent, Da1Event>;
 
 }  // namespace tui

@@ -99,6 +99,55 @@ static void test_tokens_array_warns_and_uses_default(void) {
     TEST_ASSERT_EQUAL_STRING("Theme arr: tokens must be an object; using default", g_warning.c_str());
 }
 
+static void test_scheme_and_background_keys(void) {
+    write_theme("lightish", R"({"scheme":"light","background":"#F0F0F0","tokens":{"accent":"#000000"}})");
+    const tui::Theme t = tui::app::load_theme("lightish", g_home);
+    TEST_ASSERT_EQUAL_STRING("light", t.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("#F0F0F0", t.background.c_str());
+    TEST_ASSERT_EQUAL_STRING("", g_warning.c_str());
+}
+
+static void test_scheme_and_background_inherit_and_clear(void) {
+    write_theme("base", R"({"scheme":"light","background":"#123456"})");
+    write_theme("child", R"({"extends":"base","tokens":{"accent":"#111111"}})");
+    write_theme("cleared", R"({"extends":"base","background":null})");
+    write_theme("darkened", R"({"extends":"base","scheme":"dark"})");
+    const tui::Theme child = tui::app::load_theme("child", g_home);
+    TEST_ASSERT_EQUAL_STRING("light", child.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("#123456", child.background.c_str());
+    const tui::Theme cleared = tui::app::load_theme("cleared", g_home);
+    TEST_ASSERT_EQUAL_STRING("light", cleared.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cleared.background.c_str());
+    const tui::Theme darkened = tui::app::load_theme("darkened", g_home);
+    TEST_ASSERT_EQUAL_STRING("dark", darkened.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("#123456", darkened.background.c_str());
+    TEST_ASSERT_EQUAL_STRING("", g_warning.c_str());
+}
+
+static void test_default_scheme_and_background_are_dark_and_empty(void) {
+    const tui::Theme t = tui::app::load_theme("default", g_home);
+    TEST_ASSERT_EQUAL_STRING("dark", t.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("", t.background.c_str());
+    const tui::Theme m = tui::app::load_theme("mono", g_home);
+    TEST_ASSERT_EQUAL_STRING("dark", m.scheme.c_str());
+    TEST_ASSERT_EQUAL_STRING("", m.background.c_str());
+}
+
+static void test_invalid_scheme_warns_and_uses_default(void) {
+    write_theme("badscheme", R"({"scheme":"blue"})");
+    const tui::Theme t = tui::app::load_theme("badscheme", g_home);
+    TEST_ASSERT_EQUAL_STRING("default", t.name.c_str());
+    TEST_ASSERT_EQUAL_STRING("Theme badscheme: scheme must be \"dark\" or \"light\"; using default", g_warning.c_str());
+}
+
+static void test_invalid_background_warns_and_uses_default(void) {
+    write_theme("badbg", R"({"background":"f0f0f0"})");
+    const tui::Theme t = tui::app::load_theme("badbg", g_home);
+    TEST_ASSERT_EQUAL_STRING("default", t.name.c_str());
+    TEST_ASSERT_EQUAL_STRING("Theme badbg: background must be \"#rrggbb\" or null; using default",
+                             g_warning.c_str());
+}
+
 static void test_context_not_object_warns_and_skips(void) {
     tui::Keymap k;
     k.bind("input", "enter", "input.submit");
@@ -119,6 +168,11 @@ int main(void) {
     RUN_TEST(test_keybindings_bind_and_unbind);
     RUN_TEST(test_unknown_action_warns_and_skips);
     RUN_TEST(test_tokens_array_warns_and_uses_default);
+    RUN_TEST(test_scheme_and_background_keys);
+    RUN_TEST(test_scheme_and_background_inherit_and_clear);
+    RUN_TEST(test_default_scheme_and_background_are_dark_and_empty);
+    RUN_TEST(test_invalid_scheme_warns_and_uses_default);
+    RUN_TEST(test_invalid_background_warns_and_uses_default);
     RUN_TEST(test_context_not_object_warns_and_skips);
     return UNITY_END();
 }

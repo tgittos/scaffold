@@ -591,7 +591,7 @@ void collect_handlers(Instance* inst, std::vector<Instance*>& out) {
 }
 }  // namespace
 
-void Tree::dispatch(const InputEvent& ev) {
+bool Tree::dispatch(const InputEvent& ev) {
     /* An open scope traps input: nothing outside its subtree hears it. */
     Instance* scope = active_scope_owner();
     std::vector<Instance*> chain;
@@ -606,18 +606,19 @@ void Tree::dispatch(const InputEvent& ev) {
     const KeyEvent* key = std::get_if<KeyEvent>(&ev);
     for (Instance* inst : chain) {
         for (auto& h : inst->input_handlers) {
-            if (h(ev)) return;
+            if (h(ev)) return true;
         }
         if (!key) continue;
         for (auto& [context, h] : inst->action_handlers) {
             const std::optional<std::string> action = keymap_.lookup(context, *key);
-            if (action && h(*action)) return;
+            if (action && h(*action)) return true;
         }
     }
-    if (!key) return;
+    if (!key) return false;
     const std::optional<std::string> action = keymap_.lookup("global", *key);
     if (action == "focus.next") focus_.next();
     if (action == "focus.prev") focus_.prev();
+    return action.has_value();
 }
 
 void Tree::rebuild_layout() {

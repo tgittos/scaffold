@@ -103,6 +103,10 @@ static void write_plugin_line(TextOut *out, const PluginManager *mgr, int index,
     out_printf(out, ":");
     size_t dlen = sanitize_field(field, m->description);
     if (dlen > 0) out_printf(out, " %s%s", field, field[dlen - 1] == '.' ? "" : ".");
+    /* First capability that is not ready and has a hint: the capability name
+     * stays opaque, only its hint is shown. */
+    const char *hint = plugin_manifest_unready_hint(m);
+    if (hint && sanitize_field(field, hint) > 0) out_printf(out, " \xe2\x80\x94 %s", field);
 
     const char *sep = " Commands: ";
     for (int c = 0; repl && c < m->command_count; c++) {

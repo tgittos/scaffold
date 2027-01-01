@@ -148,6 +148,14 @@ std::optional<InputEvent> csi_event(std::string_view params, char final, bool& p
         else m.kind = final == 'm' ? MouseEvent::Release : MouseEvent::Press;
         return m;
     }
+    /* A primary device attributes reply (CSI ? <params> c, or a bare
+     * CSI c) is the one ?-prefixed CSI that is reported; every other
+     * private sequence is still dropped. */
+    if (final == 'c' &&
+        (params.empty() ||
+         (params[0] == '?' && params.substr(1).find_first_not_of("0123456789;:") == std::string_view::npos))) {
+        return Da1Event{};
+    }
     if (params.find_first_not_of("0123456789;:") != std::string_view::npos) return std::nullopt;
     const std::vector<int> n = numbers(params);
     const Mods mods = n.size() > 1 ? mods_from(n[1]) : Mods{};
@@ -229,11 +237,45 @@ size_t utf8_length(std::string_view s, size_t pos) {
     return want;
 }
 
+/* Index just past the string terminator of the APC/DCS body starting at
+ * `start`: ST (ESC \) always, BEL too when allow_bel. npos while incomplete. */
+size_t string_end(std::string_view s, size_t start, bool allow_bel) {
+    for (size_t i = start; i < s.size(); i++) {
+        if (allow_bel && s[i] == '\x07') return i + 1;
+        if (s[i] != '\x1b') continue;
+        if (i + 1 >= s.size()) return std::string_view::npos;
+        if (s[i + 1] == '\\') return i + 2;
+        i++;
+    }
+    return std::string_view::npos;
+}
+
 }  // namespace
 
 size_t Decoder::parse_one(size_t pos, bool flush) {
     const std::string_view s(buf_);
     const unsigned char b = static_cast<unsigned char>(s[pos]);
+
+    /* A string dropped as incomplete at the flush timeout still has its
+     * terminator on the way: swallow it instead of decoding it as a key. */
+    if (swallow_ != Swallow::None) {
+        if (b == 0x1B) {
+            if (pos + 1 >= s.size()) {
+                if (!flush) return 0;  // this ESC may start the ST
+                swallow_ = Swallow::None;  // timed out: not a terminator
+            } else if (s[pos + 1] == '\\') {
+                swallow_ = Swallow::None;
+                return 2;
+            } else {
+                swallow_ = Swallow::None;
+            }
+        } else if (b == 0x07 && swallow_ == Swallow::Apc) {
+            swallow_ = Swallow::None;
+            return 1;
+        } else {
+            swallow_ = Swallow::None;
+        }
+    }
 
     if (b == 0x1B) {
         if (pos + 1 >= s.size()) {
@@ -267,6 +309,22 @@ size_t Decoder::parse_one(size_t pos, bool flush) {
             }
             if (auto k = ss3_key(s[pos + 2])) out_.push_back(*k);
             return 3;
+        }
+        /* APC (ESC _) and DCS (ESC P) strings run to ST; an APC also ends at
+         * BEL. They are terminal replies, never keys. */
+        if (kind == '_' || kind == 'P') {
+            const bool apc = kind == '_';
+            const size_t end = string_end(s, pos + 2, apc);
+            if (end == std::string_view::npos) {
+                if (!flush) return 0;
+                swallow_ = apc ? Swallow::Apc : Swallow::Dcs;
+                return s.size() - pos;  // never completed: drop it
+            }
+            if (apc) {
+                const size_t terminator = s[end - 1] == '\x07' ? 1 : 2;
+                out_.push_back(ApcEvent{std::string(s.substr(pos + 2, end - terminator - pos - 2))});
+            }
+            return end - pos;
         }
         /* ESC followed by a key is that key with Alt. */
         const size_t before = out_.size();

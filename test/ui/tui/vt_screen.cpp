@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <optional>
 
 #include "ui/tui/text/ansi.hpp"
 #include "ui/tui/text/cluster.hpp"
@@ -28,7 +29,39 @@ int arg(const std::vector<int>& n, size_t i, int fallback) {
     return i < n.size() && n[i] != 0 ? n[i] : fallback;
 }
 
+struct StringEnd {
+    size_t next = 0;      // just past the terminator
+    size_t body_len = 0;  // body bytes before the terminator
+};
+
+/* The terminator of the APC/DCS body at b[pos]: ST (ESC \) always, BEL too for
+ * APC. Nullopt while the string is still open. */
+std::optional<StringEnd> string_end(std::string_view b, size_t pos, char kind) {
+    for (size_t i = pos; i < b.size(); i++) {
+        if (kind == '_' && b[i] == '\x07') return StringEnd{i + 1, i - pos};
+        if (b[i] != '\x1b') continue;
+        if (i + 1 >= b.size()) return std::nullopt;
+        if (b[i + 1] == '\\') return StringEnd{i + 2, i - pos};
+        i++;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
+
+std::string ApcGraphics::param(std::string_view key) const {
+    for (const auto& [k, v] : params) {
+        if (k == key) return v;
+    }
+    return {};
+}
+
+bool ApcGraphics::has(std::string_view key) const {
+    for (const auto& [k, v] : params) {
+        if (k == key) return true;
+    }
+    return false;
+}
 
 VtScreen::VtScreen(int cols, int rows) : cols_(cols), rows_(rows) {
     main_ = blank_grid();
@@ -99,6 +132,31 @@ void VtScreen::line_feed() {
 void VtScreen::erase_cells(int y, int from, int to) {
     auto& r = grid()[static_cast<size_t>(y)];
     for (int x = std::max(0, from); x < std::min(to, cols_); x++) r[static_cast<size_t>(x)] = Cell{};
+}
+
+void VtScreen::record_apc(std::string_view body) {
+    if (body.empty() || body.front() != 'G') return;
+    body.remove_prefix(1);
+    ApcGraphics g;
+    g.cursor = cursor_;
+    const size_t semi = body.find(';');
+    const std::string_view control = body.substr(0, semi);
+    if (semi != std::string_view::npos) g.payload_len = body.size() - semi - 1;
+    size_t start = 0;
+    while (start <= control.size()) {
+        const size_t comma = control.find(',', start);
+        const std::string_view part = control.substr(start, comma == std::string_view::npos ? comma : comma - start);
+        const size_t eq = part.find('=');
+        if (eq != std::string_view::npos) {
+            const std::string key(part.substr(0, eq));
+            const std::string value(part.substr(eq + 1));
+            if (key == "a") g.action = value;
+            g.params.emplace_back(key, value);
+        }
+        if (comma == std::string_view::npos) break;
+        start = comma + 1;
+    }
+    apc_graphics_.push_back(std::move(g));
 }
 
 void VtScreen::put(std::string_view cluster, int width) {
@@ -181,18 +239,56 @@ void VtScreen::csi(std::string_view params, char final) {
             ingest_ansi(seq, style_);
             break;
         }
+        /* A primary device attributes request (the kitty probe sends one
+         * after its dummy-image query): the terminal answers, writes nothing. */
+        case 'c': break;
         default:
             errors_.push_back("unsupported CSI " + std::string(params) + final);
     }
 }
 
 void VtScreen::feed(std::string_view bytes) {
+    /* A chunk that ended on an ESC left it undecided: it may introduce a
+     * sequence or terminate the string the next chunk continues. */
+    std::string held;
+    if (pending_esc_) {
+        held = '\x1b';
+        held.append(bytes);
+        bytes = held;
+        pending_esc_ = false;
+    }
     for (size_t pos = 0; pos < bytes.size();) {
+        if (string_kind_ != 0) {
+            const std::optional<StringEnd> end = string_end(bytes, pos, string_kind_);
+            if (!end) {
+                /* Still inside the string. A trailing ESC may be the first
+                 * half of the ST the next chunk completes, so hold it out of
+                 * the body rather than counting it in. */
+                const bool trailing_esc = bytes.back() == '\x1b';
+                pending_string_.append(bytes.substr(pos, bytes.size() - pos - (trailing_esc ? 1 : 0)));
+                pending_esc_ = trailing_esc;
+                return;  // still inside the string
+            }
+            pending_string_.append(bytes.substr(pos, end->body_len));
+            if (string_kind_ == '_') record_apc(pending_string_);
+            pending_string_.clear();
+            string_kind_ = 0;
+            pos = end->next;
+            continue;
+        }
         const Cluster c = next_cluster(bytes, pos);
         const std::string_view piece = bytes.substr(pos, c.len);
         pos += c.len;
+        if (piece == "\x1b" && pos == bytes.size()) {
+            pending_esc_ = true;  // introducer split across feeds
+            break;
+        }
         if (piece[0] == '\x1b') {
-            if (piece.size() >= 3 && piece[1] == '[') {
+            if (piece.size() == 2 && (piece[1] == '_' || piece[1] == 'P')) {
+                /* APC and DCS strings write nothing to the grid. */
+                string_kind_ = piece[1];
+                pending_string_.clear();
+            } else if (piece.size() >= 3 && piece[1] == '[') {
                 csi(piece.substr(2, piece.size() - 3), piece.back());
             } else if (piece.starts_with("\x1b]52;c;") && piece.back() == '\x07') {
                 clipboard_ = std::string(piece.substr(7, piece.size() - 8));
