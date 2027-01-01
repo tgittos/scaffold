@@ -418,20 +418,26 @@ static void handle_event(TgClient *c, const char *line) {
     }
     if (strcmp(name, "hello") == 0) {
         if (c->hooks.on_hello) {
-            c->hooks.on_hello(c->hooks.ctx, str_field(event, "protocol"), str_field(event, "version"));
+            const cJSON *cell = cJSON_GetObjectItem(event, "cell");
+            c->hooks.on_hello(c->hooks.ctx, str_field(event, "protocol"), str_field(event, "version"),
+                              int_field(cell, "width"), int_field(cell, "height"));
         }
     } else if (strcmp(name, "layout") == 0) {
         const char *view = str_field(event, "view");
         if (view != NULL && c->hooks.on_layout) {
-            c->hooks.on_layout(c->hooks.ctx, view, int_field(event, "cols"), int_field(event, "rows"));
+            const cJSON *natural = cJSON_GetObjectItem(event, "natural");
+            c->hooks.on_layout(c->hooks.ctx, view, int_field(event, "cols"), int_field(event, "rows"),
+                               int_field(event, "width"), int_field(event, "height"), int_field(natural, "width"),
+                               int_field(natural, "height"));
         }
     } else if (strcmp(name, "cell") == 0) {
         /* tg re-reads its controlling tty on a view resize op and emits `cell`
-         * only when the cell size changed. Core owns the pixel geometry, so
-         * this is only noted (the plugin already set the pty winsize). */
+         * only when the cell size changed. The plugin set the pty winsize, so
+         * this is tg confirming the new grid a sized snapshot is boxed on. */
         const cJSON *cell = cJSON_GetObjectItem(event, "cell");
         log_note(c, "media: tg cell %dx%d px ratio %.2f", int_field(cell, "width"), int_field(cell, "height"),
                  double_field(event, "ratio"));
+        if (c->hooks.on_cell) c->hooks.on_cell(c->hooks.ctx, int_field(cell, "width"), int_field(cell, "height"));
     } else if (strcmp(name, "frame") == 0) {
         const char *view = str_field(event, "view");
         const char *png = str_field(event, "png");

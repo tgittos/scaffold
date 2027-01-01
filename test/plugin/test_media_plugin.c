@@ -1182,24 +1182,30 @@ static void test_manifest_tools(void) {
 
     cJSON *chart = cJSON_GetArrayItem(tools, 0);
     TEST_ASSERT_EQUAL_STRING("media_chart", str_at(chart, "name"));
-    TEST_ASSERT_EQUAL(3, cJSON_GetArraySize(cJSON_GetObjectItem(chart, "parameters")));
+    TEST_ASSERT_EQUAL(5, cJSON_GetArraySize(cJSON_GetObjectItem(chart, "parameters")));
     assert_param(chart, 0, "spec", "object", 1);
     assert_param(chart, 1, "title", "string", 0);
     assert_param(chart, 2, "snapshot", "boolean", 0);
+    assert_param(chart, 3, "width", "integer", 0);
+    assert_param(chart, 4, "height", "integer", 0);
 
     cJSON *web = cJSON_GetArrayItem(tools, 1);
     TEST_ASSERT_EQUAL_STRING("media_web", str_at(web, "name"));
-    TEST_ASSERT_EQUAL(3, cJSON_GetArraySize(cJSON_GetObjectItem(web, "parameters")));
+    TEST_ASSERT_EQUAL(5, cJSON_GetArraySize(cJSON_GetObjectItem(web, "parameters")));
     assert_param(web, 0, "url", "string", 1);
     assert_param(web, 1, "title", "string", 0);
     assert_param(web, 2, "snapshot", "boolean", 0);
+    assert_param(web, 3, "width", "integer", 0);
+    assert_param(web, 4, "height", "integer", 0);
 
     cJSON *image = cJSON_GetArrayItem(tools, 2);
     TEST_ASSERT_EQUAL_STRING("media_image", str_at(image, "name"));
-    TEST_ASSERT_EQUAL(3, cJSON_GetArraySize(cJSON_GetObjectItem(image, "parameters")));
+    TEST_ASSERT_EQUAL(5, cJSON_GetArraySize(cJSON_GetObjectItem(image, "parameters")));
     assert_param(image, 0, "path", "string", 1);
     assert_param(image, 1, "title", "string", 0);
     assert_param(image, 2, "snapshot", "boolean", 0);
+    assert_param(image, 3, "width", "integer", 0);
+    assert_param(image, 4, "height", "integer", 0);
 
     cJSON *close = cJSON_GetArrayItem(tools, 3);
     TEST_ASSERT_EQUAL_STRING("media_close", str_at(close, "name"));
@@ -1564,9 +1570,10 @@ static void test_tool_snapshot(void) {
     TEST_ASSERT_EQUAL_STRING(want_path, path);
     const size_t plen = strlen(path);
     TEST_ASSERT_TRUE(plen > 4 && strcasecmp(path + plen - 4, ".png") == 0);
-    /* Source dimensions from the snapshot event, not the 8x6 PNG's. */
-    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
-    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    /* The reply reports the PNG's own pixels (its IHDR), not the layout size
+     * the snapshot event carries (FAKE_PNG_SNAPSHOT_SOURCE_WIDTH/HEIGHT). */
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_HEIGHT, int_at(res, "height"));
     /* A REPL snapshot reply carries the embed line too, like an open reply. */
     TEST_ASSERT_EQUAL_STRING("![chart](media:chart-1)", str_at(res, "embed"));
     TEST_ASSERT_TRUE_MESSAGE(str_at(res, "note") != NULL && str_at(res, "note")[0] != '\0', "no embed note");
@@ -1827,8 +1834,8 @@ static void test_headless_oneshot_snapshot(void) {
     char want_path[PATH_MAX * 2];
     snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
     TEST_ASSERT_EQUAL_STRING(want_path, path);
-    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
-    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_HEIGHT, int_at(res, "height"));
     /* No transcript block headless, so no embed line to put in a reply. */
     TEST_ASSERT_NULL(cJSON_GetObjectItem(res, "embed"));
     TEST_ASSERT_NULL(cJSON_GetObjectItem(res, "note"));
@@ -1946,8 +1953,8 @@ static void test_plain_sink_snapshot(void) {
     char want_path[PATH_MAX * 2];
     snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
     TEST_ASSERT_EQUAL_STRING(want_path, path);
-    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_WIDTH, int_at(res, "width"));
-    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT, int_at(res, "height"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_HEIGHT, int_at(res, "height"));
     cJSON_Delete(res);
     cJSON_Delete(reply);
     assert_file_is_png_fixture(want_path, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
@@ -3284,6 +3291,326 @@ static void test_tool_embed_line_sanitised(void) {
     plugin_shutdown(&p);
 }
 
+/* width and height size the snapshot image: whole pixels from 64 to 4096,
+ * and only with `snapshot: true` (a block's cells are core's call). */
+static void test_tool_size_validation(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    const char *const kBad = "width and height must be whole pixels from 64 to 4096";
+    int ok = 0;
+
+    cJSON *args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "width", 50);
+    cJSON *reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    TEST_ASSERT_EQUAL_STRING(kBad, tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
+
+    args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "height", 800.5);
+    reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    TEST_ASSERT_EQUAL_STRING(kBad, tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
+
+    args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "width", 4097);
+    reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    TEST_ASSERT_EQUAL_STRING(kBad, tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
+
+    /* A size without a snapshot names nothing to apply to. */
+    args = chart_args(0, NULL);
+    cJSON_AddNumberToObject(args, "width", 800);
+    reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    TEST_ASSERT_EQUAL_STRING("width and height size the snapshot image: pass snapshot: true",
+                             tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
+
+    /* None of those opened a view or started tg. */
+    TEST_ASSERT_NULL_MESSAGE(wait_line_method(&p, "media/open", 200), "a rejected size opened a view");
+    TEST_ASSERT_TRUE_MESSAGE(access(g_pid_file, F_OK) != 0, "tg serve started without media/ready");
+    plugin_shutdown(&p);
+}
+
+/* A headless snapshot asked for at a pixel size: the tg view opens at the
+ * cell box whose layout renders it (69x27 cells at a 12x23 px cell for
+ * 800x600) and the snapshot op asks for the width. */
+static void test_headless_snapshot_size(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init_mode(&p, "oneshot");
+
+    cJSON *args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "width", 800);
+    cJSON_AddNumberToObject(args, "height", 600);
+    cJSON *reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
+                             "fake tg never received a snapshot op");
+    cJSON *open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_NOT_NULL(open);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(open, "view"));
+    TEST_ASSERT_EQUAL(69, int_at(open, "cols"));
+    TEST_ASSERT_EQUAL(27, int_at(open, "rows"));
+    cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
+    TEST_ASSERT_EQUAL(800, int_at(snap, "width"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* A size whose derived dimension would run past the pixel cap keeps the
+ * default view box's shape: `height: 4096` at a 12x23 px cell derives a
+ * width of 7123 px, so both are scaled down to 4096x2355 (350x105 cells)
+ * instead of a 4096x4096 square. */
+static void test_headless_snapshot_size_derived_clamped(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init_mode(&p, "oneshot");
+
+    cJSON *args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "height", 4096);
+    cJSON *reply = tool_call(&p, "media_chart", args, 5000, NULL);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON_Delete(reply);
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
+                             "fake tg never received a snapshot op");
+    cJSON *open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_NOT_NULL(open);
+    TEST_ASSERT_EQUAL(350, int_at(open, "cols"));
+    TEST_ASSERT_EQUAL(105, int_at(open, "rows"));
+    cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
+    TEST_ASSERT_EQUAL(4096, int_at(snap, "width"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* A sized image: tg fits an image into its cell box at the image's own
+ * aspect, so the view opens at the box the requested aspect asks for
+ * (43x13 cells for width 300 at a 12x23 px cell), then the `layout` event's
+ * `natural` pixels (390x2800) decide the real one: width 300 scales the
+ * image to 300x2154, whose covering box is 25x94 cells, and the snapshot op
+ * asks for 300. */
+static void test_headless_image_snapshot_size_natural(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init_mode(&p, "oneshot");
+
+    char image_path[PATH_MAX + 32];
+    snprintf(image_path, sizeof(image_path), "%s/picture.png", g_home);
+    TEST_ASSERT_EQUAL_INT(0, write_text_file(image_path, "not really a png"));
+    cJSON *args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "path", image_path);
+    cJSON_AddBoolToObject(args, "snapshot", 1);
+    cJSON_AddNumberToObject(args, "width", 300);
+    cJSON *reply = tool_call(&p, "media_image", args, 5000, NULL);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON_Delete(reply);
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
+                             "fake tg never received a snapshot op");
+    cJSON *open = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_NOT_NULL(open);
+    TEST_ASSERT_EQUAL_STRING("image-1", str_at(open, "view"));
+    TEST_ASSERT_EQUAL(43, int_at(open, "cols"));
+    TEST_ASSERT_EQUAL(13, int_at(open, "rows"));
+    cJSON *resize = log_find_recv_op(&l, "resize", 0);
+    TEST_ASSERT_NOT_NULL_MESSAGE(resize, "the image view was never resized to its natural aspect");
+    TEST_ASSERT_EQUAL_STRING("image-1", str_at(resize, "view"));
+    TEST_ASSERT_EQUAL(25, int_at(resize, "cols"));
+    TEST_ASSERT_EQUAL(94, int_at(resize, "rows"));
+    cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
+    TEST_ASSERT_EQUAL(300, int_at(snap, "width"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* A sized image snapshot in the REPL: the block opens at core's box while
+ * the twin opens at the requested aspect's box (60x15 cells for 600x300 at a
+ * 10x20 px cell), then resizes to the box that covers the image scaled to
+ * fit that request (390x2800 into 600x300 is 42x300 -> 5x15 cells), and the
+ * snapshot op asks for 42. */
+static void test_repl_image_snapshot_size_natural(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    char image_path[PATH_MAX + 32];
+    snprintf(image_path, sizeof(image_path), "%s/picture.png", g_home);
+    TEST_ASSERT_EQUAL_INT(0, write_text_file(image_path, "not really a png"));
+    cJSON *args = cJSON_CreateObject();
+    cJSON_AddStringToObject(args, "path", image_path);
+    cJSON_AddBoolToObject(args, "snapshot", 1);
+    cJSON_AddNumberToObject(args, "width", 600);
+    cJSON_AddNumberToObject(args, "height", 300);
+    const int id = send_tool(&p, "media_image", args);
+    char *raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open for a sized image snapshot call");
+    cJSON *open = cJSON_Parse(raw);
+    free(raw);
+    TEST_ASSERT_EQUAL_STRING("image-1", str_at(cJSON_GetObjectItem(open, "params"), "view"));
+    cJSON_Delete(open);
+
+    plugin_notify(&p, "media/ready", make_ready("image-1", 40, 8, 100, 40, 10, 20));
+    raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the sized image snapshot call did not reply within the 5 s cap");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON_Delete(reply);
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
+                             "fake tg never received a snapshot op");
+    cJSON *twin = log_find_recv_op(&l, "open", 1);
+    TEST_ASSERT_NOT_NULL(twin);
+    TEST_ASSERT_EQUAL_STRING("image-1-snap", str_at(twin, "view"));
+    TEST_ASSERT_EQUAL(60, int_at(twin, "cols"));
+    TEST_ASSERT_EQUAL(15, int_at(twin, "rows"));
+    cJSON *resize = log_find_recv_op(&l, "resize", 0);
+    TEST_ASSERT_NOT_NULL_MESSAGE(resize, "the twin was never resized to the image's natural aspect");
+    TEST_ASSERT_EQUAL_STRING("image-1-snap", str_at(resize, "view"));
+    TEST_ASSERT_EQUAL(5, int_at(resize, "cols"));
+    TEST_ASSERT_EQUAL(15, int_at(resize, "rows"));
+    cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
+    TEST_ASSERT_EQUAL_STRING("image-1-snap", str_at(snap, "view"));
+    TEST_ASSERT_EQUAL(42, int_at(snap, "width"));
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
+/* A twin whose block core closed while the snapshot waited (/clear, a frame
+ * too large, the turn ending): the reply fails instead of naming a view that
+ * is gone, and the twin is closed in tg rather than left behind. */
+static void test_repl_snapshot_size_block_closed(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "width", 1200);
+    cJSON_AddNumberToObject(args, "height", 630);
+    const int id = send_tool(&p, "media_chart", args);
+    char *raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open for a sized snapshot call");
+    free(raw);
+
+    cJSON *close = cJSON_CreateObject();
+    cJSON_AddStringToObject(close, "view", "chart-1");
+    cJSON_AddStringToObject(close, "reason", "frame too large");
+    plugin_notify(&p, "media/close", close);
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+
+    raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the call did not reply within the 5 s cap");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+    int ok = 0;
+    TEST_ASSERT_EQUAL_STRING("the view chart-1 was closed before it could be snapshotted",
+                             tool_reply_text(reply, &ok));
+    TEST_ASSERT_FALSE(ok);
+    cJSON_Delete(reply);
+
+    plugin_shutdown(&p);
+}
+
+/* A REPL snapshot asked for at a pixel size: the block opens at the cell box
+ * core granted it while the image comes from a hidden twin tg view opened at
+ * the box sized for those pixels (137x36 cells at a 10x20 px cell for
+ * 1200x630). The reply still names and embeds the block view, and the twin is
+ * closed in tg afterwards. */
+static void test_repl_snapshot_size_twin(void) {
+    Plugin p;
+    plugin_start(&p, 1);
+    session_init(&p);
+
+    cJSON *args = chart_args(1, NULL);
+    cJSON_AddNumberToObject(args, "width", 1200);
+    cJSON_AddNumberToObject(args, "height", 630);
+    const int id = send_tool(&p, "media_chart", args);
+    char *raw = wait_line_method(&p, "media/open", 2000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "no media/open for a sized snapshot call");
+    cJSON *open = cJSON_Parse(raw);
+    free(raw);
+    cJSON *op = cJSON_GetObjectItem(open, "params");
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(op, "view"));
+    TEST_ASSERT_EQUAL(60, int_at(op, "cols"));
+    TEST_ASSERT_EQUAL(12, int_at(op, "rows"));
+    cJSON_Delete(open);
+
+    plugin_notify(&p, "media/ready", make_ready("chart-1", 40, 8, 100, 40, 10, 20));
+    raw = wait_line_id(&p, id, 5000);
+    TEST_ASSERT_NOT_NULL_MESSAGE(raw, "the sized snapshot call did not reply within the 5 s cap");
+    cJSON *reply = cJSON_Parse(raw);
+    free(raw);
+    int ok = 0;
+    const char *text = tool_reply_text(reply, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, text);
+    cJSON *res = cJSON_Parse(text);
+    TEST_ASSERT_NOT_NULL(res);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(res, "view"));
+    TEST_ASSERT_EQUAL_STRING("![chart](media:chart-1)", str_at(res, "embed"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_WIDTH, int_at(res, "width"));
+    TEST_ASSERT_EQUAL(FAKE_PNG_SNAPSHOT_HEIGHT, int_at(res, "height"));
+    char want_path[PATH_MAX * 2];
+    snapshot_path(want_path, sizeof(want_path), "chart-1", 1);
+    TEST_ASSERT_EQUAL_STRING(want_path, str_at(cJSON_GetObjectItem(res, "image"), "path"));
+    cJSON_Delete(res);
+    cJSON_Delete(reply);
+    assert_file_is_png_fixture(want_path, FAKE_PNG_SNAPSHOT_WIDTH, FAKE_PNG_SNAPSHOT_HEIGHT);
+
+    LogEntries l = {0};
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "snapshot", 0, 3000, &l),
+                             "fake tg never received a snapshot op");
+    cJSON *block = log_find_recv_op(&l, "open", 0);
+    TEST_ASSERT_NOT_NULL(block);
+    TEST_ASSERT_EQUAL_STRING("chart-1", str_at(block, "view"));
+    TEST_ASSERT_EQUAL(40, int_at(block, "cols"));
+    TEST_ASSERT_EQUAL(8, int_at(block, "rows"));
+    cJSON *twin = log_find_recv_op(&l, "open", 1);
+    TEST_ASSERT_NOT_NULL(twin);
+    TEST_ASSERT_EQUAL_STRING("chart-1-snap", str_at(twin, "view"));
+    TEST_ASSERT_EQUAL(137, int_at(twin, "cols"));
+    TEST_ASSERT_EQUAL(36, int_at(twin, "rows"));
+    cJSON *snap = log_find_recv_op(&l, "snapshot", 0);
+    TEST_ASSERT_EQUAL_STRING("chart-1-snap", str_at(snap, "view"));
+    TEST_ASSERT_EQUAL(1200, int_at(snap, "width"));
+
+    /* The twin is closed in tg once its snapshot is taken; the block stays. */
+    TEST_ASSERT_TRUE_MESSAGE(wait_log_match(g_tg_log, log_find_recv_op, "close", 0, 3000, &l), "no tg close");
+    TEST_ASSERT_EQUAL_STRING("chart-1-snap", str_at(log_find_recv_op(&l, "close", 0), "view"));
+    TEST_ASSERT_NULL_MESSAGE(log_find_recv_op(&l, "close", 1), "the block view was closed");
+    log_free(&l);
+
+    plugin_shutdown(&p);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_platform_hint_table);
@@ -3292,6 +3619,13 @@ int main(void) {
     RUN_TEST(test_manifest_missing_tg);
     RUN_TEST(test_manifest_ready_tg);
     RUN_TEST(test_tool_validation_errors);
+    RUN_TEST(test_tool_size_validation);
+    RUN_TEST(test_headless_snapshot_size);
+    RUN_TEST(test_headless_snapshot_size_derived_clamped);
+    RUN_TEST(test_headless_image_snapshot_size_natural);
+    RUN_TEST(test_repl_image_snapshot_size_natural);
+    RUN_TEST(test_repl_snapshot_size_twin);
+    RUN_TEST(test_repl_snapshot_size_block_closed);
     RUN_TEST(test_tool_open_ids_and_titles);
     RUN_TEST(test_tool_embed_line_sanitised);
     RUN_TEST(test_tool_fifth_view_refused_by_core);

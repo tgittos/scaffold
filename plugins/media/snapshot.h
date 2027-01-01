@@ -26,6 +26,18 @@ extern const unsigned char SNAPSHOT_PNG_SIGNATURE[8];
 /* True when `data` (`len` bytes) starts with the PNG signature. */
 int snapshot_is_png(const unsigned char *data, size_t len);
 
+/* The PNG's own pixel size from its IHDR (the chunk right after the
+ * signature). Sets `*width`/`*height` when they are non-NULL. Returns 0 on
+ * success, -1 when `data` is not a PNG or is too short to carry an IHDR. */
+int snapshot_png_size(const unsigned char *data, size_t len, int *width, int *height);
+
+/* The pixel size a snapshot of an aspect-fitted view (an image) comes out at:
+ * the content's own `nat_w` x `nat_h` scaled by the largest factor that fits
+ * the requested `want_w`/`want_h` (0 = that dimension was not asked for),
+ * never above 1 (tg does not upscale). Returns 0 on success, -1 when
+ * `nat_w`/`nat_h` are not positive. */
+int snapshot_fit(int want_w, int want_h, int nat_w, int nat_h, int *out_w, int *out_h);
+
 /* Decode `b64` and write it to `<dir>/<view>-<request>.png` (the dir is
  * created on demand as 0700, the file as 0600). `out_path` receives the full
  * path. A payload that does not start with the PNG signature is refused
@@ -34,7 +46,7 @@ int snapshot_is_png(const unsigned char *data, size_t len);
  * success, -1 otherwise, with a one-line reason in `err` when it is non-NULL
  * and `errlen` is non-zero. */
 int snapshot_write_b64(const char *dir, const char *view, int request, const char *b64, char *out_path,
-                       size_t out_path_len, char *err, size_t errlen);
+                       size_t out_path_len, int *out_w, int *out_h, char *err, size_t errlen);
 
 /* The result text the model receives, a malloc'd JSON string:
  * {"view":…,"image":{"path":…},"width":W,"height":H}, plus "embed" and

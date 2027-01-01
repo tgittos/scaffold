@@ -73,6 +73,26 @@ typedef struct {
     int snap_width; /* source pixels, from the snapshot event */
     int snap_height;
     char snap_error[256];
+
+    /* The snapshot's pixel size a tool call asked for (width/height
+     * arguments; 0 = not given) and the width the snapshot op asks tg for.
+     * A view that has one gets its cell box from it before its tg open (see
+     * `snapshot_box()` in main.c), so its layout renders the image at that
+     * size; `sized` records that the box was computed. */
+    int want_w;
+    int want_h;
+    int snap_w;
+    bool sized;
+    /* A sized view boxes itself on the content's own pixels once tg reports
+     * them (a `layout` event's `natural`): an image is fitted into its box,
+     * so its size is decided by the content's aspect, not the box's. 1 once
+     * that first layout was acted on; `snap_resize_pending` is the tg
+     * `resize` sent from there, which the snapshot op waits behind. */
+    bool nat_sized;
+    bool snap_resize_pending;
+    int box_cols; /* the box the natural-size resize asked for */
+    int box_rows;
+    long opened_ms; /* when the tg `open` went out; 0 until then */
 } MediaView;
 
 void media_views_reset(void);
@@ -83,6 +103,12 @@ MediaView *media_views_at(int index);
  * the call). Returns NULL when every slot is in use. */
 MediaView *media_views_alloc(MediaKind kind, char *spec, char *title);
 MediaView *media_views_find(const char *id);
+
+/* Claim a slot for the hidden tg view that renders a sized snapshot of `base`:
+ * the same spec and title under the id `<base-id>-snap`, which core never
+ * sees (no block, no media/open). NULL when every slot is in use or the id is
+ * taken. */
+MediaView *media_views_alloc_snap(const MediaView *base);
 
 /* Keep `png` (base64) as the view's newest held frame, replacing an older
  * one. The registry keeps its own copy. */

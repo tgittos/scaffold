@@ -11,6 +11,13 @@
 static MediaView g_views[MEDIA_MAX_VIEWS];
 static int g_next_view_id;
 
+static char *dup_text(const char *text) {
+    const size_t len = strlen(text);
+    char *out = malloc(len + 1);
+    if (out != NULL) memcpy(out, text, len + 1);
+    return out;
+}
+
 static void free_fields(MediaView *v) {
     free(v->spec);
     free(v->title);
@@ -44,6 +51,34 @@ MediaView *media_views_find(const char *id) {
     for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
         if (g_views[i].used && strcmp(g_views[i].id, id) == 0) return &g_views[i];
     }
+    return NULL;
+}
+
+MediaView *media_views_alloc_snap(const MediaView *base) {
+    if (base == NULL || base->id[0] == '\0') return NULL;
+    char id[sizeof(base->id)];
+    snprintf(id, sizeof(id), "%.*s-snap", (int)(sizeof(base->id) - 6), base->id);
+    if (media_views_find(id) != NULL) return NULL;
+    char *spec = dup_text(base->spec != NULL ? base->spec : "");
+    char *title = dup_text(base->title != NULL ? base->title : "");
+    if (spec == NULL || title == NULL) {
+        free(spec);
+        free(title);
+        return NULL;
+    }
+    for (int i = 0; i < MEDIA_MAX_VIEWS; i++) {
+        if (g_views[i].used) continue;
+        MediaView *v = &g_views[i];
+        memset(v, 0, sizeof(*v));
+        v->used = true;
+        v->kind = base->kind;
+        v->spec = spec;
+        v->title = title;
+        snprintf(v->id, sizeof(v->id), "%s", id);
+        return v;
+    }
+    free(spec);
+    free(title);
     return NULL;
 }
 
@@ -167,13 +202,6 @@ char *media_spec_image(const char *path, char *err, size_t errlen) {
     char *spec = spec_with_string("image", resolved);
     if (spec == NULL) snprintf(err, errlen, "out of memory");
     return spec;
-}
-
-static char *dup_text(const char *text) {
-    const size_t len = strlen(text);
-    char *out = malloc(len + 1);
-    if (out != NULL) memcpy(out, text, len + 1);
-    return out;
 }
 
 char *media_title_web(const char *url) { return dup_text(url); }

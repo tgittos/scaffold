@@ -321,14 +321,31 @@ static void emit_startup(const Geom *g) {
     }
 }
 
-static void emit_layout(const char *view, int cols, int rows) {
+/* A `layout` event. `nat_w`/`nat_h` are the content's own pixels (tg's
+ * `natural`, which an image view reports and a chart or web page does not);
+ * 0 leaves the object out, as tg does. */
+static void emit_layout_natural(const char *view, int cols, int rows, int nat_w, int nat_h) {
     cJSON *ev = cJSON_CreateObject();
     if (ev == NULL) return;
     cJSON_AddStringToObject(ev, "event", "layout");
     cJSON_AddStringToObject(ev, "view", view != NULL ? view : "");
     cJSON_AddNumberToObject(ev, "cols", cols);
     cJSON_AddNumberToObject(ev, "rows", rows);
+    const Geom g = compute_geom();
+    cJSON_AddNumberToObject(ev, "width", cols * g.cell_w);
+    cJSON_AddNumberToObject(ev, "height", rows * g.cell_h);
+    if (nat_w > 0 && nat_h > 0) {
+        cJSON *natural = cJSON_AddObjectToObject(ev, "natural");
+        if (natural != NULL) {
+            cJSON_AddNumberToObject(natural, "width", nat_w);
+            cJSON_AddNumberToObject(natural, "height", nat_h);
+        }
+    }
     emit_json(ev);
+}
+
+static void emit_layout(const char *view, int cols, int rows) {
+    emit_layout_natural(view, cols, rows, 0, 0);
 }
 
 static void emit_cell(const Geom *g) {
@@ -595,7 +612,14 @@ static void handle_line(const char *line, Geom *geom, int *theme_ops, unsigned l
         const char *view = json_string(parsed, "view", "v1");
         const int cols = json_int(parsed, "cols", 1);
         const int rows = json_int(parsed, "rows", 1);
-        emit_layout(view, cols, rows);
+        /* Like tg, an image view reports the image's own pixels; a chart or
+         * web view reports none. */
+        const cJSON *spec = cJSON_GetObjectItem(parsed, "spec");
+        if (spec != NULL && cJSON_GetObjectItem(spec, "image") != NULL) {
+            emit_layout_natural(view, cols, rows, FAKE_IMAGE_NAT_WIDTH, FAKE_IMAGE_NAT_HEIGHT);
+        } else {
+            emit_layout(view, cols, rows);
+        }
         if (getenv("FAKE_TG_NO_FRAME") == NULL) {
             const unsigned long long no = ++(*frame_no);
             emit_frame(view, no, cols, rows, png);

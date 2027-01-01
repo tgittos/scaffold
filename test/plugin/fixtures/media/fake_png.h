@@ -31,6 +31,11 @@
 #define FAKE_PNG_SNAPSHOT_SOURCE_WIDTH 1024
 #define FAKE_PNG_SNAPSHOT_SOURCE_HEIGHT 768
 
+/* The image's own pixels in an image view's `layout` `natural` object: a
+ * portrait image whose aspect is nothing like the default view box's. */
+#define FAKE_IMAGE_NAT_WIDTH 390
+#define FAKE_IMAGE_NAT_HEIGHT 2800
+
 /* A stored deflate block carries at most this many bytes. */
 #define FAKE_PNG_BLOCK 65535
 

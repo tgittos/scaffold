@@ -54,8 +54,16 @@ typedef struct {
 
 typedef struct {
     void *ctx;
-    void (*on_hello)(void *ctx, const char *protocol, const char *version);
-    void (*on_layout)(void *ctx, const char *view, int cols, int rows);
+    /* `cell_w`/`cell_h` are the cell's pixels from the hello event (0 when it
+     * reported none); tg lays every view out on that cell grid. */
+    void (*on_hello)(void *ctx, const char *protocol, const char *version, int cell_w, int cell_h);
+    /* A `layout` event: the view's cell box, its pixel box, and the content's
+     * own pixels from tg's `natural` object (0 when tg reported none: charts
+     * and web pages fill the box, an image is fitted into it). */
+    void (*on_layout)(void *ctx, const char *view, int cols, int rows, int width, int height, int nat_w, int nat_h);
+    /* A `cell` event: tg re-read its tty on a resize and its cell size
+     * changed. `width`/`height` are the new cell's pixels (0 when unreported). */
+    void (*on_cell)(void *ctx, int cell_w, int cell_h);
     void (*on_frame)(void *ctx, const char *view, unsigned long long frame, const char *png, int width, int height,
                      int cols, int rows);
     void (*on_closed)(void *ctx, const char *view);

@@ -9,6 +9,16 @@
  * under $SCAFFOLD_HOME/cache/media-snapshots/ and replies with the image.path
  * JSON that makes the model receive it as an image attachment.
  *
+ * Snapshot size: the three open tools take optional `width`/`height` pixels
+ * (64..4096). A sizing call gets its cell box from them (`snapshot_box()`)
+ * before tg's `open`, so a chart or web page lays out at that pixel size. An
+ * image is fitted into its box by tg, so a sized image view takes its final
+ * box from the content's own pixels in tg's `layout` event (`natural`,
+ * `size_natural_view()`) and resizes once. In the REPL a sized snapshot is
+ * rendered by a hidden twin tg view `<id>-snap` (the transcript block keeps
+ * core's cell budget); a headless call sizes the view itself. The reply's
+ * `width`/`height` are the PNG's own pixels, read from its IHDR.
+ *
  * Single-threaded: one poll() over stdin (core's requests and its media notifications)
  * and tg serve's stdout (events). No threads, no shm.
  *
@@ -16,7 +26,8 @@
  * media/refresh (republish after scroll-back), media/credit (restore publish
  * credit) and media/resize (view budget, plus the pty's terminal geometry
  * when that changed) are forwarded to tg's matching ops; tg's `layout` event
- * becomes media/layout and its `cell` event is only logged.
+ * becomes media/layout; its `cell` event replaces the cell size a sized
+ * snapshot is boxed on.
  *
  * Input: core's `media/input {view, kind, ...}` notifications are forwarded
  * to tg's matching input ops (`pointer`, `wheel`, `key`, `text`, `focus`,
@@ -84,9 +95,30 @@
  * it never upscales, so a narrow view is sent at its own size). */
 #define SNAPSHOT_WIDTH 1024
 
+/* The snapshot pixel size the tools' width/height accept: inside tg's own
+ * snapshot width clamp, 64..4096 px. A view's cell box is tg's 1..1000
+ * cells. */
+#define SNAP_MIN_PX 64
+#define SNAP_MAX_PX 4096
+#define TG_MAX_CELLS 1000
+
+/* How many cell-box widths past the narrowest one that holds the requested
+ * width `snapshot_box()` tries when it fits the height. tg renders a
+ * snapshot at the layout's aspect, and the cell grid is coarse (a 12x23 px
+ * cell headless, the terminal's cell in the REPL), so only some widths have
+ * a height that lands on the requested pixels; scanning this far finds an
+ * exact one for virtually every request (the first match wins, so the box
+ * stays as small as it can). */
+#define SNAP_BOX_SCAN 400
+
 /* The snapshot wait: inside core's 5 s plugin tool cap (PLUGIN_TIMEOUT_MS),
  * leaving headroom for tg to answer or the held-frame fallback to reply. */
 #define SNAPSHOT_DEADLINE_MS 4000
+
+/* How long a sized view waits for the `layout` event that tells it the
+ * content's own pixels (`natural`) before it snapshots on the box it opened
+ * with anyway. tg answers an `open` with a `layout` in well under this. */
+#define SNAP_LAYOUT_GRACE_MS 400
 
 /* Headless (non-repl) snapshot geometry (D18): 100x40 cells of 12x23 px ->
  * cell 12x23, ratio 2.0; the view opens at 100x30. */
@@ -115,6 +147,8 @@ static int g_term_cols;    /* the terminal geometry from media/ready / media/res
 static int g_term_rows;
 static int g_cw;           /* the terminal's cell pixel size */
 static int g_ch;
+static int g_cell_w;       /* the cell pixel size tg reported in its hello */
+static int g_cell_h;
 static int g_pty_cols;     /* the winsize last applied to tg serve's pty */
 static int g_pty_rows;
 static int g_pty_cw;
@@ -490,11 +524,122 @@ static const char *open_activity(const MediaView *view) {
     return view->hidden_activity ? "hidden" : "visible";
 }
 
+/* The cell's pixel size tg lays every view out on: what its hello reported,
+ * else the terminal's, else the headless pty's 12x23. */
+static void cell_pixels(int *cw, int *ch) {
+    if (g_cell_w > 0 && g_cell_h > 0) {
+        *cw = g_cell_w;
+        *ch = g_cell_h;
+    } else if (g_cw > 0 && g_ch > 0) {
+        *cw = g_cw;
+        *ch = g_ch;
+    } else {
+        *cw = HEADLESS_CW;
+        *ch = HEADLESS_CH;
+    }
+}
+
+/* Fill in the dimension a size request left out: it keeps the default view
+ * box's shape (HEADLESS_VIEW_COLS x HEADLESS_VIEW_ROWS cells). When that
+ * derivation would run past the pixel cap, the given dimension is scaled
+ * down with it so the shape holds. */
+static void snapshot_derive(int *want_w, int *want_h, int cw, int ch) {
+    const double box_w = (double)HEADLESS_VIEW_COLS * cw;
+    const double box_h = (double)HEADLESS_VIEW_ROWS * ch;
+    double derived;
+    if (*want_w <= 0 && *want_h > 0) {
+        derived = (double)*want_h * box_w / box_h + 0.5;
+        if (derived > SNAP_MAX_PX) {
+            *want_h = (int)((double)*want_h * (double)SNAP_MAX_PX / derived + 0.5);
+            derived = SNAP_MAX_PX;
+        }
+        *want_w = (int)derived;
+    } else if (*want_h <= 0 && *want_w > 0) {
+        derived = (double)*want_w * box_h / box_w + 0.5;
+        if (derived > SNAP_MAX_PX) {
+            *want_w = (int)((double)*want_w * (double)SNAP_MAX_PX / derived + 0.5);
+            derived = SNAP_MAX_PX;
+        }
+        *want_h = (int)derived;
+    }
+}
+
+/* The cell box whose tg layout renders a `want_w` x `want_h` snapshot, and
+ * the width the snapshot op must ask for.
+ *
+ * tg lays a view out at cols*cw x rows*ch pixels and answers a snapshot of it
+ * at out_w = min(width, cols*cw, 4096) wide and out_h = floor(out_w *
+ * rows*ch / (cols*cw)) high: the layout's aspect decides the shape, the
+ * layout's width is a floor under the requested width (tg never upscales) and
+ * the `width` field the size. So the box must be at least ceil(want_w / cw)
+ * cells wide, and its aspect as close to want_w:want_h as the cell grid
+ * allows; the first box that lands exactly on the height wins. A missing
+ * dimension keeps the default view box's shape (see `snapshot_derive()`).
+ * This is the whole story for a chart or a web page, whose layout IS the box;
+ * an image is fitted into the box instead, so its box comes from its own
+ * pixels (see `on_layout()`). Returns 0 on success, -1 when it cannot be
+ * placed. */
+static int snapshot_box(int want_w, int want_h, int cw, int ch, int *out_cols, int *out_rows, int *out_width) {
+    if (cw <= 0 || ch <= 0) return -1;
+    if (want_w <= 0 && want_h <= 0) return -1;
+    snapshot_derive(&want_w, &want_h, cw, ch);
+    if (want_w < SNAP_MIN_PX) want_w = SNAP_MIN_PX;
+    if (want_w > SNAP_MAX_PX) want_w = SNAP_MAX_PX;
+    if (want_h < SNAP_MIN_PX) want_h = SNAP_MIN_PX;
+    if (want_h > SNAP_MAX_PX) want_h = SNAP_MAX_PX;
+
+    const int cols_lo = (want_w + cw - 1) / cw;
+    if (cols_lo > TG_MAX_CELLS) return -1;
+    int best_err = -1, best_cols = 0, best_rows = 0;
+    for (int cols = cols_lo; cols <= TG_MAX_CELLS && cols <= cols_lo + SNAP_BOX_SCAN; cols++) {
+        const long long lw = (long long)cols * cw;
+        const long long den = (long long)want_w * ch;
+        const int ideal = (int)((lw * want_h + den / 2) / den);
+        for (int d = -1; d <= 1; d++) {
+            const int rows = ideal + d;
+            if (rows < 1 || rows > TG_MAX_CELLS) continue;
+            const long long out_h = ((long long)want_w * rows * ch) / lw;
+            const int err = (int)(out_h >= want_h ? out_h - want_h : want_h - out_h);
+            if (best_err < 0 || err < best_err) {
+                best_err = err;
+                best_cols = cols;
+                best_rows = rows;
+            }
+        }
+        if (best_err == 0) break;
+    }
+    if (best_err < 0) return -1;
+    *out_cols = best_cols;
+    *out_rows = best_rows;
+    *out_width = want_w;
+    return 0;
+}
+
+/* A view with a requested snapshot size gets its cell box from it, once,
+ * just before its tg open: by then hello has reported the cell size, and in
+ * the REPL media/ready has started tg. A view without one keeps the box core
+ * granted (or the headless default). */
+static void size_snapshot_view(MediaView *view) {
+    if (view == NULL || view->sized) return;
+    if (view->want_w <= 0 && view->want_h <= 0) return;
+    int cw = 0, ch = 0;
+    cell_pixels(&cw, &ch);
+    int cols = 0, rows = 0, width = 0;
+    if (snapshot_box(view->want_w, view->want_h, cw, ch, &cols, &rows, &width) == 0) {
+        view->cols = cols;
+        view->rows = rows;
+        view->snap_w = width;
+    }
+    view->sized = true;
+}
+
 static void send_view_open(MediaView *view) {
     if (view == NULL || view->opened || !g_hello || g_tg == NULL) return;
     if (!view->graphics && !view->wants_snapshot) return;
+    size_snapshot_view(view);
     if (tg_client_send_open(g_tg, view->id, view->spec, view->cols, view->rows, open_activity(view)) == 0) {
         view->opened = true;
+        view->opened_ms = now_ms();
     }
 }
 
@@ -519,9 +664,13 @@ static void protocol_failed(const char *message) {
     tg_client_stop(g_tg);
 }
 
-static void on_hello(void *ctx, const char *protocol, const char *version) {
+static void on_hello(void *ctx, const char *protocol, const char *version, int cell_w, int cell_h) {
     (void)ctx;
     (void)version;
+    if (cell_w > 0 && cell_h > 0) {
+        g_cell_w = cell_w;
+        g_cell_h = cell_h;
+    }
     int major = 0, minor = 0;
     char message[256];
     if (protocol == NULL || sscanf(protocol, "%d.%d", &major, &minor) != 2) {
@@ -552,14 +701,66 @@ static void on_hello(void *ctx, const char *protocol, const char *version) {
     }
 }
 
-static void on_layout(void *ctx, const char *view_id, int cols, int rows) {
+/* A sized view whose content is fitted into its box (an image, whose `layout`
+ * carries tg's `natural` pixels) gets a second, final box from those pixels:
+ * the box is set to the size the request scales the content to, so the
+ * content fills it and the snapshot op's `width` lands on the pixel asked
+ * for. Charts and web pages report no `natural`: their layout IS the box
+ * `size_snapshot_view()` already sent. Called on every `layout`, so the
+ * relayout of that resize clears the wait. */
+static void size_natural_view(MediaView *view, int cols, int rows, int nat_w, int nat_h) {
+    if (view->want_w <= 0 && view->want_h <= 0) return;
+    if (view->nat_sized) {
+        /* The relayout of the resize below arrived: the snapshot op may go
+         * out now. A layout for any other box is not that relayout. */
+        if (view->snap_resize_pending && cols == view->box_cols && rows == view->box_rows) {
+            view->snap_resize_pending = false;
+        }
+        return;
+    }
+    view->nat_sized = true;
+    int target_w = 0, target_h = 0;
+    if (snapshot_fit(view->want_w, view->want_h, nat_w, nat_h, &target_w, &target_h) != 0) return;
+    int cw = 0, ch = 0;
+    cell_pixels(&cw, &ch);
+    if (cw <= 0 || ch <= 0) return;
+    /* The box only has to COVER the target: tg fits the image into it at the
+     * image's own aspect either way, and a box smaller than the target in
+     * either dimension would cap the snapshot below the pixels asked for. */
+    const int want_cols = (target_w + cw - 1) / cw;
+    const int want_rows = (target_h + ch - 1) / ch;
+    if (want_cols < 1 || want_rows < 1 || want_cols > TG_MAX_CELLS || want_rows > TG_MAX_CELLS) return;
+    view->snap_w = target_w;
+    if (want_cols == cols && want_rows == rows) return; /* already that box */
+    view->cols = want_cols;
+    view->rows = want_rows;
+    view->box_cols = want_cols;
+    view->box_rows = want_rows;
+    view->snap_resize_pending = true;
+    if (g_tg != NULL) tg_client_send_resize(g_tg, view->id, want_cols, want_rows);
+}
+
+static void on_layout(void *ctx, const char *view_id, int cols, int rows, int width, int height, int nat_w, int nat_h) {
     (void)ctx;
+    (void)width;
+    (void)height;
     MediaView *view = media_views_find(view_id);
     if (view == NULL) return;
     view->cols = cols;
     view->rows = rows;
+    size_natural_view(view, cols, rows, nat_w, nat_h);
     if (view->headless || !view->graphics) return; /* no core block is driven */
-    emit_layout(view->id, cols, rows);
+    emit_layout(view->id, view->cols, view->rows);
+}
+
+/* tg re-read its tty on a resize and its cell size changed: the grid a sized
+ * snapshot is boxed on is tg's, so take its word for it. */
+static void on_cell(void *ctx, int cell_w, int cell_h) {
+    (void)ctx;
+    if (cell_w > 0 && cell_h > 0) {
+        g_cell_w = cell_w;
+        g_cell_h = cell_h;
+    }
 }
 
 static void on_frame(void *ctx, const char *view_id, unsigned long long frame, const char *png, int width, int height,
@@ -699,6 +900,7 @@ static void tg_hooks_init(TgClientHooks *hooks) {
     hooks->ctx = NULL;
     hooks->on_hello = on_hello;
     hooks->on_layout = on_layout;
+    hooks->on_cell = on_cell;
     hooks->on_frame = on_frame;
     hooks->on_closed = on_closed;
     hooks->on_error = on_error;
@@ -1129,19 +1331,23 @@ static cJSON *manifest(void) {
              "Shows an ECharts chart to the user as a view (needs tgk's tg). REQUIRED: your final answer must "
              "contain the embed line from this call's reply (`{\"embed\":\"![title](media:chart-1)\"}`), on a line "
              "of its own. The view is drawn only where the reply embeds it; a view the reply never embeds is "
-             "closed when the turn ends. Pass snapshot: true to also get the rendered chart back as an image.",
+             "closed when the turn ends. Pass snapshot: true to also get the rendered chart back as an image, and "
+             "width and height (pixels, 64 to 4096) with it to render the image at that size.",
              "spec", "object", "ECharts option: a JSON object, or a JSON string holding one", 1},
             {"media_web",
              "Shows a web page to the user as a view (needs tgk's tg). REQUIRED: your final answer must contain the "
              "embed line from this call's reply (`{\"embed\":\"![title](media:web-1)\"}`), on a line of its own. The "
              "view is drawn only where the reply embeds it; a view the reply never embeds is closed when the turn "
-             "ends. Pass snapshot: true to also get the rendered page back as an image.",
+             "ends. Pass snapshot: true to also get the rendered page back as an image, and width and height "
+             "(pixels, 64 to 4096) with it to render the image at that size.",
              "url", "string", "Page URL (http:// or https://)", 1},
             {"media_image",
              "Shows an image file to the user as a view (needs tgk's tg). REQUIRED: your final answer must contain "
              "the embed line from this call's reply (`{\"embed\":\"![title](media:image-1)\"}`), on a line of its "
              "own. The view is drawn only where the reply embeds it; a view the reply never embeds is closed when "
-             "the turn ends. Pass snapshot: true to also get the rendered view back as an image.",
+             "the turn ends. Pass snapshot: true to also get the rendered view back as an image, and width and "
+             "height (pixels, 64 to 4096) with it to scale the image down to fit that box: it keeps its own aspect "
+             "ratio, and tg never upscales, so an image smaller than that stays its own size.",
              "path", "string", "Path to an image file, relative to the working directory or absolute", 1},
             {"media_close",
              "Close a media view opened with media_chart, media_web or media_image; the blocks showing it leave the "
@@ -1182,6 +1388,28 @@ static cJSON *manifest(void) {
                         cJSON_AddBoolToObject(snapshot, "required", 0);
                         cJSON_AddItemToArray(params, snapshot);
                     }
+                    cJSON *width = cJSON_CreateObject();
+                    if (width != NULL) {
+                        cJSON_AddStringToObject(width, "name", "width");
+                        cJSON_AddStringToObject(width, "type", "integer");
+                        cJSON_AddStringToObject(width, "description",
+                                                "Snapshot image width in pixels, 64 to 4096 (optional; needs "
+                                                "snapshot: true). Without it the height decides: a chart or page "
+                                                "keeps the view's default shape, an image its own aspect ratio");
+                        cJSON_AddBoolToObject(width, "required", 0);
+                        cJSON_AddItemToArray(params, width);
+                    }
+                    cJSON *height = cJSON_CreateObject();
+                    if (height != NULL) {
+                        cJSON_AddStringToObject(height, "name", "height");
+                        cJSON_AddStringToObject(height, "type", "integer");
+                        cJSON_AddStringToObject(height, "description",
+                                                "Snapshot image height in pixels, 64 to 4096 (optional; needs "
+                                                "snapshot: true). Without it the width decides: a chart or page "
+                                                "keeps the view's default shape, an image its own aspect ratio");
+                        cJSON_AddBoolToObject(height, "required", 0);
+                        cJSON_AddItemToArray(params, height);
+                    }
                 }
             }
             cJSON_AddItemToArray(tools, tool);
@@ -1220,6 +1448,17 @@ static void handle_initialize(const cJSON *id, const cJSON *params) {
 
 static int handle_line(const char *line);
 
+/* A sized view waits for the `layout` event that decides its box: a chart or
+ * web page is settled on the first one, an image once the resize that
+ * `size_natural_view()` sent has been laid out. The grace lets a tg that
+ * sends no layout at all be snapshotted on the box the view opened with. */
+static int snap_box_ready(const MediaView *view) {
+    if (view->want_w <= 0 && view->want_h <= 0) return 1; /* nothing to decide */
+    if (view->snap_resize_pending) return 0;
+    if (view->nat_sized) return 1;
+    return view->opened_ms > 0 && now_ms() - view->opened_ms >= SNAP_LAYOUT_GRACE_MS;
+}
+
 /* Nested poll for a pending snapshot: tg's stdout and our own stdin (so
  * media/ready, media/close and interrupt are still processed) up to
  * deadline_ms. Returns 0 when the view got its answer or failed, 1 on the
@@ -1233,8 +1472,9 @@ static int snapshot_wait(const char *view_id, int deadline_ms) {
         if (g_hello && !view->opened && view->ready && (view->graphics || view->wants_snapshot)) {
             send_view_open(view);
         }
-        if (view->opened && !view->snap_sent && g_tg != NULL) {
-            if (tg_client_send_snapshot(g_tg, view->id, (unsigned long long)view->snap_request, SNAPSHOT_WIDTH) == 0) {
+        if (view->opened && !view->snap_sent && g_tg != NULL && snap_box_ready(view)) {
+            const int width = view->snap_w > 0 ? view->snap_w : SNAPSHOT_WIDTH;
+            if (tg_client_send_snapshot(g_tg, view->id, (unsigned long long)view->snap_request, width) == 0) {
                 view->snap_sent = true;
             }
         }
@@ -1294,10 +1534,20 @@ static void embed_line(char *out, size_t cap, const char *title, const char *vie
 }
 
 /* Writes the snapshot (or the held-frame deadline fallback) and sends the
- * tool reply. A headless view is closed in tg and forgotten afterwards; a
- * repl view stays open. */
-static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long long request, int headless) {
-    MediaView *view = media_views_find(view_id);
+ * tool reply. `snap_id` is the tg view the PNG came from: a REPL snapshot
+ * that was asked for at a pixel size comes from a hidden twin (`<view>-snap`)
+ * and every other from the view itself. `report_id` is the view the reply
+ * names and embeds (the transcript block in the REPL); the two are the same
+ * view unless the snapshot had a twin. `close_snap` closes the snapshot view
+ * in tg and forgets it, which a headless view and a twin both need; the view
+ * the reply names stays open. */
+static void finish_snapshot(const cJSON *id, const char *snap_id, const char *report_id, unsigned long long request,
+                            int close_snap) {
+    MediaView *view = media_views_find(snap_id);
+    const MediaView *report = media_views_find(report_id);
+    char title[MEDIA_TITLE_MAX + 1];
+    title[0] = '\0';
+    if (report != NULL && report->title != NULL) snprintf(title, sizeof(title), "%s", report->title);
     char out_path[4096];
     char error[384];
     error[0] = '\0';
@@ -1306,32 +1556,35 @@ static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long 
     if (view == NULL) {
         snprintf(error, sizeof(error), "%s",
                  g_tg_failure[0] != '\0' ? g_tg_failure : "the view was closed before it could be snapshotted");
+    } else if (report == NULL && strcmp(snap_id, report_id) != 0) {
+        /* The twin outlived the block it renders for (core closed it during
+         * the wait): there is no view left to name or embed. */
+        snprintf(error, sizeof(error), "the view %s was closed before it could be snapshotted", report_id);
     } else if (view->snap_state == 1) {
         b64 = view->snap_png;
-        width = view->snap_width;
-        height = view->snap_height;
     } else if (view->snap_state == 2) {
         snprintf(error, sizeof(error), "%s", view->snap_error[0] != '\0' ? view->snap_error : "the snapshot failed");
     } else if (view->frame_png != NULL) {
         /* Deadline expiry: tg answers a snapshot at settled or at its own 5 s
          * wait, outside core's cap, so fall back to the newest held frame. */
         b64 = view->frame_png;
-        width = view->frame_width;
-        height = view->frame_height;
     } else {
         snprintf(error, sizeof(error),
-                 "no snapshot of view %s within %d s and no frame yet; the view is still open, try again", view_id,
+                 "no snapshot of view %s within %d s and no frame yet; the view is still open, try again", report_id,
                  SNAPSHOT_DEADLINE_MS / 1000);
     }
     if (b64 != NULL) {
-        if (snapshot_write_b64(g_snap_dir, view_id, (int)request, b64, out_path, sizeof(out_path), error,
-                               sizeof(error)) == 0) {
+        /* width/height are the PNG's own pixels (from its IHDR): tg's
+         * snapshot event reports the view's layout size, which is larger
+         * whenever the snapshot was rendered below it. */
+        if (snapshot_write_b64(g_snap_dir, report_id, (int)request, b64, out_path, sizeof(out_path), &width, &height,
+                               error, sizeof(error)) == 0) {
             have_image = 1;
         } else if (error[0] == '\0') {
-            snprintf(error, sizeof(error), "could not write the snapshot of view %s", view_id);
+            snprintf(error, sizeof(error), "could not write the snapshot of view %s", report_id);
         }
     }
-    if (headless && view != NULL) {
+    if (close_snap && view != NULL) {
         if (g_tg != NULL && tg_client_running(g_tg)) tg_client_send_close(g_tg, view->id);
         media_views_free(view);
     }
@@ -1339,12 +1592,12 @@ static void finish_snapshot(const cJSON *id, const char *view_id, unsigned long 
         char embed[320];
         const char *embed_arg = NULL;
         const char *note_arg = NULL;
-        if (!headless) {
-            embed_line(embed, sizeof(embed), view != NULL ? view->title : "", view_id);
+        if (g_repl_mode) {
+            embed_line(embed, sizeof(embed), title, report_id);
             embed_arg = embed;
             note_arg = kEmbedNote;
         }
-        char *json = snapshot_result_json(view_id, out_path, width, height, embed_arg, note_arg);
+        char *json = snapshot_result_json(report_id, out_path, width, height, embed_arg, note_arg);
         if (json == NULL) {
             tool_reply(id, 0, "out of memory");
             return;
@@ -1385,6 +1638,19 @@ static void handle_close_tool(const cJSON *id, const cJSON *args) {
     cJSON_Delete(res);
     tool_reply(id, text != NULL ? 1 : 0, text != NULL ? text : "out of memory");
     free(text);
+}
+
+/* A pixel size argument (`width`/`height` on the open tools): 0 when absent,
+ * the integer when it is one inside SNAP_MIN_PX..SNAP_MAX_PX, -1 when it is
+ * present but not. */
+static int size_arg(const cJSON *args, const char *key) {
+    const cJSON *it = cJSON_GetObjectItem(args, key);
+    if (it == NULL || cJSON_IsNull(it)) return 0;
+    if (!cJSON_IsNumber(it)) return -1;
+    const double v = it->valuedouble;
+    if (!isfinite(v) || v < SNAP_MIN_PX || v > SNAP_MAX_PX) return -1;
+    if (v != (double)(int)v) return -1;
+    return (int)v;
 }
 
 static void handle_open_tool(const cJSON *id, const char *name, const cJSON *args) {
@@ -1429,6 +1695,20 @@ static void handle_open_tool(const cJSON *id, const char *name, const cJSON *arg
         tool_reply(id, 0, "views need the interactive REPL; pass snapshot: true to render a PNG");
         return;
     }
+    const int want_w = size_arg(args, "width");
+    const int want_h = size_arg(args, "height");
+    if (want_w < 0 || want_h < 0) {
+        free(spec);
+        free(title);
+        tool_reply(id, 0, "width and height must be whole pixels from 64 to 4096");
+        return;
+    }
+    if ((want_w > 0 || want_h > 0) && !snapshot) {
+        free(spec);
+        free(title);
+        tool_reply(id, 0, "width and height size the snapshot image: pass snapshot: true");
+        return;
+    }
     MediaView *view = media_views_alloc(kind, spec, title);
     if (view == NULL) {
         free(spec);
@@ -1437,6 +1717,26 @@ static void handle_open_tool(const cJSON *id, const char *name, const cJSON *arg
         return;
     }
     view->wants_snapshot = snapshot;
+
+    /* In the REPL a requested snapshot size is rendered by a hidden twin tg
+     * view sized for those pixels: the transcript block keeps the cell
+     * budget core granted it. Claimed before the block reaches core, so a
+     * full registry refuses the call without leaving a block behind. */
+    MediaView *snap = view;
+    if (g_repl_mode && (want_w > 0 || want_h > 0)) {
+        snap = media_views_alloc_snap(view);
+        if (snap == NULL) {
+            media_views_free(view);
+            tool_reply(id, 0, "all media views are in use; close one with media_close");
+            return;
+        }
+        snap->headless = true;
+        snap->ready = true;
+        snap->graphics = false;
+        snap->wants_snapshot = true;
+        snap->want_w = want_w;
+        snap->want_h = want_h;
+    }
 
     if (!g_repl_mode) {
         /* Headless (D18): no core block and no media/open at all; tg renders
@@ -1447,6 +1747,8 @@ static void handle_open_tool(const cJSON *id, const char *name, const cJSON *arg
         view->graphics = false;
         view->cols = HEADLESS_VIEW_COLS;
         view->rows = HEADLESS_VIEW_ROWS;
+        view->want_w = want_w;
+        view->want_h = want_h;
         if (g_tg == NULL || !tg_client_running(g_tg)) {
             if (start_tg_serve_headless(err, sizeof(err)) != 0) {
                 media_views_free(view);
@@ -1478,14 +1780,16 @@ static void handle_open_tool(const cJSON *id, const char *name, const cJSON *arg
 
     char view_id[sizeof(view->id)];
     snprintf(view_id, sizeof(view_id), "%s", view->id);
+    char snap_id[sizeof(snap->id)];
+    snprintf(snap_id, sizeof(snap_id), "%s", snap->id);
     const unsigned long long request = ++g_snapshot_request;
-    view->snap_request = (int)request;
-    view->snap_sent = false;
-    view->snap_state = 0;
+    snap->snap_request = (int)request;
+    snap->snap_sent = false;
+    snap->snap_state = 0;
     g_tg_failure[0] = '\0';
-    const int wait_rc = snapshot_wait(view_id, SNAPSHOT_DEADLINE_MS);
+    const int wait_rc = snapshot_wait(snap_id, SNAPSHOT_DEADLINE_MS);
     if (wait_rc < 0) return; /* shutting down: handle_shutdown already replied */
-    finish_snapshot(id, view_id, request, !g_repl_mode);
+    finish_snapshot(id, snap_id, view_id, request, !g_repl_mode || snap != view);
 }
 
 static void handle_tool(const cJSON *id, const cJSON *params) {

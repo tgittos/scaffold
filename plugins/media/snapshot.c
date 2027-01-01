@@ -95,6 +95,42 @@ int snapshot_is_png(const unsigned char *data, size_t len) {
            memcmp(data, SNAPSHOT_PNG_SIGNATURE, sizeof(SNAPSHOT_PNG_SIGNATURE)) == 0;
 }
 
+/* A PNG's IHDR is always its first chunk: the 8-byte signature, a 4-byte
+ * length, "IHDR", then the width and height as big-endian 32-bit integers. */
+int snapshot_png_size(const unsigned char *data, size_t len, int *width, int *height) {
+    if (!snapshot_is_png(data, len) || len < 24) return -1;
+    if (memcmp(data + 12, "IHDR", 4) != 0) return -1;
+    const unsigned char *p = data + 16;
+    const unsigned long w = ((unsigned long)p[0] << 24) | ((unsigned long)p[1] << 16) |
+                            ((unsigned long)p[2] << 8) | (unsigned long)p[3];
+    const unsigned long h = ((unsigned long)p[4] << 24) | ((unsigned long)p[5] << 16) |
+                            ((unsigned long)p[6] << 8) | (unsigned long)p[7];
+    if (w == 0 || h == 0) return -1;
+    if (width != NULL) *width = (int)w;
+    if (height != NULL) *height = (int)h;
+    return 0;
+}
+
+int snapshot_fit(int want_w, int want_h, int nat_w, int nat_h, int *out_w, int *out_h) {
+    if (nat_w <= 0 || nat_h <= 0) return -1;
+    double scale = 1.0;
+    if (want_w > 0) {
+        const double s = (double)want_w / (double)nat_w;
+        if (s < scale) scale = s;
+    }
+    if (want_h > 0) {
+        const double s = (double)want_h / (double)nat_h;
+        if (s < scale) scale = s;
+    }
+    int w = (int)((double)nat_w * scale + 0.5);
+    int h = (int)((double)nat_h * scale + 0.5);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (out_w != NULL) *out_w = w;
+    if (out_h != NULL) *out_h = h;
+    return 0;
+}
+
 /* One-line reason for the caller's tool reply, when `err` is usable. */
 static void set_error(char *err, size_t errlen, const char *view, const char *what) {
     if (err == NULL || errlen == 0) return;
@@ -102,7 +138,7 @@ static void set_error(char *err, size_t errlen, const char *view, const char *wh
 }
 
 int snapshot_write_b64(const char *dir, const char *view, int request, const char *b64, char *out_path,
-                       size_t out_path_len, char *err, size_t errlen) {
+                       size_t out_path_len, int *out_w, int *out_h, char *err, size_t errlen) {
     if (dir == NULL || dir[0] == '\0' || view == NULL || b64 == NULL || out_path == NULL) return -1;
     size_t len = 0;
     unsigned char *png = snapshot_base64_decode(b64, &len);
@@ -113,6 +149,11 @@ int snapshot_write_b64(const char *dir, const char *view, int request, const cha
     if (!snapshot_is_png(png, len)) {
         free(png);
         set_error(err, errlen, view, "the png field is not a PNG");
+        return -1;
+    }
+    if (snapshot_png_size(png, len, out_w, out_h) != 0) {
+        free(png);
+        set_error(err, errlen, view, "the png field has no readable IHDR");
         return -1;
     }
     mkdir_parents(dir);
