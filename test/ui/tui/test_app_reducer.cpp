@@ -378,6 +378,33 @@ static void test_unreferenced_view_is_dropped_at_turn_end(void) {
                              s.transcript.back().text.c_str());
 }
 
+/* A draft replaced by a view the reply did embed is closed without a notice:
+ * the reply did show a view, so the cleanup is not worth a warning. */
+static void test_draft_replaced_by_embedded_view_closes_silently(void) {
+    MediaNotes notes;
+    FrameHost host(media_host_config(), MediaTransport{.notify = capture_note, .ctx = &notes});
+    AppState s;
+    s.media_host = &host;
+
+    reduce(s, ev::TurnStart{TurnKind::User, "chart please"}, 0);
+    reduce(s, ev::MediaOpen{"plug", "chart-1", "Draft", "", 20, 6}, 0);
+    reduce(s, ev::MediaOpen{"plug", "chart-2", "Chart", "", 20, 6}, 0);
+    reduce(s, ev::TextDelta{"Here it is:\n\n![Chart](media:chart-2)\n"}, 0);
+    reduce(s, ev::RoundEnd{10, 5}, 0);
+    reduce(s, ev::TurnEnd{}, 0);
+
+    /* The draft is closed, the embedded view stays. */
+    TEST_ASSERT_EQUAL(1, (int)host.view_count());
+    TEST_ASSERT_EQUAL(1, (int)s.media_views.size());
+    TEST_ASSERT_TRUE(s.media_views.count("chart-2") == 1);
+    /* No warning: the last transcript item is the answer, not a Notice. */
+    TEST_ASSERT_EQUAL(ItemKind::Answer, s.transcript.back().kind);
+    for (const TranscriptItem& item : s.transcript) {
+        TEST_ASSERT_FALSE_MESSAGE(item.kind == ItemKind::Notice && item.level == Level::Warn,
+                                  "a replaced draft produced a warning notice");
+    }
+}
+
 /* A view embedded only in the thinking trace is not displayed by it: the
  * turn ends without a reply block embedding the view, so it is dropped. */
 static void test_view_referenced_only_in_thinking_is_dropped(void) {
@@ -520,6 +547,7 @@ int main(void) {
     RUN_TEST(test_media_frame_rejected_transport_acks_and_keeps_the_item);
     RUN_TEST(test_answer_media_ref_keeps_the_view);
     RUN_TEST(test_unreferenced_view_is_dropped_at_turn_end);
+    RUN_TEST(test_draft_replaced_by_embedded_view_closes_silently);
     RUN_TEST(test_view_referenced_only_in_thinking_is_dropped);
     RUN_TEST(test_later_turn_can_embed_an_open_view_again);
     RUN_TEST(test_view_opened_outside_a_turn_is_kept);
